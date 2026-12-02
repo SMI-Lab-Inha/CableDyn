@@ -65,6 +65,18 @@ All notable changes to CableDyn are recorded in this file. The format follows
   until its grid is enlarged as the tutorial describes. Runs that pass the checks give the same results,
   bit for bit.
 
+- In OpenFAST, the lines on the SeaState grid route take the wave and current kinematics at their
+  positions at the sample time, the end of the CableDyn step, advanced from their committed positions
+  by their velocity (from their last two committed positions), where they took them at the committed
+  positions of the step's start: one CableDyn step behind, a phase error of k v dtM. Grid-route results
+  change at that level, by design: on the r-test chain mooring of the OpenFAST tutorial (Hs 6 m,
+  Tp 12 s, 60 s, dtM 0.025 s) the fairlead-tension standard deviations move by less than 0.001 % and
+  the tensions by at most 200 N (0.002 standard deviations); on a chain and lazy-wave cable mooring at
+  dtM 0.0125 s over 300 s the standard deviations of tension, curvature and twist move by less than
+  0.001 % and the largest differences are at the last printed digit. The wave-grid guard and the
+  provenance record are unchanged; a checkpoint carries the position history, so a restarted run
+  continues bit for bit. The node-wise route (`SEASTATE_SPECTRAL`) advanced its nodes so from the start.
+
 ### Fixed
 
 - A Syrope rope at its running maximum had a band of slow strains, up to 9e-7 wide on the shipped table,

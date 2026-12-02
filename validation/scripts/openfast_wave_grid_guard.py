@@ -30,10 +30,12 @@ Cases that must RUN by default, with no guard message:
   ext_along_x  the covering grid with NY = 2 under supplied kinematics of a wave at 0 deg.
 
 Each stopping case's message must name the time, a line, the node count, the deepest and the
-shallowest node, and the option that downgrades it. With ``--base-exe`` (an openfast.exe built
-with the CableDyn sources before the guard), the two running cases and the ``outside`` and
-``ny2_oblique`` cases under ``warn`` (which the earlier build only warned about, or did not check)
-must give the same ``.out`` and ``.CD.out`` data rows as that build, byte for byte.
+shallowest node, and the option that downgrades it. With ``--base-exe`` (a reference openfast.exe
+with the same grid sampling: a build at or after the commit that samples the grid at the positions
+of the sample time; an earlier build samples a mooring step behind and differs by design), the two
+running cases and the ``outside`` and ``ny2_oblique`` cases under ``warn`` must give the same
+``.out`` and ``.CD.out`` data rows as that build, byte for byte: the guard and its record do not
+change a result.
 
 usage: openfast_wave_grid_guard.py --exe <openfast.exe> --case-dir <MD_Shared files>
                                    --work <dir> [--base-exe <openfast.exe>]

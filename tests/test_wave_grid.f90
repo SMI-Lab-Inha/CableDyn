@@ -8,12 +8,13 @@ PROGRAM test_wave_grid
   !!   * NY = 2 is coarse for every long-crested sea not along x (30, 60 and 90 deg) and for a
   !!     short-crested sea; NX = 2 for every sea not along y; an aligned sea (NY = 2 at 0 or
   !!     180 deg, NX = 2 at 90 or 270 deg) and a finer grid (NX = NY = 3) are never coarse;
+  !!   * positions read at one time and sampled at another are advanced by their velocity;
   !!   * OPTION waveGridCheck reaches the coupled aggregate (the mixed IEA-15 MW example deck, the
   !!     first argument): error by default and as written, warn as written, any other value is
   !!     refused by name.
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, &
-                               CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL
+                               CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL, CD_WaveGrid_Advance
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_End, CD_AGG_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_VALUE, IEEE_QUIET_NAN
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
@@ -112,6 +113,20 @@ PROGRAM test_wave_grid
   CALL require(.NOT. CD_WaveGrid_Field_Varies(field(:, :, 1:1, :, :), 2, CD_WAVEGRID_FIELD_RTOL), &
                'a single point along the axis does not vary')
   CALL require(.NOT. CD_WaveGrid_Field_Varies(field, 3, CD_WAVEGRID_FIELD_RTOL), 'there is no third axis')
+
+  ! the sample positions: nodes moving at a constant velocity, read at the start of a mooring
+  ! step and sampled at its end, are sampled where they are at that time
+  BLOCK
+    REAL(wp) :: x0(3, 2), u(3, 2), xs(3, 2)
+    x0 = RESHAPE([10.0_wp, -4.0_wp, -30.0_wp, 60.0_wp, 2.0_wp, -14.0_wp], [3, 2])
+    u = RESHAPE([0.8_wp, -0.3_wp, 0.5_wp, -1.2_wp, 0.0_wp, 2.0_wp], [3, 2])
+    xs = CD_WaveGrid_Advance(x0 + u*1.025_wp, x0 + u*1.0_wp, 1.025_wp, 1.0_wp, 1.05_wp)
+    CALL require(MAXVAL(ABS(xs - (x0 + u*1.05_wp))) < 1.0e-12_wp, 'a sample position belongs to the sample time')
+    xs = CD_WaveGrid_Advance(x0, x0, 1.0_wp, 1.0_wp, 1.05_wp)
+    CALL require(.NOT. ANY(ABS(xs - x0) > 0.0_wp), 'without a history the positions are sampled as read')
+    xs = CD_WaveGrid_Advance(x0 + u, x0, 1.0_wp, 0.5_wp, 1.0_wp)
+    CALL require(.NOT. ANY(ABS(xs - (x0 + u)) > 0.0_wp), 'at their own time the positions are sampled as read')
+  END BLOCK
 
   ! the deck option, through the aggregate the OpenFAST shell reads it from
   IF (COMMAND_ARGUMENT_COUNT() < 1) THEN

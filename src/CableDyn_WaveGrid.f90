@@ -32,7 +32,7 @@ MODULE CableDyn_WaveGrid
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies
+  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance
 
   !> the tolerance on a wave direction taken as along a grid axis (deg)
   REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_DIR_TOL = 1.0E-4_wp
@@ -139,5 +139,19 @@ CONTAINS
       END DO
     END DO
   END FUNCTION CD_WaveGrid_Field_Varies
+
+  PURE FUNCTION CD_WaveGrid_Advance(x, x_last, t, t_last, t_target) RESULT(xs)
+    !! The positions x of time t advanced to t_target by the velocity (x - x_last)/(t - t_last) of
+    !! the positions x_last of the earlier time t_last: where the wave field is sampled for a
+    !! sample time other than the time of the positions. x itself without a history (t_last not
+    !! before t) or at its own time.
+    REAL(wp), INTENT(IN) :: x(:, :), x_last(:, :), t, t_last, t_target
+    REAL(wp) :: xs(SIZE(x, 1), SIZE(x, 2))
+    IF (t > t_last .AND. ABS(t_target - t) > 0.0_wp) THEN
+      xs = x + (x - x_last)/(t - t_last)*(t_target - t)
+    ELSE
+      xs = x
+    END IF
+  END FUNCTION CD_WaveGrid_Advance
 
 END MODULE CableDyn_WaveGrid
