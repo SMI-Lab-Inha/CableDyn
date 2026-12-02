@@ -1127,6 +1127,9 @@ CONTAINS
             CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
             IF (ErrStat2 /= ErrID_None) CALL prov_note( Inst(id), 'resolution', 0.0_DbKi, .TRUE., &
                                                         ErrStat2 >= AbortErrLev )
+            ! the checkpoint mirror again, now with the resolution finding (a checkpoint before the
+            ! first mooring solve carries it)
+            IF (ErrStat2 < AbortErrLev) CALL save_held_fluid( Inst(id), other )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
             IF (ErrStat >= AbortErrLev) RETURN
             CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
@@ -1946,6 +1949,12 @@ CONTAINS
          CALL release_instance( id )
          RETURN
       END IF
+      ! The same run restoring one of its own states (CalcSteady's operating points) did not restart:
+      ! its provenance record goes on with everything the run has found, and says no restart.
+      IF (same_run) THEN
+         Inst(id)%prov = Inst(old_id)%prov
+         Inst(id)%grid_warned = Inst(old_id)%grid_warned
+      END IF
       ! The rebuilt instance supersedes the one the checkpoint replaced (and the provisional
       ! instance of a fresh process): release their aggregates and workspaces.
       IF (old_id >= 1_IntKi .AND. old_id <= SIZE(Inst) .AND. old_id /= id) CALL release_instance( old_id )
@@ -1953,8 +1962,10 @@ CONTAINS
       ! the provenance record of a run without SeaState fields (with them it was set up above and its
       ! run state restored with the held fields); it says where the run restarted
       IF (LEN_TRIM(Inst(id)%prov_path) == 0) CALL prov_init( Inst(id), p%WaveField, .FALSE., TRIM(p%RootName) )
-      Inst(id)%prov%has_restart = .TRUE.
-      Inst(id)%prov%restarted_from = REAL(other%t_commit, wp)
+      IF (.NOT. same_run) THEN
+         Inst(id)%prov%has_restart = .TRUE.
+         Inst(id)%prov%restarted_from = REAL(other%t_commit, wp)
+      END IF
       ! adopt the restored identity (the OtherState is authoritative across the restart)
       Inst(id)%serial = other%restart_serial
       Inst(id)%t_commit = other%t_commit
@@ -2121,7 +2132,10 @@ CONTAINS
             ! state and re-samples at the same committed positions.
             IF (Inst(id)%use_extfluid) THEN
                IF (Inst(id)%prof_enabled) CALL SYSTEM_CLOCK(prof_phase0)
-               CALL sample_wavefield( Inst(id), p, m, t + p%dtCoupling, ErrStat2, ErrMsg2 )
+               ! (the positions are those of the interval start, the last commit; the node-wise route
+               ! advances them from there, the grid route samples them as they are)
+               CALL sample_wavefield( Inst(id), p, m, t + p%dtCoupling, ErrStat2, ErrMsg2, &
+                                      t_positions=Inst(id)%t_commit )
                IF (ErrStat2 < AbortErrLev) CALL save_held_fluid( Inst(id), other )
                IF (Inst(id)%prof_enabled) THEN
                   CALL SYSTEM_CLOCK(prof_c1)
@@ -2206,7 +2220,7 @@ CONTAINS
    END SUBROUTINE CD_UpdateStates
 
 !----------------------------------------------------------------------------------------------------------------------------------
-   SUBROUTINE sample_wavefield( inst_e, p, m, t_sample, ErrStat, ErrMsg, at_init )
+   SUBROUTINE sample_wavefield( inst_e, p, m, t_sample, ErrStat, ErrMsg, at_init, t_positions )
       !! Sample the SeaState WaveField at every mooring line node's committed position --
       !! fluid velocity (waves + current), fluid acceleration, and the local free-surface
       !! elevation -- and prescribe them to the aggregate for the coming advance. Nodes
@@ -2220,11 +2234,13 @@ CONTAINS
       INTEGER(IntKi),           INTENT(  OUT) :: ErrStat
       CHARACTER(*),             INTENT(  OUT) :: ErrMsg
       LOGICAL, OPTIONAL,        INTENT(IN   ) :: at_init   !< the Init seeding call (see check_wavefield_grid)
+      REAL(DbKi), OPTIONAL,     INTENT(IN   ) :: t_positions  !< the time of the committed positions (default t_sample)
 
       character(*), parameter   :: RoutineName = 'sample_wavefield'
       INTEGER(IntKi)            :: i, l, es, nodeInWater, n_current_nodes
       INTEGER(IntKi)            :: prof_c0, prof_c1, prof_rate
       LOGICAL                   :: init_call, timed
+      REAL(DbKi)                :: t_pos
       REAL(SiKi)                :: zeta1, zeta2, zeta, pdyn, fv(3), fa(3), famcf(3)
       REAL(SiKi)                :: wave_zeta1, wave_zeta2, wave_zeta, wave_pdyn
       REAL(SiKi)                :: wave_fv(3), wave_fa(3), wave_famcf(3)
@@ -2280,7 +2296,9 @@ CONTAINS
       IF (inst_e%nwk_on) THEN
          ! WaterKin SEASTATE_SPECTRAL: the SeaState components evaluated at the nodes, no grid
          IF (timed) CALL SYSTEM_CLOCK(prof_c0, prof_rate)
-         CALL sample_nodewise( inst_e, p%WaveField, t_sample, ErrStat2, ErrMsg2 )
+         t_pos = t_sample
+         IF (PRESENT(t_positions)) t_pos = t_positions
+         CALL sample_nodewise( inst_e, p%WaveField, t_sample, t_pos, ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
          IF (timed) THEN
@@ -2945,7 +2963,7 @@ CONTAINS
       ELSE IF (inst_e%agg%host_current_enabled .AND. wf%Current_InitInput%CurrMod == 2_IntKi) THEN
          CALL SetErrStat( ErrID_Fatal, HEAD//'the user current of CurrMod 2, which SeaState keeps on its grid '// &
                           'only.'//ALT, ErrStat, ErrMsg, RoutineName )
-      ELSE IF (ABS(wf%WaveTimeShift) > 0.0_DbKi) THEN
+      ELSE IF (waves .AND. ABS(wf%WaveTimeShift) > 0.0_DbKi) THEN
          CALL SetErrStat( ErrID_Fatal, HEAD//'a WaveTimeShift, which SeaState applies to its kinematics but not '// &
                           'to its elevation.'//ALT, ErrStat, ErrMsg, RoutineName )
       END IF
@@ -3043,9 +3061,10 @@ CONTAINS
       END IF
    END FUNCTION nwk_eval_depth
 
-   SUBROUTINE sample_nodewise( inst_e, wf, t_sample, ErrStat, ErrMsg )
-      !! WaterKin SEASTATE_SPECTRAL: the fluid fields at the sampling nodes' positions just read
-      !! (fx_xyz) at t_sample. A node evaluates the SeaState components at the two wave steps that
+   SUBROUTINE sample_nodewise( inst_e, wf, t_sample, t_pos, ErrStat, ErrMsg )
+      !! WaterKin SEASTATE_SPECTRAL: the fluid fields at t_sample from the sampling nodes' positions
+      !! just read (fx_xyz), which are those of time t_pos (the committed start of the mooring
+      !! interval whose end is t_sample). A node evaluates the SeaState components at the two wave steps that
       !! bracket t_sample once per step, at its position advanced by its velocity to the middle of
       !! the step (CD_NWK_Eval, the components of its depth), and every sample inside the step
       !! interpolates those values with their exact time derivatives (CD_NWK_Hermite). The steady
@@ -3053,11 +3072,11 @@ CONTAINS
       !! sampler would read it: at the node depth, at the still-water level above it under vertical
       !! or extrapolation stretching, at the Wheeler depth under Wheeler stretching, at the seabed
       !! below it; a dynamic current field is read as SeaState reads it. Node velocities are the
-      !! difference of the last two distinct sample times; a sample at an earlier time (a retry)
-      !! restarts that history and the cache.
+      !! difference of the positions at the last two distinct position times, and a node is advanced
+      !! from t_pos; positions of an earlier time (a retry) restart that history and the cache.
       TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
       TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
-      REAL(DbKi),                INTENT(IN   ) :: t_sample
+      REAL(DbKi),                INTENT(IN   ) :: t_sample, t_pos
       INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
       character(*), parameter :: RoutineName = 'sample_nodewise'
@@ -3072,21 +3091,21 @@ CONTAINS
       h = REAL(wf%EffWtrDpth, wp)
       stmod = wf%WaveStMod
       ! the sample history (node velocities)
-      IF (t_sample > inst_e%nwk_t) THEN
+      IF (t_pos > inst_e%nwk_t) THEN
          IF (inst_e%nwk_t >= 0.0_DbKi) THEN
             inst_e%nwk_xl = inst_e%nwk_x
             inst_e%nwk_tl = inst_e%nwk_t
          ELSE
             inst_e%nwk_xl = inst_e%fx_xyz
-            inst_e%nwk_tl = t_sample
+            inst_e%nwk_tl = t_pos
          END IF
          inst_e%nwk_x = inst_e%fx_xyz
-         inst_e%nwk_t = t_sample
-      ELSE IF (t_sample < inst_e%nwk_t) THEN
+         inst_e%nwk_t = t_pos
+      ELSE IF (t_pos < inst_e%nwk_t) THEN
          inst_e%nwk_x = inst_e%fx_xyz
          inst_e%nwk_xl = inst_e%fx_xyz
-         inst_e%nwk_t = t_sample
-         inst_e%nwk_tl = t_sample
+         inst_e%nwk_t = t_pos
+         inst_e%nwk_tl = t_pos
          inst_e%nwk_step = -HUGE(1_IntKi)
       END IF
       n = 0_IntKi
@@ -3106,7 +3125,7 @@ CONTAINS
                v = 0.0_wp
                IF (inst_e%nwk_t > inst_e%nwk_tl) v = (inst_e%nwk_x(:, i) - inst_e%nwk_xl(:, i))/ &
                                                      REAL(inst_e%nwk_t - inst_e%nwk_tl, wp)
-               xm = inst_e%fx_xyz(:, i) + v*(REAL(n, wp)*dt + 0.5_wp*dt - REAL(t_sample, wp))
+               xm = inst_e%fx_xyz(:, i) + v*(REAL(n, wp)*dt + 0.5_wp*dt - REAL(t_pos, wp))
                inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, &
                                  nwk_eval_depth( inst_e%nwk, MAX(z, xm(3)), ABS(v(3))*0.5_wp*dt ) )
                CALL CD_NWK_Eval( inst_e%nwk, xm(1), xm(2), xm(3), INT(inst_e%nwk_p(i)), inst_e%nwk_val(:, :, i), &
