@@ -137,11 +137,12 @@ def read_deck(path: Path) -> Deck:
                 deck.points[int(parts[0])] = (parts[1], float(parts[2]), float(parts[3]), float(parts[4]))
             except ValueError:
                 continue
-        elif section == "LINES" and parts[0].isdigit() and len(parts) >= 3:
-            try:
-                deck.lines[int(parts[0])] = (int(parts[1]), int(parts[2]))
-            except ValueError:
-                continue
+        elif section == "LINES" and parts[0].isdigit() and len(parts) in (3, 4, 7):
+            # the row forms CableDyn reads: ID NodeA NodeB [Outputs], or stock MoorDyn's
+            # ID LineType AttachA AttachB UnstrLen NumSegs Outputs; a rod end (R1A) attaches
+            # to no point and is left out of the coverage check (0)
+            a, b = (parts[2], parts[3]) if len(parts) == 7 else (parts[1], parts[2])
+            deck.lines[int(parts[0])] = (int(a) if a.isdigit() else 0, int(b) if b.isdigit() else 0)
         elif section == "OPTIONS" and len(parts) >= 2:
             row = value_key(line)
             if row:

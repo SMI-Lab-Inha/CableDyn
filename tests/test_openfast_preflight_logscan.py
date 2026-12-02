@@ -243,6 +243,28 @@ def main() -> int:
                   or "gridcheck" in r.lower()]
     check(guard_rows == ["warn      waveGridCheck"], f"one guard row, warn: {guard_rows}")
 
+    # an indented dtM row still takes the options, and a deck without one is a named error
+    deck_path.write_text("x\n   0.025   dtM\n", encoding="latin-1")
+    conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "")
+    check("SEASTATE_SPECTRAL      WaterKin" in deck_path.read_text(encoding="latin-1"),
+          "the WaterKin row is added after an indented dtM")
+    deck_path.write_text("x\n", encoding="latin-1")
+    try:
+        conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "")
+        check(False, "a deck without dtM is refused")
+    except SystemExit:
+        pass
+    # stock MoorDyn seven-column LINES rows are checked like CableDyn's own
+    stock = write_case(out / "stock_lines", small)
+    deck_text = (stock.parent / "deck.dat").read_text(encoding="ascii")
+    deck_text = deck_text.replace("1 1 2 -\n", "1 main 1 2 850 50 -\n").replace("2 3 4 -\n", "2 main 3 4 850 50 -\n")
+    (stock.parent / "deck.dat").write_text(deck_text, encoding="ascii")
+    report = out / "stock_lines.json"
+    pre.main([str(stock), "--json", str(report)])
+    stock_lines = json.loads(report.read_text(encoding="utf-8"))["lines"]
+    check(len(stock_lines) == 2 and all(entry["outside_axes"] for entry in stock_lines),
+          f"seven-column LINES rows are read and checked: {stock_lines}")
+
     # still water without current reads no grid: a shallow Z_Depth is no finding (CableDyn skips it)
     shallow = {"Z_Depth": "40", "NZ": "2"}
     check(pre.main([str(write_case(out / "still_shallow", {"WaveMod": "0", **shallow})), "--margin", "0"]) == 0,
