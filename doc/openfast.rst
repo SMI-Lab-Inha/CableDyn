@@ -290,11 +290,11 @@ interpolation and the truncation are in :ref:`theory-nodewise-waves`.
   and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``.
 * **Cost.** A node sums its kept components at both ends of each wave step. For a one-hour sea of
   2407 components (``WaveDT = 0.2 s``, Tp 7.65 s) at 600 nodes on three catenaries and a cable in
-  200 m of water, the nodes keep 73 components on average at the default ``waveKinTol`` and the
-  sums take 14 s on one core (gfortran, baseline x86-64 build), about 1 % of a one-hour coupled run
-  of 20 to 25 minutes. The cost grows with the components kept: for a sea of 974 components the
-  sums take 165 s with ``waveKinTol = 0`` (all kept) against 14 s with ``1e-4`` (75 kept on
-  average).
+  200 m of water, the nodes keep 420 components on average at the default ``waveKinTol`` (360 at
+  ``1e-4``: a deep node keeps the long waves that reach it, a node near the surface nearly all) and
+  the sums take about 80 s on one core (gfortran, baseline x86-64 build), some 6 % of a one-hour
+  coupled run of 20 to 25 minutes; the time interpolation between the wave steps adds 2 % to that. Keeping
+  every component (``waveKinTol = 0``) takes about 510 s.
 * **Current.** SeaState's steady current (``CurrMod = 1``) is evaluated at the node from its
   profile where SeaState's sampler would read it (the Wheeler depth under Wheeler stretching, the
   still-water level above it under vertical or extrapolation stretching); a dynamic current field
