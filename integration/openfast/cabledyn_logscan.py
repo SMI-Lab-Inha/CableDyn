@@ -153,11 +153,22 @@ def main(argv: list[str] | None = None) -> int:
     for run in runs:
         lines = run["lines"]
         assert isinstance(lines, dict)
-        bad = any("outside_nodes" in v or "resolution" in v for v in lines.values())
+        # a run-level finding counts on its own: the guard also names rods, bodies and points
+        # outside the grid, which are not deck lines
+        run_level = "first_outside_time" in run or "resolution" in run
+        bad = run_level or any("outside_nodes" in v or "resolution" in v for v in lines.values())
         flagged += bad
         print(f"{run['log']}: route {run['route']}, ended {run['ended']}"
               + (f", record {run.get('record_status')}" if "record" in run else "")
               + (": guard findings" if bad else ": no guard finding"))
+        if "first_outside_time" in run:
+            print(f"  run: nodes outside the grid from t = {run['first_outside_time']} s")
+        if "resolution" in run:
+            print(f"  run: {run['resolution']}")
+        if run_level:
+            rows.append({"log": run["log"], "route": run["route"], "ended": run["ended"], "line": "",
+                         "outside_first_time": run.get("first_outside_time"),
+                         "resolution": run.get("resolution")})
         for lid in sorted(lines):
             v = lines[lid]
             parts = []

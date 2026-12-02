@@ -302,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     waves = not wave_mod.startswith("0")
     multi = number(ss.get("WaveDirMod"), 0) == 1 and number(ss.get("WaveDirRange"), 0) > 0
     wave_dir = number(ss.get("WaveDir"), 0.0)
+    grid_current = number(ss.get("CurrMod"), 0) != 0
     route = deck.options.get("waterkin", deck.options.get("wavekin", "0")).upper()
     spectral = route == "SEASTATE_SPECTRAL"
     warn_mode = deck.options.get("wavegridcheck", "error").lower() == "warn"
@@ -316,7 +317,9 @@ def main(argv: list[str] | None = None) -> int:
             out.append("x")
         if waves and abs(y) + margin > yhw:
             out.append("y")
-        if zd < eff - 1e-6 and z < -zd:
+        # depth matters to the waves and to SeaState's current (uniform in x and y); in still
+        # water with no current nothing reads the grid, and CableDyn does not check it
+        if (waves or grid_current) and zd < eff - 1e-6 and z < -zd:
             out.append("z")
         return out
 

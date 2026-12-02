@@ -213,6 +213,22 @@ def main() -> int:
     check(grid["NZ"] == max(2, math.ceil(grid["Z_Depth"] / (surface / 10.0)) + 1),
           "the hull-only grid is spaced for the surface wavelength, not the deepest joint's")
 
+    # a guard finding that names no deck line (a rod outside the grid) still flags the run
+    rod_dir = out / "rod_logs"
+    rod_dir.mkdir(parents=True, exist_ok=True)
+    rod = message.replace("line 7, 3 nodes", "rod 2, 3 nodes").replace(" Aborting OpenFAST.", "")
+    (rod_dir / "r.log").write_text("\n".join(textwrap.wrap(rod, 100)) + "\n  OpenFAST terminated normally.\n",
+                                   encoding="utf-8")
+    check(scan.scan(rod_dir / "r.log")["lines"] == {}, "a rod is not a deck line")
+    check(scan.main([str(rod_dir)]) == 1, "a run-level guard finding sets the exit status")
+
+    # still water without current reads no grid: a shallow Z_Depth is no finding (CableDyn skips it)
+    shallow = {"Z_Depth": "40", "NZ": "2"}
+    check(pre.main([str(write_case(out / "still_shallow", {"WaveMod": "0", **shallow})), "--margin", "0"]) == 0,
+          "still water with a shallow grid passes")
+    check(pre.main([str(write_case(out / "current_shallow", {"WaveMod": "0", "CurrMod": "1", **shallow})),
+                    "--margin", "0"]) == 1, "a shallow grid under SeaState's current stops")
+
     if failures:
         print("FAIL: " + "; ".join(failures))
         return 1
