@@ -46,7 +46,9 @@ MODULE CableDyn_WaveNodewise
   !! components (CD_Wave_SinCos), and one or two block exponentials (two under Wheeler
   !! stretching, at each end's mapped depth), then the sums, each in CD_WAVE_LANES interleaved
   !! partial sums added in a fixed order (CD_Wave_Sum_Lanes): the result does not depend on the
-  !! thread count or the compiler's vector width. No allocation after CD_NWK_Init.
+  !! thread count or the compiler's vector width. No allocation after CD_NWK_Init. The field holds
+  !! the workspaces of the evaluation, so CD_NWK_Eval is not reentrant: one field serves one thread
+  !! at a time (the OpenFAST module evaluates its nodes in turn).
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_WaveMath, ONLY: CD_Wave_SinCos, CD_Wave_Exp, CD_Wave_Sum_Lanes, CD_WAVE_LANES
   IMPLICIT NONE
@@ -60,6 +62,8 @@ MODULE CableDyn_WaveNodewise
   INTEGER, PARAMETER, PUBLIC :: CD_NWK_NQ = 8
   INTEGER, PARAMETER :: NLEV = 1024
   REAL(wp), PARAMETER :: TWO_PI = 6.28318530717958647692_wp
+  REAL(wp), PARAMETER :: EX_FLUSH = -708.0_wp          !< exponents at or below it give 0 (depth_factors)
+  INTEGER, PARAMETER, PUBLIC :: CD_NWK_MAX_COMPONENTS = 100000  !< the most components the route takes
 
   TYPE :: CD_NWK_Field
     INTEGER :: m = 0                                  !< components with a nonzero amplitude
@@ -118,6 +122,13 @@ CONTAINS
     f%tol = tol
     f%eta0 = c_re(0)/REAL(nstep, wp)
     m = COUNT([(c_re(i)**2 + c_im(i)**2 > 0.0_wp, i=1, n2)])
+    IF (m > CD_NWK_MAX_COMPONENTS) THEN
+      ErrStat = CD_NWK_BADINPUT
+      WRITE (ErrMsg, '(A,I0,A,I0,A)') 'CD_NWK_Init: ', m, ' wave components exceed the ', CD_NWK_MAX_COMPONENTS, &
+        ' the node-wise route takes (each node sums them at every wave step); shorten WaveTMax or narrow '// &
+        'WvLowCOff to WvHiCOff'
+      RETURN
+    END IF
     ALLOCATE (idx(m), kv(m))
     j = 0
     DO i = 1, n2
@@ -405,11 +416,16 @@ CONTAINS
     REAL(wp), INTENT(IN) :: z
     INTEGER :: j
     REAL(wp) :: a, b
+    ! an exponent below EX_FLUSH gives 0: exp(-708) is under 1e-307 of the amplitude, and the
+    ! clamp keeps the block exponential on its vector path (no libm call, no subnormals)
     DO j = 1, np
-      f%ex(j) = f%kk(j)*z
-      f%ex(np + j) = -f%kk(j)*(z + 2.0_wp*f%h)
+      f%ex(j) = MAX(f%kk(j)*z, EX_FLUSH)
+      f%ex(np + j) = MAX(-f%kk(j)*(z + 2.0_wp*f%h), EX_FLUSH)
     END DO
     CALL CD_Wave_Exp(2*np, f%ex, f%ee)
+    DO j = 1, 2*np
+      f%ee(j) = MERGE(0.0_wp, f%ee(j), f%ex(j) <= EX_FLUSH)
+    END DO
     DO j = 1, np
       a = f%ee(j) + f%ee(np + j)
       b = f%ee(j) - f%ee(np + j)
@@ -431,10 +447,11 @@ CONTAINS
     REAL(wp) :: lane(CD_WAVE_LANES, NS), w1, w2, w3, r, q, k
     INTEGER :: i0, l, j, nl, n
 
-    lane = 0.0_wp
     n = 16
     IF (want_z) n = 24
     IF (want_zt) n = NS
+    ! only the lanes and columns this call uses
+    lane(1:MIN(CD_WAVE_LANES, np), 1:n) = 0.0_wp
     DO i0 = 1, np, CD_WAVE_LANES
       nl = MIN(CD_WAVE_LANES, np - i0 + 1)
       DO l = 1, nl

@@ -36,6 +36,7 @@ PROGRAM test_wave_nodewise
   CALL stretching()
   CALL hermite()
   CALL truncation()
+  CALL limits()
 
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
@@ -309,5 +310,31 @@ CONTAINS
     CALL require(CD_NWK_Prefix(f, -h) == f%m, 'tol = 0 keeps every component')
     CALL CD_NWK_End(f)
   END SUBROUTINE truncation
+
+  SUBROUTINE limits()
+    !! more components than CD_NWK_MAX_COMPONENTS stop with a named error; in very deep water a
+    !! short wave's depth factor underflows to exactly 0 instead of a subnormal
+    INTEGER, PARAMETER :: NB = 2*(CD_NWK_MAX_COMPONENTS + 1)
+    REAL(wp), ALLOCATABLE :: br(:), bi(:), bd(:), bk(:)
+    REAL(wp) :: val(CD_NWK_NQ, 2), der(CD_NWK_NQ, 2)
+    TYPE(CD_NWK_Field) :: fb
+    ALLOCATE (br(0:NB/2), bi(0:NB/2), bd(0:NB/2), bk(0:NB/2))
+    br = 1.0_wp
+    bi = 0.0_wp
+    bd = 0.0_wp
+    bk = 1.0_wp
+    CALL CD_NWK_Init(fb, br, bi, bd, bk, NB, 0.1_wp, 100.0_wp, RHO, G, 0, 0.0_wp, es, em)
+    CALL require(es /= CD_NWK_OK .AND. INDEX(em, 'exceed') > 0, 'too many components stop with a named error')
+    CALL CD_NWK_End(fb)
+    CALL clear()
+    CALL put(400, 0.01_wp, 0.0_wp, 0.0_wp, 1000.0_wp)
+    CALL put(10, 1.0_wp, 0.0_wp, 0.0_wp, 1000.0_wp)
+    CALL CD_NWK_Init(f, cre, cim, dir, kv, N, DT, 1000.0_wp, RHO, G, 0, 0.0_wp, es, em)
+    CALL CD_NWK_Set_Step(f, 3)
+    CALL CD_NWK_Eval(f, 0.0_wp, 0.0_wp, -900.0_wp, f%m, val, der)
+    CALL require(ALL(ABS(val(1:6, :)) < HUGE(1.0_wp)) .AND. ABS(val(1, 1)) > 0.0_wp, &
+                 'a deep node with an underflowing short wave keeps the long wave')
+    CALL CD_NWK_End(f)
+  END SUBROUTINE limits
 
 END PROGRAM test_wave_nodewise
