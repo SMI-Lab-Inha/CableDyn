@@ -172,8 +172,8 @@ CONTAINS
     WRITE (un, '(A)') I4//'"wave_dir_mod": '//ji(prov%dir_mod, prov%has_dir_mod)//','
     WRITE (un, '(A)') I4//'"n_components": '//ji(prov%ncomp, prov%has_ncomp)//','
     WRITE (un, '(A)') I4//'"component_fingerprint": '//js(prov%fingerprint)//','
-    WRITE (un, '(A)') I4//'"wave_dt": '//jr(prov%wave_dt, prov%has_wave_dt)//','
-    WRITE (un, '(A)') I4//'"wave_tmax": '//jr(prov%wave_tmax, prov%has_wave_tmax)//','
+    WRITE (un, '(A)') I4//'"wave_dt": '//jr_single(prov%wave_dt, prov%has_wave_dt)//','
+    WRITE (un, '(A)') I4//'"wave_tmax": '//jr_single(prov%wave_tmax, prov%has_wave_tmax)//','
     WRITE (un, '(A)') I4//'"effective_water_depth": '//jr(prov%depth, prov%has_depth)//','
     WRITE (un, '(A)') I4//'"wave_kin_tol": '//jr(prov%tol, prov%has_tol)//','
     WRITE (un, '(A)') I4//'"source_file": '//js(prov%source_file)
@@ -317,6 +317,30 @@ CONTAINS
     WRITE (b, '(ES24.16E3)') v
     o = TRIM(ADJUSTL(b))
   END FUNCTION jr
+
+  FUNCTION jr_single(v, has) RESULT(o)
+    !! A value SeaState holds in single precision (its wave step) as the shortest number that
+    !! reads back to the same single-precision value (0.2, not 0.200000003), or null.
+    REAL(wp), INTENT(IN) :: v
+    LOGICAL, INTENT(IN) :: has
+    CHARACTER(:), ALLOCATABLE :: o
+    CHARACTER(32) :: b
+    CHARACTER(16) :: fmt
+    REAL(REAL32) :: s, back
+    INTEGER :: d, ios
+    IF (.NOT. has .OR. .NOT. (ABS(v) <= REAL(HUGE(s), wp))) THEN
+      o = 'null'
+      RETURN
+    END IF
+    s = REAL(v, REAL32)
+    DO d = 1, 9
+      WRITE (fmt, '(A,I0,A)') '(ES30.', d, 'E3)'
+      WRITE (b, fmt) s
+      READ (b, *, IOSTAT=ios) back
+      IF (ios == 0 .AND. .NOT. (ABS(back - s) > 0.0_REAL32)) EXIT
+    END DO
+    o = TRIM(ADJUSTL(b))
+  END FUNCTION jr_single
 
   FUNCTION jvec(v) RESULT(o)
     REAL(wp), INTENT(IN) :: v(3)

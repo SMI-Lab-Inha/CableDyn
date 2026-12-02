@@ -218,7 +218,8 @@ CONTAINS
 
   LOGICAL FUNCTION CD_Path_Replace(from, to) RESULT(ok)
     !! Move the file `from` over `to` in one step (MoveFileEx with replacement on Windows, rename
-    !! elsewhere), both runtime spellings as an OPEN takes them; .FALSE. when it fails.
+    !! elsewhere), both runtime spellings as an OPEN takes them; .FALSE. when it fails, and then
+    !! `from` is removed. On Windows a reader holding `to` open is waited for up to a second.
     CHARACTER(*), INTENT(IN) :: from, to
     ok = c_path_replace(from, INT(LEN_TRIM(from), C_INT), to, INT(LEN_TRIM(to), C_INT)) == 0_C_INT
   END FUNCTION CD_Path_Replace

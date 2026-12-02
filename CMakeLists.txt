@@ -1319,6 +1319,8 @@ set_tests_properties(wave_nodewise PROPERTIES LABELS "fortran;unit;openfast")
 add_executable(test_provenance tests/test_provenance.f90)
 target_link_libraries(test_provenance PRIVATE cabledyn_core)
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
+# a directory where the test writes a record: the replacement fails and must leave no .tmp
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/provenance/blocked.json)
 add_test(NAME provenance COMMAND test_provenance WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
 set_tests_properties(provenance PROPERTIES LABELS "fortran;unit")
 

@@ -47,6 +47,8 @@ PROGRAM test_provenance
   p%ny = 2
   p%nz = 11
   p%grid_check = 'warn'
+  p%has_wave_dt = .TRUE.
+  p%wave_dt = REAL(0.2_REAL32, wp)          ! SeaState's single-precision wave step
   ALLOCATE (p%lines(2))
   p%lines(1)%id = 1
   p%lines(1)%n_nodes = 51
@@ -89,8 +91,15 @@ PROGRAM test_provenance
     CALL has('"resolution_flags": []')
     CALL has('"dropped_velocity_variance_max": null')
     CALL has('"restarted_from": null')
+    CALL has('"wave_dt": 2.0E-001')
     CALL has('"status": "complete"')
   END IF
+  ! a record that cannot replace its target (a directory of that name, made by CMake) fails
+  ! and leaves no temporary file
+  CALL CD_Prov_Write(p, 'blocked.json', 'init', es, em)
+  CALL require(es /= 0, 'a failed replacement is reported')
+  INQUIRE (FILE='blocked.json.tmp', EXIST=there)
+  CALL require(.NOT. there, 'a failed replacement leaves no temporary file')
   OPEN (NEWUNIT=u, FILE=PATH, STATUS='OLD', IOSTAT=ios)
   IF (ios == 0) CLOSE (u, STATUS='DELETE')
 
