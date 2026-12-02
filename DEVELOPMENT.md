@@ -258,6 +258,13 @@ stack overflow while ElastoDyn initialises.
 checks that the CableDyn banner appears in the log, that the executable names itself
 `OpenFAST-<OpenFAST base>-CableDyn-<CableDyn version>`, and that the output is finite.
 
+The SeaState wave-grid checks of the OpenFAST module (`OPTIONS waveGridCheck`) run only inside
+OpenFAST. `validation/scripts/openfast_wave_grid_guard.py --exe <openfast.exe> --case-dir <dir>
+--work <dir>` runs the IEA-15 MW model of the OpenFAST tutorial (the r-test `MD_Shared` turbine-1
+files in `<dir>`) under grids that must stop the run by default and run with `waveGridCheck warn`,
+and under grids that must run; with `--base-exe` (an `openfast.exe` built from the previous CableDyn
+sources) it also requires the same output as that build where the run passes.
+
 An `openfast.exe` built this way through CMake does not embed the UTF-8
 active-code-page manifest (`app/utf8_code_page.manifest`), so on Windows it may not
 open input files in folders whose names the system code page cannot spell. The

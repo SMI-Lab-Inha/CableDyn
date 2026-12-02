@@ -136,7 +136,9 @@ MODULE CableDyn
                               CD_Set_System_Line_Friction_Anchors, &
                               CD_Recompute_System_Acceleration, CD_SYSTEM_OK
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
-   USE SeaSt_WaveField_Types, ONLY: WaveMod_None
+   USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
+   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Off_Vertex, CD_WAVEGRID_DIR_TOL, &
+                                CD_WAVEGRID_COARSE_HALF_NODES
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
 
    IMPLICIT NONE
@@ -266,8 +268,12 @@ MODULE CableDyn
       LOGICAL                 :: use_extfluid = .FALSE.
       INTEGER(IntKi)          :: nfluid = 0
       REAL(wp), ALLOCATABLE   :: fx_xyz(:,:), fx_vel(:,:), fx_acc(:,:), fx_wl(:), fx_pd(:)
-      ! TRUE once the warning that sampling nodes lie outside the SeaState wave-kinematics
-      ! grid has been issued: one warning per run (check_wavefield_grid).
+      ! the wave-grid guard's workspace (check_wavefield_grid): the SeaState free-surface elevation
+      ! as sampled at each node, and the nodes it flags
+      REAL(wp), ALLOCATABLE   :: fx_zeta(:)
+      LOGICAL, ALLOCATABLE    :: fx_flag(:)
+      ! TRUE once the warning that sampling nodes lie outside the SeaState wave-kinematics grid has
+      ! been issued (OPTION waveGridCheck warn): one warning per run (check_wavefield_grid).
       LOGICAL                 :: grid_warned = .FALSE.
       LOGICAL                 :: curr_grid_warned = .FALSE.   !< the dynamic current-field grid check has warned
       ! CHECKPOINT-RESTART identity: serial is the generation stamp minted at
@@ -1033,7 +1039,8 @@ CONTAINS
          END IF
          ALLOCATE (Inst(id)%fx_xyz(3, Inst(id)%nfluid), Inst(id)%fx_vel(3, Inst(id)%nfluid), &
                    Inst(id)%fx_acc(3, Inst(id)%nfluid), Inst(id)%fx_wl(Inst(id)%nfluid), &
-                   Inst(id)%fx_pd(Inst(id)%nfluid), STAT=ErrStat2)
+                   Inst(id)%fx_pd(Inst(id)%nfluid), Inst(id)%fx_zeta(Inst(id)%nfluid), &
+                   Inst(id)%fx_flag(Inst(id)%nfluid), STAT=ErrStat2)
          IF (ErrStat2 /= 0) THEN
             CALL SetErrStat( ErrID_Fatal, 'Could not allocate the ambient-fluid sampling workspace.', &
                              ErrStat, ErrMsg, RoutineName )
@@ -1073,6 +1080,11 @@ CONTAINS
          ! the IC is the still-water equilibrium, wave kinematics act from t = 0.
          CALL sample_wavefield( Inst(id), p, m, 0.0_DbKi, ErrStat2, ErrMsg2, at_init=.TRUE. )
          IF (ErrStat2 < AbortErrLev) CALL save_held_fluid( Inst(id), other )
+         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
+         ! the grid's resolution across the waves, on the static positions just sampled (the
+         ! coverage is checked in sample_wavefield, here and at every mooring step)
+         CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
          CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
@@ -1719,7 +1731,8 @@ CONTAINS
          Inst(id)%nfluid = CD_AGG_NFluidNodes( Inst(id)%agg, es, em )
          ALLOCATE (Inst(id)%fx_xyz(3, Inst(id)%nfluid), Inst(id)%fx_vel(3, Inst(id)%nfluid), &
                    Inst(id)%fx_acc(3, Inst(id)%nfluid), Inst(id)%fx_wl(Inst(id)%nfluid), &
-                   Inst(id)%fx_pd(Inst(id)%nfluid), STAT=ErrStat2)
+                   Inst(id)%fx_pd(Inst(id)%nfluid), Inst(id)%fx_zeta(Inst(id)%nfluid), &
+                   Inst(id)%fx_flag(Inst(id)%nfluid), STAT=ErrStat2)
          IF (ErrStat2 /= 0) THEN
             CALL SetErrStat( ErrID_Fatal, 'Could not allocate the ambient-fluid workspace (rebuild).', &
                              ErrStat, ErrMsg, RoutineName )
@@ -2160,11 +2173,12 @@ CONTAINS
       REAL(SiKi)                :: wave_fv(3), wave_fa(3), wave_famcf(3)
       REAL(wp)                  :: profile_fv(3), steady_fv_wp(3), grid_z
       REAL(SiKi)                :: steady_fv(3), grid_fv(3), grid_weight
-      ! the SeaState free-surface elevation as sampled at each node (kept also when the host
-      ! waves are off and fx_wl takes the still-water level): SeaState's Wheeler stretching
-      ! interpolates the current at the depth mapped with it. Only the grid check reads it, so
-      ! it exists only until that check has warned.
-      REAL(wp), ALLOCATABLE     :: wl_sampled(:)
+      ! check_grid: the grid check runs on this sample (always under OPTION waveGridCheck error, the
+      ! default; until its one warning under warn). It reads the SeaState free-surface elevation
+      ! as sampled at each node (inst_e%fx_zeta, kept also when the host waves are off and fx_wl
+      ! takes the still-water level): SeaState's Wheeler stretching interpolates the current at
+      ! the depth mapped with it.
+      LOGICAL                   :: check_grid
       CHARACTER(ErrMsgLen)      :: em
       INTEGER(IntKi)            :: ErrStat2
       CHARACTER(ErrMsgLen)      :: ErrMsg2
@@ -2206,7 +2220,7 @@ CONTAINS
                           ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
-      IF (.NOT. inst_e%grid_warned) ALLOCATE (wl_sampled(inst_e%nfluid))
+      check_grid = .NOT. inst_e%grid_warned
       IF (timed) CALL SYSTEM_CLOCK(prof_c0, prof_rate)
       DO i = 1, inst_e%nfluid
          IF (.NOT. inst_e%agg%host_wave_enabled .AND. .NOT. inst_e%agg%host_current_enabled) THEN
@@ -2224,7 +2238,7 @@ CONTAINS
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
             IF (ErrStat >= AbortErrLev) RETURN
          END IF
-         IF (ALLOCATED(wl_sampled)) wl_sampled(i) = REAL(zeta, wp)
+         IF (check_grid) inst_e%fx_zeta(i) = REAL(zeta, wp)
          steady_fv = 0.0_SiKi
          IF (nodeInWater /= 0_IntKi .AND. &
              (.NOT. inst_e%agg%host_wave_enabled .OR. .NOT. inst_e%agg%host_current_enabled)) THEN
@@ -2309,11 +2323,13 @@ CONTAINS
          prof_c0 = prof_c1
       END IF
       ! Grid coverage: checked on the positions just sampled (with their free-surface
-      ! elevations), at Init (the static equilibrium) and then every mooring step until the one
-      ! warning has been issued.
-      IF (.NOT. inst_e%grid_warned) THEN
-         CALL check_wavefield_grid( inst_e, p%WaveField, t_sample, init_call, wl_sampled, ErrStat2, ErrMsg2 )
+      ! elevations), at Init (the static equilibrium) and then every mooring step: to the end of
+      ! the run, which it stops at the first node outside (OPTION waveGridCheck error, the
+      ! default), or until its one warning (waveGridCheck warn).
+      IF (check_grid) THEN
+         CALL check_wavefield_grid( inst_e, p%WaveField, t_sample, init_call, ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
       END IF
       IF (.NOT. inst_e%curr_grid_warned) CALL check_current_field_grid( inst_e, p%WaveField, t_sample )
       IF (timed) THEN
@@ -2333,20 +2349,27 @@ CONTAINS
    END SUBROUTINE sample_wavefield
 
 !----------------------------------------------------------------------------------------------------------------------------------
-   SUBROUTINE check_wavefield_grid( inst_e, wf, t_sample, at_init, wl_sampled, ErrStat, ErrMsg )
-      !! Warn, once per run, when sampling nodes lie outside the SeaState wave-kinematics grid.
-      !! The volume grid spans X_HalfWidth and Y_HalfWidth about the origin of the global frame
-      !! the nodes are sampled in (FAST.Farm runs in still water and never samples) and Z_Depth
-      !! below the SWL. Beyond it SeaState clamps the position to the grid boundary (GridInterp
-      !! SetIndex horizontally, the depth mapping of WaveField_Interp_Setup4D vertically), so
-      !! the node receives the kinematics of the nearest boundary point -- out of phase
-      !! horizontally, too strong below Z_Depth. SeaState's own clamping notice is generic, names
-      !! no node, and is issued once, at the Init sample, where the glue drops it. The extents are
-      !! read from the WaveField's volume-grid parameters, i.e. exactly the grid the sampler
-      !! interpolates. Excursions below 1 % of the boundary grid spacing are ignored. Below a
-      !! grid that reaches the seabed (Z_Depth = WtrDpth + MSL2SWL, the SeaState maximum) a node
-      !! is in the seabed and the seabed kinematics are the right ones. SeaState's current is
+   SUBROUTINE check_wavefield_grid( inst_e, wf, t_sample, at_init, ErrStat, ErrMsg )
+      !! The wave-grid guard on coverage: sampling nodes in the water that lie outside the SeaState
+      !! wave-kinematics grid. The volume grid spans X_HalfWidth and Y_HalfWidth about the origin
+      !! of the global frame the nodes are sampled in (FAST.Farm runs in still water and never
+      !! samples) and Z_Depth below the SWL. Beyond it SeaState clamps the position to the grid
+      !! boundary (GridInterp SetIndex horizontally, the depth mapping of WaveField_Interp_Setup4D
+      !! vertically), so the node receives the kinematics of the nearest boundary point -- out of
+      !! phase horizontally, too strong below Z_Depth. SeaState's own clamping notice is generic,
+      !! names no node, and is issued once, at the Init sample, where the glue drops it. The
+      !! extents are read from the WaveField's volume-grid parameters, i.e. exactly the grid the
+      !! sampler interpolates. Excursions below 1 % of the boundary grid spacing are ignored.
+      !! Below a grid that reaches the seabed (Z_Depth = WtrDpth + MSL2SWL, the SeaState maximum) a
+      !! node is in the seabed and the seabed kinematics are the right ones. SeaState's current is
       !! uniform in x and y, so the horizontal check applies to waves only.
+      !!
+      !! Under OPTION waveGridCheck error (the default) a node outside is a fatal error, at Init
+      !! (the static equilibrium, t = 0) or at the first mooring step whose sample finds one: the
+      !! run stops there, and the message gives the time. Under waveGridCheck warn it is a
+      !! warning, given once per run, and the nodes keep the boundary kinematics. The message
+      !! lists, by line (or body, rod, buoy point), the nodes outside with the deepest and the
+      !! shallowest of them.
       !!
       !! Only nodes in the water are checked: a node above the free surface carries no fluid
       !! load whatever kinematics it is given, so a suspended cable or jumper above the water
@@ -2355,28 +2378,27 @@ CONTAINS
       !! off), which decides its wetting in CableDyn, and, without wave stretching
       !! (WaveStMod = 0), at or below the still-water level too, above which SeaState gives a
       !! node zero kinematics without reading the grid. Called after the nodes' sampling, on the
-      !! positions just sampled. Cost: a few comparisons per node per mooring step until the
-      !! warning. at_init marks the Init call, at the static equilibrium (t = 0).
+      !! positions just sampled, with the SeaState elevations sampled there (fx_zeta). Cost: a few
+      !! comparisons per node per mooring step.
       !!
-      !! The message states first that it is given once, so that a caller's message buffer that
-      !! cuts its tail keeps that; the farthest-node details are left out if the message would not
-      !! fit the remaining length of ErrMsg.
+      !! The message is built to fit the room left in ErrMsg: the option that downgrades the error
+      !! is always in it, the per-line list is cut short ('and N more') before it would overflow,
+      !! and the farthest-node details are left out if they would not fit.
       TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
       TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
       REAL(DbKi),                INTENT(IN   ) :: t_sample
       LOGICAL,                   INTENT(IN   ) :: at_init
-      REAL(wp),                  INTENT(IN   ) :: wl_sampled(:)   !< SeaState elevation as sampled per node
       INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
 
       character(*), parameter   :: RoutineName = 'check_wavefield_grid'
-      LOGICAL                   :: waves, grid_current, check_xy(2), check_z, outside
+      LOGICAL                   :: waves, grid_current, check_xy(2), check_z, outside, fatal
       INTEGER(IntKi)            :: i, k, nout, nin, nwet, room
       REAL(wp)                  :: lo(2), hi(2), tol(2), zbot, tol_z, ex, ex_max(3), at_max(3), surface
       REAL(wp)                  :: zq, dep
       CHARACTER(11)             :: inp(3), res(3)
       CHARACTER(1024)           :: farthest, enlarge, refine
-      CHARACTER(:), ALLOCATABLE :: head, msg
+      CHARACTER(:), ALLOCATABLE :: head, fix, option, by_line, msg
 
       ErrStat = ErrID_None
       ErrMsg  = ''
@@ -2401,6 +2423,7 @@ CONTAINS
       ex_max = 0.0_wp
       at_max = 0.0_wp
       DO i = 1, inst_e%nfluid
+         inst_e%fx_flag(i) = .FALSE.
          ! nodes above the free surface carry no fluid load (see above)
          surface = inst_e%fx_wl(i)
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
@@ -2426,7 +2449,8 @@ CONTAINS
             zq = inst_e%fx_xyz(3, i)
             IF (wf%WaveMod /= WaveMod_None .AND. wf%WaveStMod == 3_IntKi) THEN
                dep = REAL(wf%EffWtrDpth, wp)
-               IF (dep + wl_sampled(i) > 0.0_wp) zq = MIN(dep*(dep + zq)/(dep + wl_sampled(i)) - dep, 0.0_wp)
+               IF (dep + inst_e%fx_zeta(i) > 0.0_wp) &
+                  zq = MIN(dep*(dep + zq)/(dep + inst_e%fx_zeta(i)) - dep, 0.0_wp)
             END IF
             ex = zbot - zq
             IF (ex > tol_z) THEN
@@ -2437,7 +2461,10 @@ CONTAINS
                END IF
             END IF
          END IF
-         IF (outside) nout = nout + 1_IntKi
+         IF (outside) THEN
+            nout = nout + 1_IntKi
+            inst_e%fx_flag(i) = .TRUE.
+         END IF
       END DO
       IF (nout == 0_IntKi) RETURN
 
@@ -2478,24 +2505,270 @@ CONTAINS
       END DO
       IF (ex_max(3) > 0.0_wp) enlarge = TRIM(enlarge)//' (Z_Depth at most WtrDpth + MSL2SWL, its default)'
 
-      inst_e%grid_warned = .TRUE.
+      fatal = .NOT. inst_e%agg%wave_grid_warn
       head = 'CableDyn mooring module: '//TRIM(Num2LStr(nout))//' of the '//TRIM(Num2LStr(nwet))// &
              ' CableDyn sampling nodes in the water lie outside the SeaState wave-kinematics grid at t = '// &
-             TRIM(Num2LStr(t_sample))//' s (warned once). SeaState clamps them to the grid boundary, so '// &
-             'their fluid kinematics and loads are not physical.'
-      msg = head//' Farthest: '//TRIM(farthest(3:))//'. In the SeaState input file enlarge '//TRIM(enlarge)// &
-            ' to cover the lines with margin for their motion, and raise '//TRIM(refine)// &
-            ' to keep the grid spacing.'
+             TRIM(Num2LStr(t_sample))//' s'
+      IF (fatal) THEN
+         head = head//', where SeaState would give them the kinematics of the grid boundary, which are not '// &
+                'physical there.'
+         option = ' To run on with those kinematics, set waveGridCheck warn in the OPTIONS of the CableDyn deck.'
+      ELSE
+         inst_e%grid_warned = .TRUE.
+         head = head//' (warned once). SeaState clamps them to the grid boundary, so their fluid kinematics '// &
+                'and loads are not physical.'
+         option = ' (OPTIONS waveGridCheck warn; the default, error, stops the run here.)'
+      END IF
+      fix = ' In the SeaState input file enlarge '//TRIM(enlarge)//' to cover the lines with margin for '// &
+            'their motion, and raise '//TRIM(refine)//' to keep the grid spacing.'
       ! SetErrStat appends the message to ErrMsg after a line break and the routine name
-      room = LEN(ErrMsg) - LEN_TRIM(ErrMsg) - LEN(RoutineName) - 2
-      IF (LEN(msg) > room) msg = head//' Enlarge '//TRIM(enlarge)//' in the SeaState input file.'
-      CALL SetErrStat( ErrID_Warn, msg, ErrStat, ErrMsg, RoutineName )
-      ! The OpenFAST glue does not print module initialization warnings (FAST_InitializeAll_T
-      ! passes its status on to FAST_InitMappings, which resets it), so the Init check also
-      ! writes the warning to the screen, as the deck dtM warning does. A warning raised
-      ! during the time march reaches the screen through the glue's error check.
-      IF (at_init) CALL WrScr( '   WARNING: '//msg )
+      room = LEN(ErrMsg) - LEN(RoutineName) - 2 - LEN(head) - LEN(option) - LEN(fix)
+      CALL flagged_nodes_by_line( inst_e, room - 16, by_line )
+      msg = head
+      IF (LEN(by_line) > 0) msg = msg//' By line: '//by_line//'.'
+      IF (LEN(msg) + LEN(fix) + LEN(option) + 12 + LEN_TRIM(farthest) <= LEN(ErrMsg) - LEN(RoutineName) - 2) &
+         msg = msg//' Farthest: '//TRIM(farthest(3:))//'.'
+      msg = msg//fix//option
+      IF (fatal) THEN
+         CALL SetErrStat( ErrID_Fatal, msg, ErrStat, ErrMsg, RoutineName )
+      ELSE
+         CALL SetErrStat( ErrID_Warn, msg, ErrStat, ErrMsg, RoutineName )
+         ! The OpenFAST glue does not print module initialization warnings (FAST_InitializeAll_T
+         ! passes its status on to FAST_InitMappings, which resets it), so the Init check also
+         ! writes the warning to the screen, as the deck dtM warning does. A warning raised
+         ! during the time march reaches the screen through the glue's error check.
+         IF (at_init) CALL WrScr( '   WARNING: '//msg )
+      END IF
    END SUBROUTINE check_wavefield_grid
+
+   SUBROUTINE check_wavefield_resolution( inst_e, wf, ErrStat, ErrMsg )
+      !! The wave-grid guard on resolution across the waves, at initialisation (once per run: a
+      !! checkpoint restart, whose run passed it, rebuilds without it). A SeaState grid with NX = 2
+      !! has three points along x (-X_HalfWidth, 0, X_HalfWidth), and SeaState's GridInterp
+      !! interpolates the kinematics between them with the quadratic through the three
+      !! (CableDyn_WaveGrid). That is exact only for waves that do not vary along x, a long-crested
+      !! sea travelling along y; likewise NY = 2 only for a sea along x. Under any other sea -- a
+      !! long-crested one in another direction, a short-crested one, or components in several
+      !! directions -- the sampling nodes in the water between grid points across that axis receive
+      !! an interpolation over a large part of a wavelength, wrong in amplitude and phase.
+      !!
+      !! The sea's directions are those of its first-order components with a nonzero amplitude
+      !! (WaveDirArr where WaveElevC0 is nonzero: one direction for a long-crested sea, the spread
+      !! of WaveDirMod 1, the component directions of WaveMod 7), or WaveDir where SeaState keeps no
+      !! components (WaveMod 6 reads the kinematics themselves). A direction is along an axis
+      !! within CD_WAVEGRID_DIR_TOL (1e-4 deg). Checked on the static positions just sampled, with
+      !! the wet-node rule of check_wavefield_grid; nodes outside the grid are left to that check.
+      !! A node on a grid line across the coarse axis (within 1 % of the spacing) is exact there
+      !! and not flagged.
+      !!
+      !! Under OPTION waveGridCheck error (the default) a flagged node is a fatal error; under warn
+      !! a warning, written to the screen too (the glue drops Init warnings). Only the waves are
+      !! concerned: SeaState's current is uniform in x and y.
+      TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
+      CHARACTER(*),              INTENT(  OUT) :: ErrMsg
+
+      character(*), parameter   :: RoutineName = 'check_wavefield_resolution'
+      CHARACTER(1), PARAMETER   :: AXIS_NAME(2) = ['x', 'y'], AXIS_UPPER(2) = ['X', 'Y']
+      LOGICAL                   :: coarse(2), fatal, inside
+      INTEGER(IntKi)            :: i, k, i0, i1, ndir, nflag, nwet, room, half(2)
+      REAL(wp)                  :: lo(2), delta(2), tol(2), surface, dmin, dmax
+      REAL(wp), ALLOCATABLE     :: dirs(:)
+      CHARACTER(:), ALLOCATABLE :: head, sea, grid, fix, option, by_line, msg
+
+      ErrStat = ErrID_None
+      ErrMsg  = ''
+      IF (.NOT. (inst_e%agg%host_wave_enabled .AND. wf%WaveMod /= WaveMod_None)) RETURN
+      DO k = 1, 2
+         half(k)  = (wf%VolGridParams%n(k + 1) + 1_IntKi)/2_IntKi
+         lo(k)    = REAL(wf%VolGridParams%pZero(k + 1), wp)
+         delta(k) = REAL(wf%VolGridParams%delta(k + 1), wp)
+         tol(k)   = 0.01_wp*delta(k)
+      END DO
+      IF (ALL(half > CD_WAVEGRID_COARSE_HALF_NODES)) RETURN
+
+      ! the directions of the components the sea carries
+      ndir = 0_IntKi
+      IF (wf%WaveMod /= WaveMod_ExtFull .AND. ALLOCATED(wf%WaveDirArr) .AND. ALLOCATED(wf%WaveElevC0)) THEN
+         i0 = MAX(LBOUND(wf%WaveDirArr, 1), LBOUND(wf%WaveElevC0, 2))
+         i1 = MIN(UBOUND(wf%WaveDirArr, 1), UBOUND(wf%WaveElevC0, 2))
+         ALLOCATE (dirs(MAX(1_IntKi, i1 - i0 + 1_IntKi)))
+         DO i = i0, i1
+            IF (wf%WaveElevC0(1, i) == 0.0_SiKi .AND. wf%WaveElevC0(2, i) == 0.0_SiKi) CYCLE
+            ndir = ndir + 1_IntKi
+            dirs(ndir) = REAL(wf%WaveDirArr(i), wp)
+         END DO
+      ELSE
+         ALLOCATE (dirs(1))
+      END IF
+      IF (ndir == 0_IntKi) THEN
+         ndir = 1_IntKi
+         dirs(1) = REAL(wf%WaveDir, wp)
+      END IF
+      CALL CD_WaveGrid_Coarse_Axes( half, dirs(1:ndir), coarse )
+      IF (.NOT. ANY(coarse)) RETURN
+
+      ! the nodes in the water between grid points across a coarse axis
+      nflag = 0_IntKi
+      nwet  = 0_IntKi
+      DO i = 1, inst_e%nfluid
+         inst_e%fx_flag(i) = .FALSE.
+         surface = inst_e%fx_wl(i)
+         IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
+         IF (inst_e%fx_xyz(3, i) > surface) CYCLE
+         nwet = nwet + 1_IntKi
+         inside = .FALSE.
+         DO k = 1, 2
+            IF (coarse(k)) inside = inside .OR. CD_WaveGrid_Off_Vertex( inst_e%fx_xyz(k, i), lo(k), delta(k), &
+                                                                        wf%VolGridParams%n(k + 1), tol(k) )
+         END DO
+         IF (inside) THEN
+            nflag = nflag + 1_IntKi
+            inst_e%fx_flag(i) = .TRUE.
+         END IF
+      END DO
+      IF (nflag == 0_IntKi) RETURN
+
+      dmin = MINVAL(dirs(1:ndir))
+      dmax = MAXVAL(dirs(1:ndir))
+      IF (wf%WaveMultiDir) THEN
+         sea = 'a short-crested sea (directions '//TRIM(Num2LStr(dmin))//' to '//TRIM(Num2LStr(dmax))//' deg)'
+      ELSE IF (dmax - dmin <= CD_WAVEGRID_DIR_TOL) THEN
+         sea = 'long-crested waves at '//TRIM(Num2LStr(dmin))//' deg'
+      ELSE
+         sea = 'wave components in directions from '//TRIM(Num2LStr(dmin))//' to '//TRIM(Num2LStr(dmax))//' deg'
+      END IF
+      grid = ''
+      DO k = 1, 2
+         IF (.NOT. coarse(k)) CYCLE
+         IF (LEN(grid) > 0) grid = grid//' and '
+         grid = grid//'N'//AXIS_UPPER(k)//' = '//TRIM(Num2LStr(half(k)))//' (3 points '// &
+                TRIM(Num2LStr(delta(k)))//' m apart in '//AXIS_NAME(k)//')'
+      END DO
+      fatal = .NOT. inst_e%agg%wave_grid_warn
+      head = 'CableDyn mooring module: the SeaState wave-kinematics grid has '//grid//' under '//sea// &
+             ', which vary along that axis: SeaState interpolates them between the three grid points, '// &
+             'over distances that are a large part of a wavelength or more, and '//TRIM(Num2LStr(nflag))//' of the '// &
+             TRIM(Num2LStr(nwet))//' CableDyn sampling nodes in the water lie between grid points there.'
+      fix = ' A grid with NY = 2 represents only waves along x (0 or 180 deg) and one with NX = 2 only '// &
+            'waves along y (90 or 270 deg), within 1e-4 deg; in the SeaState input file raise the count so '// &
+            'that the spacing resolves the shortest wavelength that matters at the lines (a tenth of it '// &
+            'or finer).'
+      IF (fatal) THEN
+         option = ' To run on with the interpolated kinematics, set waveGridCheck warn in the OPTIONS of '// &
+                  'the CableDyn deck.'
+      ELSE
+         option = ' (OPTIONS waveGridCheck warn; the default, error, stops the run here.)'
+      END IF
+      room = LEN(ErrMsg) - LEN(RoutineName) - 2 - LEN(head) - LEN(option) - LEN(fix)
+      CALL flagged_nodes_by_line( inst_e, room - 16, by_line )
+      msg = head
+      IF (LEN(by_line) > 0) msg = msg//' By line: '//by_line//'.'
+      msg = msg//fix//option
+      IF (fatal) THEN
+         CALL SetErrStat( ErrID_Fatal, msg, ErrStat, ErrMsg, RoutineName )
+      ELSE
+         CALL SetErrStat( ErrID_Warn, msg, ErrStat, ErrMsg, RoutineName )
+         CALL WrScr( '   WARNING: '//msg )
+      END IF
+
+   END SUBROUTINE check_wavefield_resolution
+
+   SUBROUTINE flagged_nodes_by_line( inst_e, budget, report )
+      !! The sampling nodes flagged in inst_e%fx_flag, by line, in the order of the fluid blocks
+      !! (CD_AGG_GetFluidNodePositions: the EI = 0 lines, the finite-EI cables, then the Rigid6
+      !! body reference points, the rod stations and the buoy points): per line the count and the
+      !! positions of the deepest and the shallowest flagged node, '; '-separated. An item that
+      !! would take the report past `budget` characters is left out and counted in a closing
+      !! 'and N more'.
+      TYPE(CD_OF_Instance),      INTENT(IN ) :: inst_e
+      INTEGER(IntKi),            INTENT(IN ) :: budget
+      CHARACTER(:), ALLOCATABLE, INTENT(OUT) :: report
+      INTEGER(IntKi)            :: b, i, n, ideep, ishal, nskip
+      CHARACTER(:), ALLOCATABLE :: item
+
+      report = ''
+      nskip = 0_IntKi
+      IF (.NOT. ALLOCATED(inst_e%agg%fl_off)) RETURN
+      DO b = 1, SIZE(inst_e%agg%fl_off) - 1
+         n = 0_IntKi
+         ideep = 0_IntKi
+         ishal = 0_IntKi
+         DO i = inst_e%agg%fl_off(b) + 1, MIN(inst_e%agg%fl_off(b + 1), inst_e%nfluid)
+            IF (.NOT. inst_e%fx_flag(i)) CYCLE
+            n = n + 1_IntKi
+            IF (ideep == 0_IntKi) THEN
+               ideep = i
+               ishal = i
+            END IF
+            IF (inst_e%fx_xyz(3, i) < inst_e%fx_xyz(3, ideep)) ideep = i
+            IF (inst_e%fx_xyz(3, i) > inst_e%fx_xyz(3, ishal)) ishal = i
+         END DO
+         IF (n == 0_IntKi) CYCLE
+         IF (n == 1_IntKi) THEN
+            item = TRIM(fluid_block_label(inst_e%agg, b))//', 1 node, at '//node_position(ideep)
+         ELSE
+            item = TRIM(fluid_block_label(inst_e%agg, b))//', '//TRIM(Num2LStr(n))//' nodes, deepest at '// &
+                    node_position(ideep)//', shallowest at '//node_position(ishal)
+         END IF
+         IF (LEN(report) + LEN(item) + 2 > budget) THEN
+            nskip = nskip + 1_IntKi
+            CYCLE
+         END IF
+         IF (LEN(report) > 0) report = report//'; '
+         report = report//item
+      END DO
+      IF (nskip > 0_IntKi) report = report//'; and '//TRIM(Num2LStr(nskip))//' more'
+
+   CONTAINS
+
+      FUNCTION node_position(i) RESULT(s)
+         INTEGER(IntKi), INTENT(IN) :: i
+         CHARACTER(:), ALLOCATABLE :: s
+         s = '(x, y, z) = ('//TRIM(Num2LStr(inst_e%fx_xyz(1, i)))//', '//TRIM(Num2LStr(inst_e%fx_xyz(2, i)))// &
+             ', '//TRIM(Num2LStr(inst_e%fx_xyz(3, i)))//') m'
+      END FUNCTION node_position
+
+   END SUBROUTINE flagged_nodes_by_line
+
+   FUNCTION fluid_block_label( agg, b ) RESULT(label)
+      !! The name of fluid block b of the aggregate (CD_AGG_GetFluidNodePositions): 'line <ID>' with
+      !! the deck's LINES id for an EI = 0 line or a finite-EI cable, else the body, rod or buoy
+      !! point with its position among those of the deck.
+      TYPE(CD_AGG_ModuleType), INTENT(IN) :: agg
+      INTEGER(IntKi),          INTENT(IN) :: b
+      CHARACTER(64)                       :: label
+      INTEGER(IntKi) :: k, obj
+      LOGICAL        :: cable
+
+      label = ''
+      IF (b <= agg%fl_nlines + agg%ncable) THEN
+         cable = b > agg%fl_nlines
+         obj = b
+         IF (cable) obj = b - agg%fl_nlines
+         IF (ALLOCATED(agg%line_obj_index) .AND. ALLOCATED(agg%line_is_cable)) THEN
+            DO k = 1, SIZE(agg%line_obj_index)
+               IF (agg%line_obj_index(k) == obj .AND. (agg%line_is_cable(k) .EQV. cable)) THEN
+                  label = 'line '//TRIM(Num2LStr(k))
+                  RETURN
+               END IF
+            END DO
+         END IF
+         IF (cable) THEN
+            label = 'finite-EI cable '//TRIM(Num2LStr(obj))//' of the deck'
+         ELSE
+            label = 'EI = 0 line '//TRIM(Num2LStr(obj))//' of the deck'
+         END IF
+      ELSE IF (b <= agg%fl_nlines + agg%ncable + agg%fl_nbody) THEN
+         label = 'Rigid6 body '//TRIM(Num2LStr(b - agg%fl_nlines - agg%ncable))//' of the deck'
+      ELSE IF (b <= agg%fl_nlines + agg%ncable + agg%fl_nbody + agg%fl_nrod) THEN
+         label = 'rod '//TRIM(Num2LStr(b - agg%fl_nlines - agg%ncable - agg%fl_nbody))//' of the deck'
+      ELSE
+         label = 'buoy point '//TRIM(Num2LStr(b - agg%fl_nlines - agg%ncable - agg%fl_nbody - agg%fl_nrod))// &
+                 ' of the deck'
+      END IF
+   END FUNCTION fluid_block_label
 
    SUBROUTINE note_seastate_deep_interval( inst_e, wf )
       !! Say at initialisation, once per run (a restart rebuilds without passing here), when the
@@ -5518,7 +5791,7 @@ CONTAINS
          Inst(k)%u_interp_ready = .FALSE.
       END IF
       IF (ALLOCATED(Inst(k)%fx_xyz)) DEALLOCATE (Inst(k)%fx_xyz, Inst(k)%fx_vel, Inst(k)%fx_acc, &
-                                                 Inst(k)%fx_wl, Inst(k)%fx_pd)
+                                                 Inst(k)%fx_wl, Inst(k)%fx_pd, Inst(k)%fx_zeta, Inst(k)%fx_flag)
       Inst(k)%use_extfluid = .FALSE.
       Inst(k)%nfluid = 0
       Inst(k)%grid_warned = .FALSE.

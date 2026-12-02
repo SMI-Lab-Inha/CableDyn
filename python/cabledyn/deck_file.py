@@ -262,6 +262,8 @@ _OPTION_ALIASES = {
     "cd_out_dt": "cd_out_dt",
     "vivphaseseed": "viv_phase_seed",
     "viv_phase_seed": "viv_phase_seed",
+    "wavegridcheck": "wave_grid_check",
+    "wave_grid_check": "wave_grid_check",
     "rangestart": "range_start",
     "range_start": "range_start",
     "waveseed": "wave_seed",
@@ -1414,6 +1416,8 @@ def _scalar_option_value_error(keyword: str, value: str) -> str | None:
         )
     if key == "viv_phase_seed":
         return None if value.lower() in {"spread", "zero"} else "must be spread or zero"
+    if key == "wave_grid_check":
+        return None if value.lower() in {"error", "warn"} else "must be error or warn"
     if key == "cable_statics":
         return (
             None

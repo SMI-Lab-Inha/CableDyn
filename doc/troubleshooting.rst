@@ -698,17 +698,27 @@ Warnings and notes that do not stop a run
        line takes up by its shape; the torque follows from it. A non-zero descent count means the
        straight or untwisted branch was unstable at the imposed twist and the solve moved to a
        buckled shape; check the shape and the ``Twist<L>`` channel.
-   * - ``WARNING: CableDyn mooring module: <n> of the <N> CableDyn sampling nodes in the water
-       lie outside the SeaState wave-kinematics grid at t = ... s (warned once)`` (OpenFAST)
+   * - ``CableDyn mooring module: <n> of the <N> CableDyn sampling nodes in the water lie outside
+       the SeaState wave-kinematics grid at t = ... s`` (OpenFAST; an error, or with
+       ``waveGridCheck warn`` a warning given once)
      - the SeaState grid (``X_HalfWidth``, ``Y_HalfWidth``, ``Z_Depth``) does not cover the
        lines in the water (nodes above the free surface carry no fluid load and are not
-       counted), and SeaState gives the nodes outside it the kinematics of the grid boundary: waves
-       out of phase beyond a half-width, kinematics that are too strong below ``Z_Depth``. The
-       message names the farthest node in each direction. Enlarge the listed inputs in the
-       SeaState file past the farthest anchor (``Z_Depth`` to the water depth, its default) and
-       raise ``NX``, ``NY``, ``NZ`` to keep the spacing. A SeaState file written for the
-       platform alone, such as the r-test ``MD_Shared`` file, triggers it. See
-       :ref:`openfast:SeaState grid` for sizes and memory.
+       counted), and SeaState would give the nodes outside it the kinematics of the grid boundary:
+       waves out of phase beyond a half-width, kinematics that are too strong below ``Z_Depth``.
+       The message lists the nodes outside by line, with the deepest and shallowest of them, and
+       the farthest node in each direction. Enlarge the listed inputs in the SeaState file past
+       the farthest anchor (``Z_Depth`` to the water depth, its default) and raise ``NX``, ``NY``,
+       ``NZ`` to keep the spacing. A SeaState file written for the platform alone, such as the
+       r-test ``MD_Shared`` file, triggers it. ``OPTIONS waveGridCheck warn`` runs on with the
+       boundary kinematics. See :ref:`openfast:SeaState grid` for sizes and memory.
+   * - ``CableDyn mooring module: the SeaState wave-kinematics grid has NY = 2 (3 points ... m apart
+       in y) under ...`` (OpenFAST; an error, or with ``waveGridCheck warn`` a warning)
+     - the grid has three points across an axis along which the waves vary: ``NY = 2`` under a
+       sea not along x, or ``NX = 2`` under a sea not along y (a long-crested sea at another
+       heading, or a short-crested sea), and line nodes in the water lie between the grid points,
+       where SeaState interpolates across a large part of a wavelength. Raise ``NY`` (or ``NX``) so
+       that the spacing resolves the shortest wavelength that matters at the lines. See
+       :ref:`openfast:SeaState grid`.
    * - ``Note: LINE <L> is stretched to a static strain of ... % at the fairlead``
      - the fairlead tension over the EA of the End A section exceeds ``maxStrain`` (when the
        OPTION is given and positive) or 10 % (when it is not given or is ``0``, which disables

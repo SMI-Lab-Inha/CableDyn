@@ -419,6 +419,19 @@ try {
         Copy-Item -LiteralPath (Join-Path $CableDynRoot 'examples\openfast\IEA-15-UMaine_CompMooring5_CableDyn.fst') `
             -Destination $fst
         Copy-Item -LiteralPath (Join-Path $CableDynRoot 'examples\openfast\CableDyn_UMaine.dat') -Destination $smokeDir
+        # The MD_Shared SeaState grid covers the platform only, so the wave-grid check would stop the
+        # run at initialisation. This 1 s smoke case checks the executable, not the line loads: it keeps
+        # the light grid and turns the check into its warning (OPTIONS waveGridCheck warn), which the
+        # log must then show.
+        $smokeDeck = Join-Path $smokeDir 'CableDyn_UMaine.dat'
+        $deckLines = Get-Content -LiteralPath $smokeDeck
+        $dtmHits = @($deckLines | Where-Object { $_ -match '^\s*\S+\s+dtM\b' }).Count
+        if ($dtmHits -ne 1) { throw "expected one dtM row in the smoke deck CableDyn_UMaine.dat; found $dtmHits" }
+        $deckLines = foreach ($line in $deckLines) {
+            $line
+            if ($line -match '^\s*\S+\s+dtM\b') { 'warn      waveGridCheck    - smoke case on the platform-only MD_Shared grid' }
+        }
+        $deckLines | Set-Content -LiteralPath $smokeDeck -Encoding ascii
         $fstLines = Get-Content -LiteralPath $fst
         $replaced = 0
         $fstLines = foreach ($line in $fstLines) {
@@ -437,6 +450,9 @@ try {
         $runLog = $run.Text
         Write-Host $runLog
         if ($run.ExitCode -ne 0) { throw "openfast.exe smoke case failed`n$runLog" }
+        if ($runLog -notmatch 'lie outside the SeaState wave-kinematics grid at t = 0 s \(warned once\)') {
+            throw "openfast.exe did not report the platform-only SeaState grid of the smoke case`n$runLog"
+        }
         if ($runLog -notmatch 'Running CableDyn \(' -or $runLog -notmatch 'OpenFAST terminated normally') {
             throw "openfast.exe did not prove CableDyn identity and normal termination`n$runLog"
         }

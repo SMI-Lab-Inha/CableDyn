@@ -166,6 +166,11 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! Deck OPTION predictLoads: the OpenFAST shell extrapolates the coupled loads between
     ! supercycled solves (TRUE) or holds the last solve's (FALSE)
     LOGICAL :: predict_loads = .TRUE.
+    ! Deck OPTION waveGridCheck: the OpenFAST shell stops (FALSE, the default) or warns (TRUE) when
+    ! the SeaState grid it samples the line kinematics from does not cover the nodes in the water or
+    ! has too few points across an oblique or short-crested sea (check_wavefield_grid,
+    ! check_wavefield_resolution)
+    LOGICAL :: wave_grid_warn = .FALSE.
     ! Deck OPTION CDOutDt [s]: the OpenFAST shell writes a .CD.out row at every whole multiple
     ! of it (a whole multiple of the CableDyn step); 0 writes one after every committed step
     REAL(wp) :: cd_out_dt = CD_ZERO
@@ -418,6 +423,7 @@ CONTAINS
     candidate%host_current_enabled = parts%host_current_enabled
     candidate%cable_load_feedback = parts%cable_load_feedback
     candidate%predict_loads = parts%predict_loads
+    candidate%wave_grid_warn = parts%wave_grid_warn
     candidate%cd_out_dt = parts%cd_out_dt
     candidate%max_strain = parts%max_strain
     IF (ALLOCATED(parts%host_current_profile_z)) THEN

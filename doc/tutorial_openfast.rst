@@ -119,10 +119,11 @@ outside the grid the kinematics of the grid boundary. Enlarge the grid to cover 
 This sets ``X_HalfWidth`` and ``Y_HalfWidth`` to 900 m, ``Z_Depth`` to the water depth, 37 grid
 points along each half of x (25 m spacing) and 11 in depth. ``NY`` stays 2 because the
 long-crested sea travels along x and does not vary in y. SeaState then needs about 4.6 GB of
-memory and several seconds to generate the grid. Without this step the run still completes, but
-CableDyn warns that 147 of its 153 line nodes lie outside the SeaState wave-kinematics grid, and
-the line-1 fairlead tension standard deviation comes out 18 % too high. Grid sizing is
-described in :ref:`openfast:SeaState grid`.
+memory and several seconds to generate the grid. Without this step CableDyn stops at
+initialisation: 147 of its 153 line nodes lie outside the SeaState wave-kinematics grid. With
+``waveGridCheck warn`` in the deck's OPTIONS it runs on with the boundary kinematics, and the
+line-1 fairlead tension standard deviation comes out 18 % too high. Grid sizing is described in
+:ref:`openfast:SeaState grid`.
 
 4. How CableDyn is wired in
 ---------------------------
@@ -201,8 +202,8 @@ Check, in order:
 
 #. ``Running CableDyn (`` — the CableDyn-enabled executable is in use. A stock OpenFAST rejects
    ``CompMooring = 5`` during input validation.
-#. The line inventory (3 lines, 6 points) and ``dtM``, and no ``WARNING: CableDyn mooring module:
-   ... lie outside the SeaState wave-kinematics grid`` line (step 3).
+#. The line inventory (3 lines, 6 points) and ``dtM``. A SeaState grid that does not cover the
+   lines stops the run at initialisation (step 3).
 #. The initial fairlead tensions: 2.437 MN per line, with the line tangent 55.7° below
    horizontal, as in the standalone ``spread_3line_chain.dat`` of :doc:`tutorial_spread`. The
    tension is the magnitude of the line-end force, which includes the fairlead node's share of

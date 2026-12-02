@@ -831,6 +831,9 @@ MODULE CableDyn_DeckDriver
     ! OpenFAST supercycling (dtM > DT): extrapolate the coupled loads between dtM solves from the
     ! last two (CableDyn_LoadPredictor); FALSE holds the last solve's loads
     LOGICAL  :: predict_loads = .TRUE.
+    ! OPTION waveGridCheck: TRUE (warn) downgrades the coupled wave-grid guard of the OpenFAST shell
+    ! from a fatal error (error, the default) to a warning
+    LOGICAL  :: wave_grid_warn = .FALSE.
     ! OPTION CDOutDt [s]: the interval of the coupled .CD.out rows, a whole multiple of the
     ! CableDyn step; 0 (the default) writes a row after every committed step
     REAL(wp) :: cd_out_dt = CD_ZERO
@@ -1316,6 +1319,8 @@ MODULE CableDyn_DeckDriver
     LOGICAL :: cable_load_feedback = .TRUE.
     ! Deck OPTION predictLoads (the OpenFAST shell; see CD_AGG_ModuleType%predict_loads)
     LOGICAL :: predict_loads = .TRUE.
+    ! Deck OPTION waveGridCheck (the OpenFAST shell; see CD_AGG_ModuleType%wave_grid_warn)
+    LOGICAL :: wave_grid_warn = .FALSE.
     ! Deck OPTION CDOutDt (the OpenFAST shell; see CD_AGG_ModuleType%cd_out_dt)
     REAL(wp) :: cd_out_dt = CD_ZERO
     ! OPTION maxStrain, for the per-step plausibility guard of the coupled EI=0 lines.
@@ -8390,6 +8395,7 @@ CONTAINS
     agg%n_turbines = nturb
     agg%cable_load_feedback = opts%cable_load_feedback
     agg%predict_loads = opts%predict_loads
+    agg%wave_grid_warn = opts%wave_grid_warn
     agg%cd_out_dt = opts%cd_out_dt
     agg%max_strain = opts%max_strain
 
@@ -9676,6 +9682,7 @@ CONTAINS
     agg%host_current_enabled = .FALSE.
     agg%cable_load_feedback = .TRUE.
     agg%predict_loads = .TRUE.
+    agg%wave_grid_warn = .FALSE.
     agg%cd_out_dt = CD_ZERO
     agg%max_strain = 0.5_wp
     IF (ALLOCATED(agg%host_current_profile_z)) DEALLOCATE (agg%host_current_profile_z)
@@ -19122,6 +19129,15 @@ CONTAINS
       CALL rd_bool(val, opts%cable_load_feedback, ErrStat, ErrMsg)
     CASE ('predict_loads', 'predictloads')
       CALL rd_bool(val, opts%predict_loads, ErrStat, ErrMsg)
+    CASE ('wavegridcheck', 'wave_grid_check')
+      SELECT CASE (TRIM(to_lower(val)))
+      CASE ('error')
+        opts%wave_grid_warn = .FALSE.
+      CASE ('warn')
+        opts%wave_grid_warn = .TRUE.
+      CASE DEFAULT
+        CALL fail(ErrStat, ErrMsg, 'OPTION waveGridCheck "'//TRIM(val)//'" must be error or warn')
+      END SELECT
     CASE ('tensile_safety', 'tensilesafety')
       CALL rd_tensile_mode(val, opts%tensile_mode, ErrStat, ErrMsg)
     CASE ('tensile_strain_tolerance', 'tensilestraintolerance')
