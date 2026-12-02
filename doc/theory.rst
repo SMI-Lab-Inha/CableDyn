@@ -2079,6 +2079,70 @@ The optional ``rampTime`` :math:`T_r` multiplies every wave amplitude by
 acceleration then includes the ramp rate, :math:`r\,\dot{\mathbf u} + \dot r\,\mathbf u`. The
 current is not ramped, because the static initial condition already includes it.
 
+.. _theory-nodewise-waves:
+
+SeaState waves at the nodes (OpenFAST)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In OpenFAST, SeaState computes its first-order waves on a grid by an inverse real FFT of its
+wave components and interpolates the grid at the points it is asked for. With ``WaterKin
+SEASTATE_SPECTRAL`` CableDyn instead sums the same components at the line nodes. With
+:math:`N` = ``NStepWave``, :math:`C_i` SeaState's complex amplitudes (``WaveElevC0``),
+:math:`\beta_i` their directions (``WaveDirArr``), :math:`\omega_i = 2\pi i/(N\,\Delta t_w)`
+for the wave step :math:`\Delta t_w`, :math:`k_i` SeaState's own wavenumbers in the depth
+:math:`h` = ``EffWtrDpth``, and
+:math:`\theta_i = \omega_i t - k_i (x\cos\beta_i + y\sin\beta_i)`,
+
+.. math::
+
+   \eta = \frac{\operatorname{Re} C_0}{N} + \sum_i \operatorname{Re}\!\left(A_i e^{j\theta_i}\right),
+   \qquad
+   (u, v) = \sum_i (\cos\beta_i, \sin\beta_i)\,\omega_i\,
+   \frac{\cosh k_i(z+h)}{\sinh k_i h}\operatorname{Re}\!\left(A_i e^{j\theta_i}\right),
+
+   w = -\sum_i \omega_i\,\frac{\sinh k_i(z+h)}{\sinh k_i h}\operatorname{Im}\!\left(A_i e^{j\theta_i}\right),
+   \qquad
+   p_d = \rho g \left[\frac{\operatorname{Re} C_0}{N} + \sum_i
+   \frac{\cosh k_i(z+h)}{\cosh k_i h}\operatorname{Re}\!\left(A_i e^{j\theta_i}\right)\right],
+
+with :math:`A_i = 2C_i/N` (:math:`C_i/N` at the Nyquist frequency) and the accelerations the
+time derivatives (a factor :math:`j\omega_i`). These are the sums the inverse FFT evaluates at
+the grid points and wave steps, so at a grid vertex and a wave step the two routes agree to the
+round-off of SeaState's single-precision FFT. The hyperbolic ratios are evaluated as
+:math:`(e^{kz} \pm e^{-k(z+2h)})/(1 \mp e^{-2kh})`, which does not overflow in deep water.
+
+**Stretching** follows SeaState's sampler: without stretching (``WaveStMod = 0``) a node above
+the still-water level has no kinematics; vertical stretching (1) takes the surface value above it;
+extrapolation (2) adds :math:`z\,\partial/\partial z` at the surface, the derivatives SeaState
+stores as ``PWave*0``; Wheeler stretching (3) evaluates at :math:`z' = h(h+z)/(h+\eta) - h` (at
+most 0). A node below the seabed takes the seabed values.
+
+**Time.** A node evaluates the field once per wave step, at the two wave steps
+:math:`t_n, t_{n+1}` that bracket the sample time, with the exact time derivatives (under Wheeler
+stretching including the motion of :math:`z'` with :math:`\eta`), at its position advanced by
+its velocity to the middle of the step. Within the step each quantity is the cubic Hermite
+polynomial through the two values and derivatives, whose error on a component is at most
+:math:`(\omega\Delta t_w)^4/384` of its amplitude. The position phase costs one sine and cosine
+per node, component and wave step, the depth one or two exponentials; the time phases are shared
+by all nodes.
+
+**Truncation.** The components are sorted by wavenumber. A node keeps the shortest prefix whose
+dropped velocity variance, :math:`\sum \tfrac12\omega_i^2|A_i|^2 D_i(z)^2` over the dropped
+components with :math:`D = \cosh k(z+h)/\sinh kh`, is at most ``waveKinTol`` times its total at
+the surface, and whose dropped acceleration variance (weight :math:`\omega_i^4`) is at most
+``waveKinTol`` times its own surface total; the acceleration bound binds near the surface. The
+prefix is tabulated on 1024 depth levels, and a node takes the prefix of the level at or above
+the shallowest depth it can reach within the step (under Wheeler stretching, under the lowest
+elevation the sea can reach), so both bounds hold wherever it is.
+
+**Grid interpolation, for comparison.** SeaState interpolates its grid with Catmull-Rom cubics
+in time (periodic) and in space, quadratically at the edges of the grid and between the three
+points of an axis with ``NX`` or ``NY`` = 2. Midway between grid points spaced :math:`\Delta`
+along the direction of a component of wavelength :math:`\lambda`, the cubic keeps
+:math:`\tfrac98\cos(\varphi/2) - \tfrac18\cos(3\varphi/2)` of its amplitude,
+:math:`\varphi = 2\pi\Delta/\lambda`: it loses 5.1 % at :math:`\Delta = \lambda/5`, 0.35 % at
+:math:`\lambda/10` and 0.02 % at :math:`\lambda/20`.
+
 Currents
 ~~~~~~~~
 

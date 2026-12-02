@@ -90,6 +90,8 @@ none      waves             - Wave model and parameters (m, s, deg) {none; airy;
 -- 0       nModes           - Modal analysis: lowest natural modes per line {0=off; 1 to 1000} [default: 0]
 -- "WaterKin.dat" WaterKin - MoorDyn-F WaterKin file (standalone file modes or coupled host selectors)
 -- SEASTATE WaterKin        - Full host SeaState field (OpenFAST aggregate only)
+-- SEASTATE_SPECTRAL WaterKin - Host SeaState wave components evaluated at the nodes (OpenFAST only)
+-- 1e-4    waveKinTol       - SEASTATE_SPECTRAL: dropped velocity and acceleration variance per node {0 to <1} [default: 1e-4]
 -- RK2     tScheme          - MoorDyn compatibility only; accepted and ignored by CableDyn
 -- 0.001   dtIC             - MoorDyn dynamic-relaxation compatibility only; accepted and ignored
 -- 60.0    TmaxIC           - MoorDyn dynamic-relaxation compatibility only; accepted and ignored

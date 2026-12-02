@@ -140,6 +140,10 @@ MODULE CableDyn
    USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
+   USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
+   USE Waves, ONLY: WaveNumber
+   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_Hermite, &
+                                    CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK
 
    IMPLICIT NONE
 
@@ -311,12 +315,25 @@ MODULE CableDyn
       REAL(wp)                :: prof_t_restore = 0.0_wp
       REAL(wp)                :: prof_t_wave_kin = 0.0_wp, prof_t_wave_check = 0.0_wp
       REAL(wp)                :: prof_t_wave_set = 0.0_wp
+      ! WaterKin SEASTATE_SPECTRAL (nwk_setup, sample_nodewise): the node-wise field of the SeaState
+      ! wave components (CableDyn_WaveNodewise), and per sampling node the wave step it holds
+      ! (nwk_step), the components it keeps (nwk_p), the values and time derivatives at both ends of
+      ! that step (nwk_val, nwk_der: CD_NWK_NQ x 2 x nfluid), and its positions at the last two
+      ! sample times (nwk_x at nwk_t, nwk_xl at nwk_tl), whose difference is its velocity. The
+      ! IfW workspaces serve a dynamic current field.
+      LOGICAL                 :: nwk_on = .FALSE.
+      TYPE(CD_NWK_Field)      :: nwk
+      INTEGER(IntKi), ALLOCATABLE :: nwk_step(:), nwk_p(:)
+      REAL(wp), ALLOCATABLE   :: nwk_val(:,:,:), nwk_der(:,:,:), nwk_x(:,:), nwk_xl(:,:)
+      REAL(DbKi)              :: nwk_t = -1.0_DbKi, nwk_tl = -1.0_DbKi
+      REAL(ReKi), ALLOCATABLE :: nwk_pos(:,:), nwk_dcv(:,:), nwk_dca(:,:)
    END TYPE CD_OF_Instance
 
    TYPE(CD_OF_Instance), ALLOCATABLE, SAVE :: Inst(:)
    INTEGER(IntKi), SAVE :: g_serial = 0   ! monotonic generation counter (Init/rebuild mints)
 
    PUBLIC :: CD_Init
+   PUBLIC :: CD_NWK_From_WaveField
    PUBLIC :: CD_UpdateStates
    PUBLIC :: CD_CalcOutput
    PUBLIC :: CD_CalcContStateDeriv
@@ -1072,6 +1089,15 @@ CONTAINS
             CALL WrScr( '   CableDyn: the WaterKin file takes no SeaState waves or current (WaveKinMod 0, '// &
                         'CurrentMod 0): the mooring lines are in still water.' )
          END IF
+         ! the wave route: SeaState's grid, or its components evaluated at the nodes (nwk_setup says so)
+         CALL nwk_setup( Inst(id), InitInp%WaveField, REAL(InitInp%g, wp), TRIM(native_root)//'.wavekin.out', &
+                         ErrStat2, ErrMsg2 )
+         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
+         IF (Inst(id)%agg%host_wave_enabled .AND. .NOT. Inst(id)%nwk_on .AND. &
+             InitInp%WaveField%WaveMod /= WaveMod_None) &
+            CALL WrScr( '    CableDyn: the line wave kinematics are interpolated on the SeaState grid (WaterKin '// &
+                        'SEASTATE_GRID; SEASTATE_SPECTRAL evaluates them at the nodes).' )
          ! Seed the held fields at t = 0 (the static-IC positions): with supercycling
          ! (nsuper > 1) the first mooring advance happens only at the END of the first
          ! interval, and every CalcOutput before it would otherwise serve loads from the
@@ -1084,10 +1110,13 @@ CONTAINS
          IF (ErrStat >= AbortErrLev) RETURN
          ! the grid's resolution across the waves, on the static positions just sampled (the
          ! coverage is checked in sample_wavefield, here and at every mooring step)
-         CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
-         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
-         IF (ErrStat >= AbortErrLev) RETURN
-         CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
+         ! (the node-wise route reads no grid for the lines)
+         IF (.NOT. Inst(id)%nwk_on) THEN
+            CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
+            CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+            IF (ErrStat >= AbortErrLev) RETURN
+            CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
+         END IF
       END IF
 
       ! The coupling mesh carries ONLY the host-prescribed (Coupled/Vessel) points.
@@ -1738,6 +1767,10 @@ CONTAINS
                              ErrStat, ErrMsg, RoutineName )
             RETURN
          END IF
+         ! the node-wise route: its field again (its cache comes with the held fields below)
+         CALL nwk_setup( Inst(id), p%WaveField, REAL(p%g, wp), '', ErrStat2, ErrMsg2 )
+         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
       END IF
       ! the WriteOutput channel buffer (CalcOutput evaluates the deck channels into it
       ! every reporting step; Init sizes it from the aggregate's channel count)
@@ -2218,6 +2251,28 @@ CONTAINS
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: WaterKin requests separate host wave/current '// &
                           'modes, but SeaState CurrMod 2 is a private user current and cannot be decomposed.', &
                           ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
+      IF (inst_e%nwk_on) THEN
+         ! WaterKin SEASTATE_SPECTRAL: the SeaState components evaluated at the nodes, no grid
+         IF (timed) CALL SYSTEM_CLOCK(prof_c0, prof_rate)
+         CALL sample_nodewise( inst_e, p%WaveField, t_sample, ErrStat2, ErrMsg2 )
+         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
+         IF (timed) THEN
+            CALL SYSTEM_CLOCK(prof_c1)
+            inst_e%prof_t_wave_kin = inst_e%prof_t_wave_kin + REAL(prof_c1 - prof_c0, wp)/REAL(prof_rate, wp)
+            prof_c0 = prof_c1
+         END IF
+         IF (.NOT. inst_e%curr_grid_warned) CALL check_current_field_grid( inst_e, p%WaveField, t_sample )
+         CALL CD_AGG_SetFluidFields( inst_e%agg, inst_e%fx_vel, inst_e%fx_acc, inst_e%fx_wl, es, em, &
+                                     dynamic_pressure=inst_e%fx_pd )
+         IF (timed) THEN
+            CALL SYSTEM_CLOCK(prof_c1)
+            inst_e%prof_t_wave_set = inst_e%prof_t_wave_set + REAL(prof_c1 - prof_c0, wp)/REAL(prof_rate, wp)
+         END IF
+         IF (es /= CD_AGG_OK) &
+            CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(em), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
       check_grid = .NOT. inst_e%grid_warned
@@ -2780,6 +2835,355 @@ CONTAINS
       END IF
    END FUNCTION fluid_block_label
 
+   SUBROUTINE CD_NWK_From_WaveField( wf, g, tol, f, ErrStat, ErrMsg )
+      !! Build the node-wise field (CableDyn_WaveNodewise) from SeaState's first-order wave
+      !! components: WaveElevC0 (re, im per frequency i = 0 .. NStepWave/2), WaveDirArr, the
+      !! wavenumbers SeaState itself uses (its WaveNumber of omega_i = i WaveDOmega in single
+      !! precision, in the depth EffWtrDpth), NStepWave, the wave step (the time spacing of the
+      !! volume grid), WaveStMod and the water density. The vertex check of the route
+      !! (CableDyn_WaveKin_Check) builds its field with this same routine.
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      REAL(wp),                  INTENT(IN   ) :: g, tol
+      TYPE(CD_NWK_Field),        INTENT(INOUT) :: f
+      INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
+      CHARACTER(*),              INTENT(  OUT) :: ErrMsg
+      character(*), parameter :: RoutineName = 'CD_NWK_From_WaveField'
+      INTEGER(IntKi) :: i, n2, es
+      CHARACTER(1024) :: em
+      REAL(wp), ALLOCATABLE :: cre(:), cim(:), dir(:), kv(:)
+
+      ErrStat = ErrID_None
+      ErrMsg = ''
+      n2 = wf%NStepWave2
+      IF (.NOT. (ALLOCATED(wf%WaveElevC0) .AND. ALLOCATED(wf%WaveDirArr))) THEN
+         CALL SetErrStat( ErrID_Fatal, 'SeaState keeps no wave components (WaveElevC0, WaveDirArr).', &
+                          ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
+      IF (LBOUND(wf%WaveElevC0, 2) /= 0 .OR. UBOUND(wf%WaveElevC0, 2) < n2 .OR. &
+          LBOUND(wf%WaveDirArr, 1) /= 0 .OR. UBOUND(wf%WaveDirArr, 1) < n2) THEN
+         CALL SetErrStat( ErrID_Fatal, 'the SeaState wave components do not span 0 .. NStepWave/2.', &
+                          ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
+      ALLOCATE (cre(0:n2), cim(0:n2), dir(0:n2), kv(0:n2))
+      DO i = 0, n2
+         cre(i) = REAL(wf%WaveElevC0(1, i), wp)
+         cim(i) = REAL(wf%WaveElevC0(2, i), wp)
+         dir(i) = REAL(wf%WaveDirArr(i), wp)
+         kv(i) = REAL(WaveNumber(REAL(i, SiKi)*wf%WaveDOmega, REAL(g, ReKi), wf%EffWtrDpth), wp)
+      END DO
+      CALL CD_NWK_Init( f, cre, cim, dir, kv, INT(wf%NStepWave), REAL(wf%VolGridParams%delta(1), wp), &
+                        REAL(wf%EffWtrDpth, wp), REAL(wf%WtrDens, wp), g, INT(wf%WaveStMod), tol, es, em )
+      IF (es /= CD_NWK_OK) CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName )
+   END SUBROUTINE CD_NWK_From_WaveField
+
+   SUBROUTINE nwk_setup( inst_e, wf, g, report_file, ErrStat, ErrMsg )
+      !! WaterKin SEASTATE_SPECTRAL: refuse what the node-wise route cannot reproduce from the
+      !! SeaState components, build the field and the per-node cache (CD_Init and the checkpoint
+      !! rebuild). With report_file the kept components and the dropped variances of every node at
+      !! its static position are written to it and summarised on the screen.
+      TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      REAL(wp),                  INTENT(IN   ) :: g
+      CHARACTER(*),              INTENT(IN   ) :: report_file
+      INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
+      CHARACTER(*),              INTENT(  OUT) :: ErrMsg
+      character(*), parameter :: RoutineName = 'nwk_setup'
+      CHARACTER(*), PARAMETER :: ALT = ' Use WaterKin SEASTATE_GRID (or SEASTATE), which samples the SeaState grid.'
+      CHARACTER(*), PARAMETER :: HEAD = 'CableDyn mooring module: WaterKin SEASTATE_SPECTRAL evaluates SeaState''s '// &
+                                        'first-order wave components at the line nodes and cannot reproduce '
+      INTEGER(IntKi) :: nf, i, b, un, ios, pmin, pmax
+      REAL(wp) :: dv, da, dvmax, damax, z
+      LOGICAL :: waves
+
+      ErrStat = ErrID_None
+      ErrMsg = ''
+      inst_e%nwk_on = inst_e%agg%host_wave_nodewise
+      IF (.NOT. inst_e%nwk_on) RETURN
+      waves = inst_e%agg%host_wave_enabled .AND. wf%WaveMod /= WaveMod_None
+      IF (waves .AND. ALLOCATED(wf%WaveElev2)) THEN
+         CALL SetErrStat( ErrID_Fatal, HEAD//'second-order wave kinematics (WvDiffQTF, WvSumQTF).'//ALT, &
+                          ErrStat, ErrMsg, RoutineName )
+      ELSE IF (waves .AND. wf%WaveMod == WaveMod_ExtFull) THEN
+         CALL SetErrStat( ErrID_Fatal, HEAD//'WaveMod 6, whose kinematics SeaState reads from files.'//ALT, &
+                          ErrStat, ErrMsg, RoutineName )
+      ELSE IF (waves .AND. wf%WvCrntMod /= 0_IntKi) THEN
+         CALL SetErrStat( ErrID_Fatal, HEAD//'the wave-current interaction of WvCrntMod '// &
+                          TRIM(Num2LStr(wf%WvCrntMod))//'.'//ALT, ErrStat, ErrMsg, RoutineName )
+      ELSE IF (inst_e%agg%host_current_enabled .AND. wf%Current_InitInput%CurrMod == 2_IntKi) THEN
+         CALL SetErrStat( ErrID_Fatal, HEAD//'the user current of CurrMod 2, which SeaState keeps on its grid '// &
+                          'only.'//ALT, ErrStat, ErrMsg, RoutineName )
+      ELSE IF (ABS(wf%WaveTimeShift) > 0.0_DbKi) THEN
+         CALL SetErrStat( ErrID_Fatal, HEAD//'a WaveTimeShift, which SeaState applies to its kinematics but not '// &
+                          'to its elevation.'//ALT, ErrStat, ErrMsg, RoutineName )
+      END IF
+      IF (ErrStat >= AbortErrLev) RETURN
+      nf = inst_e%nfluid
+      IF (ALLOCATED(inst_e%nwk_step)) DEALLOCATE (inst_e%nwk_step, inst_e%nwk_p, inst_e%nwk_val, inst_e%nwk_der, &
+                                                  inst_e%nwk_x, inst_e%nwk_xl, inst_e%nwk_pos, inst_e%nwk_dcv, &
+                                                  inst_e%nwk_dca)
+      ALLOCATE (inst_e%nwk_step(nf), inst_e%nwk_p(nf), inst_e%nwk_val(CD_NWK_NQ, 2, nf), &
+                inst_e%nwk_der(CD_NWK_NQ, 2, nf), inst_e%nwk_x(3, nf), inst_e%nwk_xl(3, nf), &
+                inst_e%nwk_pos(3, 1), inst_e%nwk_dcv(3, 1), inst_e%nwk_dca(3, 1), STAT=ios)
+      IF (ios /= 0) THEN
+         CALL SetErrStat( ErrID_Fatal, 'Could not allocate the node-wise wave workspace.', ErrStat, ErrMsg, &
+                          RoutineName )
+         RETURN
+      END IF
+      inst_e%nwk_step = -HUGE(1_IntKi)
+      inst_e%nwk_p = 0_IntKi
+      inst_e%nwk_val = 0.0_wp
+      inst_e%nwk_der = 0.0_wp
+      inst_e%nwk_x = 0.0_wp
+      inst_e%nwk_xl = 0.0_wp
+      inst_e%nwk_t = -1.0_DbKi
+      inst_e%nwk_tl = -1.0_DbKi
+      CALL CD_NWK_End( inst_e%nwk )
+      IF (.NOT. waves) RETURN
+      CALL CD_NWK_From_WaveField( wf, g, inst_e%agg%wave_kin_tol, inst_e%nwk, ErrStat, ErrMsg )
+      IF (ErrStat >= AbortErrLev) RETURN
+      IF (LEN_TRIM(report_file) == 0) RETURN
+
+      ! the components each node keeps at its static position, and what it drops
+      CALL CD_AGG_GetFluidNodePositions( inst_e%agg, inst_e%fx_xyz, ios, ErrMsg )
+      IF (ios /= CD_AGG_OK) THEN
+         CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(ErrMsg), ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
+      CALL GetNewUnit( un )
+      OPEN (un, FILE=TRIM(report_file), STATUS='REPLACE', ACTION='WRITE', IOSTAT=ios)
+      IF (ios /= 0) un = -1
+      IF (un > 0) THEN
+         WRITE (un, '(A)') '# CableDyn node-wise wave kinematics (WaterKin SEASTATE_SPECTRAL): the components each '// &
+                           'sampling node keeps at its static position and the velocity and acceleration variances '// &
+                           'it drops, each relative to its total at the surface'
+         WRITE (un, '(A,I0,A,ES10.3)') '# components ', inst_e%nwk%m, ', waveKinTol ', inst_e%nwk%tol
+         WRITE (un, '(A)') 'Object'//TAB//'Node'//TAB//'X'//TAB//'Y'//TAB//'Z'//TAB//'Kept'//TAB//'DroppedVelVar'// &
+                           TAB//'DroppedAccVar'
+      END IF
+      pmin = HUGE(1_IntKi)
+      pmax = 0_IntKi
+      dvmax = 0.0_wp
+      damax = 0.0_wp
+      DO b = 1, SIZE(inst_e%agg%fl_off) - 1
+         DO i = inst_e%agg%fl_off(b) + 1, MIN(inst_e%agg%fl_off(b + 1), nf)
+            z = nwk_eval_depth( inst_e%nwk, inst_e%fx_xyz(3, i), 0.0_wp )
+            inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, z )
+            CALL CD_NWK_Dropped( inst_e%nwk, inst_e%fx_xyz(3, i), inst_e%nwk_p(i), dv, da )
+            pmin = MIN(pmin, inst_e%nwk_p(i))
+            pmax = MAX(pmax, inst_e%nwk_p(i))
+            dvmax = MAX(dvmax, dv)
+            damax = MAX(damax, da)
+            IF (un > 0) WRITE (un, '(A,A,I0,3(A,ES14.6E3),A,I0,2(A,ES11.3E3))') &
+               TRIM(fluid_block_label(inst_e%agg, b)), &
+               TAB, i - inst_e%agg%fl_off(b), TAB, inst_e%fx_xyz(1, i), TAB, inst_e%fx_xyz(2, i), TAB, &
+               inst_e%fx_xyz(3, i), TAB, inst_e%nwk_p(i), TAB, dv, TAB, da
+         END DO
+      END DO
+      IF (un > 0) CLOSE (un)
+      IF (pmin > pmax) pmin = 0_IntKi
+      CALL WrScr( '    CableDyn: the SeaState waves are evaluated at the nodes from '//TRIM(Num2LStr(inst_e%nwk%m))// &
+                  ' wave components (WaterKin SEASTATE_SPECTRAL, waveKinTol = '//TRIM(Num2LStr(inst_e%nwk%tol))// &
+                  '): the nodes keep '//TRIM(Num2LStr(pmin))//' to '//TRIM(Num2LStr(pmax))//', and drop at most '// &
+                  TRIM(Num2LStr(dvmax))//' of the surface velocity variance and '//TRIM(Num2LStr(damax))// &
+                  ' of the acceleration variance; per node in '//TRIM(report_file)//'.' )
+      inst_e%nwk_p = 0_IntKi
+   END SUBROUTINE nwk_setup
+
+   PURE REAL(wp) FUNCTION nwk_eval_depth( f, z, rise ) RESULT(ze)
+      !! The shallowest depth at which a node at z, which may rise by `rise` within the wave step, is
+      !! evaluated: z itself (at most 0) without stretching or with vertical or extrapolation
+      !! stretching, the Wheeler depth under the lowest elevation the sea can reach with Wheeler
+      !! stretching. The node's kept components are those of this depth.
+      TYPE(CD_NWK_Field), INTENT(IN) :: f
+      REAL(wp),           INTENT(IN) :: z, rise
+      REAL(wp) :: zs, lo
+      zs = MIN(z + MAX(rise, 0.0_wp), 0.0_wp)
+      ze = zs
+      IF (f%stmod == 3) THEN
+         lo = f%h + f%eta0 - f%zeta_bound
+         ze = 0.0_wp
+         IF (lo > 0.0_wp) ze = MIN(f%h*(f%h + zs)/lo - f%h, 0.0_wp)
+      END IF
+   END FUNCTION nwk_eval_depth
+
+   SUBROUTINE sample_nodewise( inst_e, wf, t_sample, ErrStat, ErrMsg )
+      !! WaterKin SEASTATE_SPECTRAL: the fluid fields at the sampling nodes' positions just read
+      !! (fx_xyz) at t_sample. A node evaluates the SeaState components at the two wave steps that
+      !! bracket t_sample once per step, at its position advanced by its velocity to the middle of
+      !! the step (CD_NWK_Eval, the components of its depth), and every sample inside the step
+      !! interpolates those values with their exact time derivatives (CD_NWK_Hermite). The steady
+      !! current of SeaState (CurrMod 1) is evaluated at the node from its profile, where SeaState's
+      !! sampler would read it: at the node depth, at the still-water level above it under vertical
+      !! or extrapolation stretching, at the Wheeler depth under Wheeler stretching, at the seabed
+      !! below it; a dynamic current field is read as SeaState reads it. Node velocities are the
+      !! difference of the last two distinct sample times; a sample at an earlier time (a retry)
+      !! restarts that history and the cache.
+      TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      REAL(DbKi),                INTENT(IN   ) :: t_sample
+      INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
+      CHARACTER(*),              INTENT(  OUT) :: ErrMsg
+      character(*), parameter :: RoutineName = 'sample_nodewise'
+      INTEGER(IntKi) :: i, n, es, stmod
+      REAL(wp) :: dt, s, v(3), xm(3), q(CD_NWK_NQ), z, zc, h, zeta, cur(3), profile_fv(3)
+      LOGICAL :: waves, wet
+      CHARACTER(ErrMsgLen) :: em
+
+      ErrStat = ErrID_None
+      ErrMsg = ''
+      waves = inst_e%agg%host_wave_enabled .AND. inst_e%nwk%m > 0
+      h = REAL(wf%EffWtrDpth, wp)
+      stmod = wf%WaveStMod
+      ! the sample history (node velocities)
+      IF (t_sample > inst_e%nwk_t) THEN
+         IF (inst_e%nwk_t >= 0.0_DbKi) THEN
+            inst_e%nwk_xl = inst_e%nwk_x
+            inst_e%nwk_tl = inst_e%nwk_t
+         ELSE
+            inst_e%nwk_xl = inst_e%fx_xyz
+            inst_e%nwk_tl = t_sample
+         END IF
+         inst_e%nwk_x = inst_e%fx_xyz
+         inst_e%nwk_t = t_sample
+      ELSE IF (t_sample < inst_e%nwk_t) THEN
+         inst_e%nwk_x = inst_e%fx_xyz
+         inst_e%nwk_xl = inst_e%fx_xyz
+         inst_e%nwk_t = t_sample
+         inst_e%nwk_tl = t_sample
+         inst_e%nwk_step = -HUGE(1_IntKi)
+      END IF
+      n = 0_IntKi
+      s = 0.0_wp
+      dt = 0.0_wp
+      IF (waves) THEN
+         dt = inst_e%nwk%dt
+         n = INT(FLOOR(REAL(t_sample, wp)/dt + 1.0E-9_wp), IntKi)
+         s = MIN(MAX((REAL(t_sample, wp) - REAL(n, wp)*dt)/dt, 0.0_wp), 1.0_wp)
+         CALL CD_NWK_Set_Step( inst_e%nwk, INT(n) )
+      END IF
+      DO i = 1, inst_e%nfluid
+         z = inst_e%fx_xyz(3, i)
+         q = 0.0_wp
+         IF (waves) THEN
+            IF (inst_e%nwk_step(i) /= n) THEN
+               v = 0.0_wp
+               IF (inst_e%nwk_t > inst_e%nwk_tl) v = (inst_e%nwk_x(:, i) - inst_e%nwk_xl(:, i))/ &
+                                                     REAL(inst_e%nwk_t - inst_e%nwk_tl, wp)
+               xm = inst_e%fx_xyz(:, i) + v*(REAL(n, wp)*dt + 0.5_wp*dt - REAL(t_sample, wp))
+               inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, &
+                                 nwk_eval_depth( inst_e%nwk, MAX(z, xm(3)), ABS(v(3))*0.5_wp*dt ) )
+               CALL CD_NWK_Eval( inst_e%nwk, xm(1), xm(2), xm(3), INT(inst_e%nwk_p(i)), inst_e%nwk_val(:, :, i), &
+                                 inst_e%nwk_der(:, :, i) )
+               inst_e%nwk_step(i) = n
+            END IF
+            CALL CD_NWK_Hermite( inst_e%nwk_val(:, :, i), inst_e%nwk_der(:, :, i), dt, s, q )
+         END IF
+         ! SeaState zeroes a node above the still-water level without stretching (WaveStMod 0)
+         wet = .NOT. (stmod == 0_IntKi .AND. z > 0.0_wp)
+         zeta = q(7)
+         IF (.NOT. wet) q(1:6) = 0.0_wp
+         IF (.NOT. wet) q(8) = 0.0_wp
+         cur = 0.0_wp
+         IF (inst_e%agg%host_current_enabled .AND. wet) THEN
+            IF (wf%Current_InitInput%CurrMod /= 0_IntKi) THEN
+               zc = MIN(z, 0.0_wp)
+               IF (stmod == 3_IntKi .AND. h + zeta > 0.0_wp) zc = MIN(h*(h + z)/(h + zeta) - h, 0.0_wp)
+               zc = MAX(zc, -h)
+               CALL CD_SeaState_Steady_Current(zc, h, INT(wf%Current_InitInput%CurrMod), &
+                    REAL(wf%Current_InitInput%CurrSSV0, wp), REAL(wf%Current_InitInput%CurrSSDir, wp), &
+                    REAL(wf%Current_InitInput%CurrNSRef, wp), REAL(wf%Current_InitInput%CurrNSV0, wp), &
+                    REAL(wf%Current_InitInput%CurrNSDir, wp), REAL(wf%Current_InitInput%CurrDIV, wp), &
+                    REAL(wf%Current_InitInput%CurrDIDir, wp), cur, es, em)
+               IF (es /= CD_HYDRO_OK) THEN
+                  CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: SeaState current: '//TRIM(em), &
+                                   ErrStat, ErrMsg, RoutineName )
+                  RETURN
+               END IF
+            END IF
+            IF (wf%hasCurrField) THEN
+               inst_e%nwk_pos(:, 1) = REAL(inst_e%fx_xyz(:, i), ReKi)
+               CALL IfW_FlowField_GetVelAcc( wf%CurrField, -1_IntKi, t_sample, inst_e%nwk_pos, inst_e%nwk_dcv, &
+                                             inst_e%nwk_dca, es, em, PosOffset=[0.0_ReKi, 0.0_ReKi, wf%EffWtrDpth] )
+               IF (es >= AbortErrLev) THEN
+                  CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: dynamic current field: '//TRIM(em), &
+                                   ErrStat, ErrMsg, RoutineName )
+                  RETURN
+               END IF
+               cur = cur + REAL(inst_e%nwk_dcv(:, 1), wp)
+               q(4:6) = q(4:6) + REAL(inst_e%nwk_dca(:, 1), wp)
+            END IF
+         END IF
+         q(1:3) = q(1:3) + cur
+         IF (ALLOCATED(inst_e%agg%host_current_profile_z)) THEN
+            CALL CD_Current_Profile_Velocity(z, inst_e%agg%host_current_profile_z, &
+                                             inst_e%agg%host_current_profile_velocity, profile_fv, es, em)
+            IF (es /= CD_HYDRO_OK) THEN
+               CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: host-wave/file-current profile: '// &
+                                TRIM(em), ErrStat, ErrMsg, RoutineName )
+               RETURN
+            END IF
+            q(1:3) = q(1:3) + profile_fv
+         END IF
+         inst_e%fx_vel(:, i) = q(1:3)
+         inst_e%fx_acc(:, i) = q(4:6)
+         inst_e%fx_wl(i) = 0.0_wp
+         inst_e%fx_pd(i) = 0.0_wp
+         IF (waves) THEN
+            inst_e%fx_wl(i) = zeta
+            inst_e%fx_pd(i) = q(8)
+         END IF
+      END DO
+   END SUBROUTINE sample_nodewise
+
+   PURE INTEGER(IntKi) FUNCTION nwk_mirror_size( inst_e ) RESULT(n)
+      !! The node-wise cache carried in the OtherState after the held fields (save_held_fluid):
+      !! per node its wave step and kept components, the values and derivatives at both ends, and
+      !! its last two sampled positions; then the two sample times.
+      TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
+      n = 0_IntKi
+      IF (inst_e%nwk_on) n = inst_e%nfluid*(2_IntKi + 4_IntKi*CD_NWK_NQ + 6_IntKi) + 2_IntKi
+   END FUNCTION nwk_mirror_size
+
+   SUBROUTINE nwk_pack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(IN   ) :: inst_e
+      REAL(DbKi),           INTENT(INOUT) :: buf(:)
+      INTEGER(IntKi) :: i, k, nq
+      nq = CD_NWK_NQ
+      k = 0_IntKi
+      DO i = 1, inst_e%nfluid
+         buf(k + 1) = REAL(inst_e%nwk_step(i), DbKi)
+         buf(k + 2) = REAL(inst_e%nwk_p(i), DbKi)
+         buf(k + 3:k + 2 + 2*nq) = RESHAPE(REAL(inst_e%nwk_val(:, :, i), DbKi), [2*nq])
+         buf(k + 3 + 2*nq:k + 2 + 4*nq) = RESHAPE(REAL(inst_e%nwk_der(:, :, i), DbKi), [2*nq])
+         buf(k + 3 + 4*nq:k + 5 + 4*nq) = REAL(inst_e%nwk_x(:, i), DbKi)
+         buf(k + 6 + 4*nq:k + 8 + 4*nq) = REAL(inst_e%nwk_xl(:, i), DbKi)
+         k = k + 8_IntKi + 4_IntKi*nq
+      END DO
+      buf(k + 1) = inst_e%nwk_t
+      buf(k + 2) = inst_e%nwk_tl
+   END SUBROUTINE nwk_pack
+
+   SUBROUTINE nwk_unpack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
+      REAL(DbKi),           INTENT(IN   ) :: buf(:)
+      INTEGER(IntKi) :: i, k, nq
+      nq = CD_NWK_NQ
+      k = 0_IntKi
+      DO i = 1, inst_e%nfluid
+         inst_e%nwk_step(i) = NINT(buf(k + 1), IntKi)
+         inst_e%nwk_p(i) = NINT(buf(k + 2), IntKi)
+         inst_e%nwk_val(:, :, i) = RESHAPE(REAL(buf(k + 3:k + 2 + 2*nq), wp), [nq, 2])
+         inst_e%nwk_der(:, :, i) = RESHAPE(REAL(buf(k + 3 + 2*nq:k + 2 + 4*nq), wp), [nq, 2])
+         inst_e%nwk_x(:, i) = REAL(buf(k + 3 + 4*nq:k + 5 + 4*nq), wp)
+         inst_e%nwk_xl(:, i) = REAL(buf(k + 6 + 4*nq:k + 8 + 4*nq), wp)
+         k = k + 8_IntKi + 4_IntKi*nq
+      END DO
+      inst_e%nwk_t = buf(k + 1)
+      inst_e%nwk_tl = buf(k + 2)
+   END SUBROUTINE nwk_unpack
+
    SUBROUTINE note_seastate_deep_interval( inst_e, wf )
       !! Say at initialisation, once per run (a restart rebuilds without passing here), when the
       !! deepest interval of the SeaState depth grid is coarse and a line lies in it. The levels
@@ -3188,16 +3592,19 @@ CONTAINS
       !! restart serves its loads from the same fields (restore_held_fluid).
       TYPE(CD_OF_Instance),     INTENT(IN   ) :: inst_e
       TYPE(CD_OtherStateType),  INTENT(INOUT) :: other
-      INTEGER(IntKi) :: nf
+      INTEGER(IntKi) :: nf, nn
       nf = inst_e%nfluid
+      ! the node-wise route (WaterKin SEASTATE_SPECTRAL) appends its cache
+      nn = nwk_mirror_size( inst_e )
       IF (ALLOCATED(other%fluid_held)) THEN
-         IF (SIZE(other%fluid_held) /= 8*nf) DEALLOCATE (other%fluid_held)
+         IF (SIZE(other%fluid_held) /= 8*nf + nn) DEALLOCATE (other%fluid_held)
       END IF
-      IF (.NOT. ALLOCATED(other%fluid_held)) ALLOCATE (other%fluid_held(8*nf))
+      IF (.NOT. ALLOCATED(other%fluid_held)) ALLOCATE (other%fluid_held(8*nf + nn))
       other%fluid_held(1:3*nf) = RESHAPE(REAL(inst_e%fx_vel, DbKi), [3*nf])
       other%fluid_held(3*nf + 1:6*nf) = RESHAPE(REAL(inst_e%fx_acc, DbKi), [3*nf])
       other%fluid_held(6*nf + 1:7*nf) = REAL(inst_e%fx_wl, DbKi)
       other%fluid_held(7*nf + 1:8*nf) = REAL(inst_e%fx_pd, DbKi)
+      IF (nn > 0_IntKi) CALL nwk_pack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
    END SUBROUTINE save_held_fluid
 
    SUBROUTINE restore_held_fluid( inst_e, other, restored, ErrStat, ErrMsg )
@@ -3209,14 +3616,16 @@ CONTAINS
       LOGICAL,                  INTENT(  OUT) :: restored
       INTEGER(IntKi),           INTENT(  OUT) :: ErrStat
       CHARACTER(*),             INTENT(  OUT) :: ErrMsg
-      INTEGER(IntKi) :: nf, es
+      INTEGER(IntKi) :: nf, es, nn
       CHARACTER(ErrMsgLen) :: em
       ErrStat = ErrID_None
       ErrMsg = ''
       restored = .FALSE.
       nf = inst_e%nfluid
+      nn = nwk_mirror_size( inst_e )
       IF (.NOT. ALLOCATED(other%fluid_held)) RETURN
-      IF (SIZE(other%fluid_held) /= 8*nf) RETURN
+      IF (SIZE(other%fluid_held) /= 8*nf + nn) RETURN
+      IF (nn > 0_IntKi) CALL nwk_unpack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
       inst_e%fx_vel = RESHAPE(REAL(other%fluid_held(1:3*nf), wp), [3, nf])
       inst_e%fx_acc = RESHAPE(REAL(other%fluid_held(3*nf + 1:6*nf), wp), [3, nf])
       inst_e%fx_wl = REAL(other%fluid_held(6*nf + 1:7*nf), wp)
@@ -5802,6 +6211,11 @@ CONTAINS
       END IF
       IF (ALLOCATED(Inst(k)%fx_xyz)) DEALLOCATE (Inst(k)%fx_xyz, Inst(k)%fx_vel, Inst(k)%fx_acc, &
                                                  Inst(k)%fx_wl, Inst(k)%fx_pd, Inst(k)%fx_zeta, Inst(k)%fx_flag)
+      IF (ALLOCATED(Inst(k)%nwk_step)) DEALLOCATE (Inst(k)%nwk_step, Inst(k)%nwk_p, Inst(k)%nwk_val, &
+                                                   Inst(k)%nwk_der, Inst(k)%nwk_x, Inst(k)%nwk_xl, Inst(k)%nwk_pos, &
+                                                   Inst(k)%nwk_dcv, Inst(k)%nwk_dca)
+      CALL CD_NWK_End( Inst(k)%nwk )
+      Inst(k)%nwk_on = .FALSE.
       Inst(k)%use_extfluid = .FALSE.
       Inst(k)%nfluid = 0
       Inst(k)%grid_warned = .FALSE.

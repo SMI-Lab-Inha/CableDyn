@@ -8,6 +8,22 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `OPTIONS SEASTATE_SPECTRAL WaterKin` (OpenFAST): the lines take SeaState's first-order waves from its
+  own wave components, evaluated at the line nodes, instead of interpolating its grid. At a grid vertex
+  and a wave step the values equal SeaState's grid to the round-off of its single-precision FFT; between
+  the vertices they are exact, so a sea at any heading, long- or short-crested, needs no grid over the
+  lines and SeaState's grid can shrink to the hull. Each node evaluates the components once per wave
+  step at its position advanced to the middle of the step and interpolates by cubic Hermite polynomials
+  with the exact time derivatives; `OPTIONS waveKinTol` (default `1e-4`) lets each node drop the
+  components whose velocity and acceleration variances stay within that fraction of their surface
+  totals, reported per node in `<root>.CD.wavekin.out`. Every SeaState stretching mode is reproduced;
+  second-order kinematics, `WaveMod = 6`, `WvCrntMod` 1 or 2, `CurrMod = 2` and a `WaveTimeShift` stop
+  the run with a message naming `SEASTATE_GRID`, which, like `SEASTATE` and a deck without a WaterKin
+  row, keeps the grid. `cabledyn_wavekin_check` (built in the OpenFAST tree) compares the two routes at
+  SeaState's grid vertices.
+
 ### Changed
 
 - In OpenFAST, a coupled run whose lines take their wave or current kinematics from the SeaState grid now

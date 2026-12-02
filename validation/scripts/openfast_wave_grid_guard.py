@@ -186,10 +186,10 @@ def write_external(folder: Path, direction_deg: float) -> None:
     (out / "wave.Elev").write_text("\n".join(header + elev) + "\n", encoding="ascii")
 
 
-def prepare(case_dir: Path, work: Path, name: str, mode: str) -> Path:
+def prepare(case_dir: Path, work: Path, name: str, mode: str, suffix: str = "") -> Path:
     """A case folder: the turbine files with the pose reset, the SeaState edits and the deck."""
     edits, deck, tmax, _ = CASES[name]
-    folder = work / f"{name}_{mode}"
+    folder = work / f"{name}_{mode}{suffix}"
     if folder.exists():
         shutil.rmtree(folder)
     shutil.copytree(case_dir, folder)
@@ -273,13 +273,16 @@ def main() -> int:
     if args.base_exe:
         for name, mode in BIT_IDENTICAL:
             new = args.work / f"{name}_{mode}"
-            base = prepare(args.case_dir, args.work, name, f"{mode}_base")
-            if mode == "warn":  # the earlier build knows no waveGridCheck: run it without the row
+            base = prepare(args.case_dir, args.work, name, mode, "_base")
+            code, log = run(args.base_exe, base)
+            if mode == "warn" and "unknown OPTION keyword" in log:
+                # a build before the guard knows no waveGridCheck and only warned: drop the row
                 deck_path = base / CASES[name][1]
                 deck_path.write_text(
-                    re.sub(r"(?m)^warn\s+waveGridCheck.*\n", "", deck_path.read_text(encoding="ascii")), encoding="ascii"
+                    re.sub(r"(?m)^warn\s+waveGridCheck.*\n", "", deck_path.read_text(encoding="ascii")),
+                    encoding="ascii",
                 )
-            code, log = run(args.base_exe, base)
+                code, log = run(args.base_exe, base)
             (base / "run.log").write_text(log, encoding="utf-8")
             same = code == 0
             for suffix in (".out", ".CD.out"):

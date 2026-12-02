@@ -447,6 +447,7 @@ add_library(cabledyn_obj OBJECT
   src/CableDyn_Loads.f90
   src/CableDyn_Bathymetry.f90
   src/CableDyn_WaveMath.f90
+  src/CableDyn_WaveNodewise.f90
   src/CableDyn_Hydro.f90
   src/CableDyn_WaveSpectra.f90
   src/CableDyn_StreamWave.f90
@@ -1304,6 +1305,13 @@ file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/wave_grid)
 add_test(NAME wave_grid COMMAND test_wave_grid ${CMAKE_SOURCE_DIR}/examples/iea15mw_umaine_mixed_cabledyn.dat
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/wave_grid)
 set_tests_properties(wave_grid PROPERTIES LABELS "fortran;unit;openfast")
+
+# Node-wise first-order wave kinematics (WaterKin SEASTATE_SPECTRAL): Airy theory in SeaState's
+# convention, exact time derivatives, the stretching modes, Hermite time interpolation, truncation.
+add_executable(test_wave_nodewise tests/test_wave_nodewise.f90)
+target_link_libraries(test_wave_nodewise PRIVATE cabledyn_core)
+add_test(NAME wave_nodewise COMMAND test_wave_nodewise)
+set_tests_properties(wave_nodewise PROPERTIES LABELS "fortran;unit;openfast")
 
 # The same deck initialises without a static compression/mesh note: the touchdown
 # contact kink is element-local, the smoothed element-mean axial force is tensile.

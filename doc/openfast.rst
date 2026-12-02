@@ -257,6 +257,45 @@ linearly across it to the seabed, so near the seabed it differs from a deck dept
 interval exceeds 5 % of the depth (``NZ`` below 33) and a line lies in it, an initialisation note
 states the interval and the ``NZ`` that would bring it under 5 %.
 
+Wave kinematics at the nodes (SEASTATE_SPECTRAL)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``SEASTATE_SPECTRAL WaterKin`` in the deck's OPTIONS takes SeaState's own first-order wave
+components and evaluates them at the line nodes, so the lines need no grid at all: no grid has
+to reach the anchors, and a sea at any heading, long- or short-crested, costs the same. At a grid
+vertex and a wave step the values equal SeaState's grid to the round-off of its single-precision
+FFT; between the vertices they are exact where the grid interpolates. ``SEASTATE`` (or
+``SEASTATE_GRID``) and a deck without a WaterKin row keep the grid. The formulas, the time
+interpolation and the truncation are in :ref:`theory-nodewise-waves`.
+
+* **Grid for the hull.** HydroDyn's Morison members still read SeaState's grid, which SeaState
+  allocates as its input file asks. Shrink it to the hull: half-widths covering the members with
+  margin for the platform motion, and a spacing of a tenth of the shortest wavelength that matters
+  at the members or finer (SeaState's cubic interpolation keeps 99.6 % of the amplitude there).
+  With a coarse hull grid the lines are exact while the hull is interpolated, so the two can
+  disagree for reasons that are not errors. The wave-grid checks (``waveGridCheck``) apply to the
+  lines on the grid route only.
+* **Time.** Each node evaluates the components at the two wave steps (SeaState's ``WaveDT``)
+  around the sample time, once per wave step, at its position advanced to the middle of the step,
+  and interpolates by cubic Hermite polynomials with the exact time derivatives in between.
+* **Truncation.** ``waveKinTol`` (default ``1e-4``; ``0`` keeps every component) bounds the
+  velocity and the acceleration variance each node drops, each relative to its own total at the
+  surface. Deep nodes keep few components. The initialisation prints the range of components kept
+  and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``.
+* **Current.** SeaState's steady current (``CurrMod = 1``) is evaluated at the node from its
+  profile where SeaState's sampler would read it (the Wheeler depth under Wheeler stretching, the
+  still-water level above it under vertical or extrapolation stretching); a dynamic current field
+  is read as SeaState reads it. A WaterKin ``CurrentMod 1`` table is added as on the grid route.
+* **Not supported** (the run stops at initialisation and names ``SEASTATE_GRID``): second-order
+  wave kinematics (``WvDiffQTF``, ``WvSumQTF``), ``WaveMod = 6`` (kinematics read from files),
+  wave-current interaction (``WvCrntMod`` 1 or 2), SeaState's user current (``CurrMod = 2``), a
+  ``WaveTimeShift``, and the C API, whose host supplies the kinematics itself. FAST.Farm's
+  ``Mod_WaveField = 2`` needs nothing further: SeaState shifts the phases of its components for
+  each turbine before the grid and the node-wise sums use them.
+* **Restart and linearisation.** A checkpoint carries each node's values for its wave step, so a
+  restarted run continues as the uninterrupted one. SeaState linearises only in still water, where
+  the route has nothing to evaluate.
+
 Run and confirm
 ---------------
 

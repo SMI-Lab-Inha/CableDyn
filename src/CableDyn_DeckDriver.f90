@@ -818,6 +818,11 @@ MODULE CableDyn_DeckDriver
     ! WaveKin 3 cut); negative ('none') keeps them up to the Nyquist frequency of dtWave
     REAL(wp) :: wv_hi_cutoff = 0.5_wp*TWO_PI
     LOGICAL  :: waterkin_seastate = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL: the host waves evaluated node by node from its components
+    LOGICAL  :: waterkin_nodewise = .FALSE.
+    ! OPTION waveKinTol: the truncation tolerance of the node-wise route (dropped velocity and
+    ! acceleration variances, each relative to its surface total)
+    REAL(wp) :: wave_kin_tol = 1.0e-4_wp
     LOGICAL  :: waterkin_host_wave = .FALSE.
     LOGICAL  :: waterkin_host_current = .FALSE.
     LOGICAL  :: has_wave = .FALSE.
@@ -1316,6 +1321,9 @@ MODULE CableDyn_DeckDriver
     ! default true for backward-compatible direct SeaState sampling.
     LOGICAL :: host_wave_enabled = .FALSE.
     LOGICAL :: host_current_enabled = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL and OPTION waveKinTol (see CD_AGG_ModuleType%host_wave_nodewise)
+    LOGICAL :: host_wave_nodewise = .FALSE.
+    REAL(wp) :: wave_kin_tol = 1.0e-4_wp
     LOGICAL :: cable_load_feedback = .TRUE.
     ! Deck OPTION predictLoads (the OpenFAST shell; see CD_AGG_ModuleType%predict_loads)
     LOGICAL :: predict_loads = .TRUE.
@@ -8396,6 +8404,7 @@ CONTAINS
     agg%cable_load_feedback = opts%cable_load_feedback
     agg%predict_loads = opts%predict_loads
     agg%wave_grid_warn = opts%wave_grid_warn
+    agg%wave_kin_tol = opts%wave_kin_tol
     agg%cd_out_dt = opts%cd_out_dt
     agg%max_strain = opts%max_strain
 
@@ -8503,6 +8512,7 @@ CONTAINS
         IF (opts%has_waterkin_file .OR. opts%waterkin_seastate) THEN
           agg%host_wave_enabled = opts%waterkin_host_wave
           agg%host_current_enabled = opts%waterkin_host_current
+          agg%host_wave_nodewise = opts%waterkin_nodewise
           IF (opts%waterkin_current_mode == 1 .AND. opts%has_current_profile .AND. &
               .NOT. opts%waterkin_host_current) THEN
             agg%host_current_profile_z = opts%current_profile_z
@@ -9680,6 +9690,8 @@ CONTAINS
     agg%n_turbines = 0
     agg%host_wave_enabled = .FALSE.
     agg%host_current_enabled = .FALSE.
+    agg%host_wave_nodewise = .FALSE.
+    agg%wave_kin_tol = 1.0e-4_wp
     agg%cable_load_feedback = .TRUE.
     agg%predict_loads = .TRUE.
     agg%wave_grid_warn = .FALSE.
@@ -19127,6 +19139,15 @@ CONTAINS
       END SELECT
     CASE ('cable_load_feedback', 'cableloadfeedback')
       CALL rd_bool(val, opts%cable_load_feedback, ErrStat, ErrMsg)
+    CASE ('wavekintol', 'wave_kin_tol')
+      CALL rd(val, x1, ErrStat, ErrMsg)
+      IF (ErrStat == 0) THEN
+        IF (.NOT. (x1 >= CD_ZERO .AND. x1 < CD_ONE)) THEN
+          CALL fail(ErrStat, ErrMsg, 'OPTION waveKinTol must be at least 0 and below 1')
+        ELSE
+          opts%wave_kin_tol = x1
+        END IF
+      END IF
     CASE ('predict_loads', 'predictloads')
       CALL rd_bool(val, opts%predict_loads, ErrStat, ErrMsg)
     CASE ('wavegridcheck', 'wave_grid_check')
@@ -19338,7 +19359,11 @@ CONTAINS
       ! Dequote FIRST, then classify: a quoted reserved value ("SEASTATE", "none")
       ! must hit its keyword branch, never the filename path.
       dval = strip_quotes(val)
-      IF (to_lower(TRIM(dval)) == 'seastate') THEN
+      ! SEASTATE and SEASTATE_GRID take the host field on its grid, SEASTATE_SPECTRAL evaluates the
+      ! host's wave components at the nodes (the OpenFAST module; see CD_AGG_ModuleType%host_wave_nodewise)
+      opts%waterkin_nodewise = to_lower(TRIM(dval)) == 'seastate_spectral'
+      IF (to_lower(TRIM(dval)) == 'seastate' .OR. to_lower(TRIM(dval)) == 'seastate_grid' .OR. &
+          opts%waterkin_nodewise) THEN
         ! Defer the coupled-only contract until the entry point has supplied its
         ! external_fluid capability. This lets stock MoorDyn-F decks containing
         ! `SEASTATE WaterKin` pass unchanged through the OpenFAST facade while the

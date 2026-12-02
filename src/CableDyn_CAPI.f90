@@ -571,6 +571,15 @@ CONTAINS
       CALL CD_AGG_End(new_agg, es, em)
       RETURN
     END IF
+    IF (new_agg%host_wave_nodewise) THEN
+      ! the node-wise route evaluates the wave components of an OpenFAST SeaState field; a C API
+      ! host hands over its fluid kinematics itself
+      CALL CD_AGG_End(new_agg, es, em)
+      CALL set_status(h, CD_C_BAD_INPUT, caller//': WaterKin SEASTATE_SPECTRAL evaluates the wave components '// &
+                      'of an OpenFAST SeaState field; a C API host supplies the fluid kinematics itself (use '// &
+                      'WaterKin SEASTATE)', err_stat)
+      RETURN
+    END IF
     nm = CD_AGG_NMovingPoints(new_agg, es, em)
     ! Allocate the new route's workspace before releasing the old route, so an
     ! allocation failure leaves the handle's previous model in place.

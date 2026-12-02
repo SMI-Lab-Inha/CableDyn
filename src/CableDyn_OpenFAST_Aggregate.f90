@@ -216,6 +216,11 @@ MODULE CableDyn_OpenFAST_Aggregate
     LOGICAL :: built_extfluid = .FALSE.   ! Init declared host-driven ambient fluid (external_fluid)
     LOGICAL :: host_wave_enabled = .FALSE.
     LOGICAL :: host_current_enabled = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL: the OpenFAST shell evaluates the host wave components at the
+    ! nodes (CableDyn_WaveNodewise) instead of interpolating the SeaState grid; wave_kin_tol is its
+    ! truncation tolerance (OPTION waveKinTol)
+    LOGICAL :: host_wave_nodewise = .FALSE.
+    REAL(wp) :: wave_kin_tol = 1.0e-4_wp
     REAL(wp), ALLOCATABLE :: host_current_profile_z(:)
     REAL(wp), ALLOCATABLE :: host_current_profile_velocity(:, :)
     ! FAST.Farm: turbine count (0 = plain mode) and the driving turbine per moving slot
@@ -421,6 +426,8 @@ CONTAINS
     END IF
     candidate%host_wave_enabled = parts%host_wave_enabled
     candidate%host_current_enabled = parts%host_current_enabled
+    candidate%host_wave_nodewise = parts%host_wave_nodewise
+    candidate%wave_kin_tol = parts%wave_kin_tol
     candidate%cable_load_feedback = parts%cable_load_feedback
     candidate%predict_loads = parts%predict_loads
     candidate%wave_grid_warn = parts%wave_grid_warn

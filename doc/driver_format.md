@@ -1830,6 +1830,9 @@ aggregate route and in a mixed `EI = 0` + finite-EI standalone deck.
 **Host modes** (`WaveKinMod 2`/`SEASTATE`, `CurrentMod 2`) require aggregate/OpenFAST
 initialisation with a SeaState field; the standalone driver rejects them with
 `WaterKin WaveKinMod 2/SEASTATE is coupled-only`.
+The deck OPTION itself may also read `SEASTATE_GRID` (the same as `SEASTATE`) or
+`SEASTATE_SPECTRAL`, which evaluates the SeaState wave components at the nodes instead of its grid
+(OpenFAST only; see the [OPTIONS reference](options.rst) and [OpenFAST](openfast.rst)).
 
 - Host waves may be combined with a file `CurrentMod 1` profile.
 - Current-only host mode removes host wave velocity and acceleration and uses still-water wetting.
