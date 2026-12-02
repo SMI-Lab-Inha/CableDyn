@@ -541,10 +541,13 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = []
     try:
         f = values(fst)
-        ss_path = fst.parent / f["SeaStFile"]
+        # a case without SeaState (CompSeaSt 0) need not name a SeaState file that exists: its
+        # still-water values come from the .fst
+        seastate_on = f.get("CompSeaSt") is None or int(number(f.get("CompSeaSt"), 1)) != 0
+        ss_path = fst.parent / f["SeaStFile"] if seastate_on else None
         hd_path = fst.parent / f["HydroFile"]
         deck_path = fst.parent / f["MooringFile"]
-        ss = values(ss_path)
+        ss = values(ss_path) if ss_path is not None else Values()
         deck = read_deck(deck_path)
         joints = hull_joints(hd_path) if hd_path.is_file() else []
         host_wave, host_current, route = waterkin_flags(deck, deck_path)
@@ -554,7 +557,6 @@ def main(argv: list[str] | None = None) -> int:
     if f.get("CompMooring") is not None and int(number(f.get("CompMooring"), 5)) != 5:
         print(f"cannot read the case: CompMooring = {f.get('CompMooring')}, not CableDyn (5)")
         return 2
-    seastate_on = f.get("CompSeaSt") is None or int(number(f.get("CompSeaSt"), 1)) != 0
     if not seastate_on:
         notes.append("CompSeaSt = 0: no SeaState, the lines are in still water and no grid is read")
     depth = setting(ss, "WtrDpth", f, 0.0)
@@ -602,7 +604,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # the wave components and their directions, as the guard judges them
     components: list[tuple[float, float, float]] = []
-    kin_root = ss_path.parent / (ss.get("WvKinFile") or "")
+    # WaveMod 6 and 7 read their files only with SeaState on (without it the wave mode reads 0)
+    kin_root = ss_path.parent / (ss.get("WvKinFile") or "") if ss_path is not None else fst.parent
     if mod == 7:
         try:
             components = user_components(kin_root)

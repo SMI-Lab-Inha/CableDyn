@@ -11,8 +11,8 @@ positions come from a node-wise run of the case (its <root>.CD.wavekin.out lists
 node at the static position).
 
   size     the reference grid: the spacing a --fraction of the shortest wavelength that matters at
-           the shallowest node (the highest frequency whose spectral density there is at least 1 %
-           of the peak); half-widths over the hull joints and the nodes above z_cut, where the
+           the shallowest node or hull joint (the highest frequency whose spectral density there is
+           at least 1 % of the peak); half-widths over the hull joints and the nodes above z_cut, where the
            horizontal wave-velocity variance of the sea falls to --decay of its surface value, plus
            --margin; Z_Depth at z_cut (deeper nodes take the values of the grid bottom, whose
            variance is under --decay), with as many cosine depth levels as keep every interval
@@ -20,7 +20,8 @@ node at the static position).
            along x and lambda/|sin beta| along y, so the spacing grows along each axis by that factor
            (2 points across a sea along x or y). It prints the SeaState rows and the memory SeaState
            stores (and its start-up peak, 3 times that), also for the halving check along --halve
-           (x by default); --wave-dir and --wave-tmax size for another heading or wave period.
+           (x by default; an axis across a long-crested sea keeps its 2 points, any other is
+           refined); --wave-dir and --wave-tmax size for another heading or wave period.
   prepare  three copies of the case: reference (SEASTATE_GRID on that grid, waveGridCheck warn for
            the deep nodes outside it), halved (the same at half the spacing along the --halve axes)
            and spectral (SEASTATE_SPECTRAL on the same grid, so the hull sees the same waves in all
@@ -120,7 +121,9 @@ def size(args: argparse.Namespace) -> int:
     depth = pf.setting(ss, "WtrDpth", f, 0.0) + pf.setting(ss, "MSL2SWL", f, 0.0)
     if pf.wave_mod(ss) != 2:
         raise SystemExit(f"WaveMod {pf.wave_mod(ss)}: the sizing needs a JONSWAP or Pierson-Moskowitz sea (WaveMod 2)")
-    z_top = min(0.0, max(z for _, _, z in nodes))
+    # the grid serves the sampling nodes and the hull's Morison joints alike: the shallowest of
+    # either sets the shortest wavelength (a joint above the water counts as the surface)
+    z_top = min(0.0, max(z for _, _, z in nodes + joints))
     lam_short = pf.shortest_wavelength(ss, depth, z_top)
     z_cut = velocity_variance_depth(ss, depth, args.decay)
     if not lam_short or z_cut is None:
@@ -153,9 +156,11 @@ def size(args: argparse.Namespace) -> int:
     stmod = int(pf.number(ss.get("WaveStMod"), 0))
     mcf = pf.number(ss.get("MCFD"), 0.0) > 0.0
     memory = pf.grid_memory(nx, ny, nz, nsteps, stmod, mcf)
-    # the halving check: half the spacing along the axes named in --halve
-    hx = 2 * nx - 1 if "x" in args.halve and nx > 2 else nx
-    hy = 2 * ny - 1 if "y" in args.halve and ny > 2 else ny
+    # the halving check: half the spacing along the axes named in --halve; only an axis across a
+    # long-crested sea (the waves uniform along it) keeps its two points, a two-point axis the
+    # waves vary along is refined too
+    hx = 2 * nx - 1 if "x" in args.halve and not math.isinf(sx) else nx
+    hy = 2 * ny - 1 if "y" in args.halve and not math.isinf(sy) else ny
     hz = 2 * nz - 1 if "z" in args.halve else nz
     halved = pf.grid_memory(hx, hy, hz, nsteps, stmod, mcf)
     outside = sum(1 for x, y, z in nodes if abs(x) > x_half or abs(y) > y_half or z < -z_depth)

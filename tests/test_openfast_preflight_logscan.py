@@ -272,6 +272,25 @@ def main() -> int:
     deep_grid = json.loads(grid_json.read_text(encoding="utf-8"))["seastate"] if rc == 0 else {}
     check(rc == 0 and float(deep_grid.get("X_HalfWidth", 0)) >= 20.0 and float(deep_grid.get("Y_HalfWidth", 0)) >= 20.0
           and int(deep_grid.get("NX", 0)) >= 2, f"a grid for a cable below the waves: {deep_grid}")
+    # its two-point x axis lies along the waves (WaveDir 0), so the halving check refines it; y lies
+    # across a long-crested sea and keeps its two points
+    deep_halved = json.loads(grid_json.read_text(encoding="utf-8"))["halved"] if rc == 0 else {}
+    check(deep_grid.get("NX") == "2" and deep_halved.get("NX") == "3" and deep_halved.get("NY") == deep_grid.get("NY"),
+          f"a two-point axis along the waves is halved: {deep_grid} -> {deep_halved}")
+
+    # a hull joint shallower than every node sets the spacing: the grid serves the hull too
+    hull_size = write_case(out / "hull_size", {})
+    hull_kin = hull_size.parent / "hull.CD.wavekin.out"
+    hull_kin.write_text("Object\tNode\tX\tY\tZ\tKept\nLine1\t1\t-300\t0\t-100\t1\nLine1\t2\t-310\t5\t-120\t1\n",
+                        encoding="utf-8")
+    spacings = []
+    for joints_table in ("             0   NJoints   - x\n", " 1   NJoints   - x\nh\n(-)\n 1  0.0  0.0  -5.0\n"):
+        (hull_size.parent / "HydroDyn.dat").write_text("HydroDyn\n" + joints_table, encoding="ascii")
+        hull_json = hull_size.parent / "hull_grid.json"
+        rc_hull = conv.main(["size", "--fst", str(hull_size), "--wavekin", str(hull_kin), "--json", str(hull_json)])
+        spacings.append(json.loads(hull_json.read_text(encoding="utf-8"))["spacing_m"] if rc_hull == 0 else math.nan)
+    check(spacings[1] < 0.5 * spacings[0],
+          f"a joint at -5 m spaces the grid finer than nodes at -100 m alone: {spacings}")
 
     # an indented dtM row still takes the options, and a deck without one is a named error
     deck_path.write_text("x\n--- OPTIONS ---\n   0.025   dtM\n", encoding="latin-1")
@@ -455,6 +474,11 @@ def main() -> int:
         still = write_case(out / "no_seastate", small)
         still.write_text(still.read_text(encoding="ascii") + "0  CompSeaSt - x\n", encoding="ascii")
         check(pre.main([str(still)]) == 0, "CompSeaSt 0: no grid is read")
+        # nor the SeaState file, which a case without SeaState need not have
+        unused = write_case(out / "no_seastate_file", small)
+        unused.write_text(unused.read_text(encoding="ascii").replace('"SeaState.dat"', '"unused"')
+                          + "0  CompSeaSt - x\n", encoding="ascii")
+        check(pre.main([str(unused)]) == 0, "CompSeaSt 0: a SeaStFile that does not exist is not opened")
         dry = write_case(out / "dry_end", {"X_HalfWidth": "100", "Y_HalfWidth": "100"})
         text = (dry.parent / "deck.dat").read_text(encoding="ascii")
         text = text.replace("2 Fixed -837.6 0 -200\n", "2 Fixed -837.6 0 5\n").replace("2 3 4 -\n", "")
