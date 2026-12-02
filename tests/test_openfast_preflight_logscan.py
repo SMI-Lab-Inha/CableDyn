@@ -32,6 +32,8 @@ def load(name: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / "integration" / "openfast" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # registered first: its dataclasses look their module up while being defined
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -191,6 +193,25 @@ def main() -> int:
     check(pre.main([str(write_case(out / "still_qtf", {"WaveMod": "0", "WvDiffQTF": "TRUE"},
                                    waterkin="SEASTATE_SPECTRAL")), "--json", str(report)]) == 0,
           "second-order flags without waves are not refused")
+
+    # waveGridCheck warn lets line ends outside the grid run, as CableDyn does
+    report = out / "small_warn.json"
+    check(pre.main([str(write_case(out / "small_warn", small, "warn waveGridCheck")), "--json", str(report)]) == 0,
+          "waveGridCheck warn turns line ends outside the grid into a note")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    check(not data["stops"] and any("outside the SeaState grid" in n for n in data["notes"]),
+          "the coverage finding is kept as a note")
+    # the hull-only grid resolves the shallowest wetted joint (one above the water counts as the surface)
+    hull = write_case(out / "hull_depths", {}, waterkin="SEASTATE_SPECTRAL")
+    (hull.parent / "HydroDyn.dat").write_text(
+        "HydroDyn\n 3   NJoints   - x\nh\n(-)\n 1  0.0  0.0  -50.0\n 2  0.0  0.0  -5.0\n 3  0.0  0.0  10.0\n",
+        encoding="ascii")
+    report = out / "hull_depths.json"
+    check(pre.main([str(hull), "--json", str(report), "--margin", "0"]) == 0, "the hull-depth case runs")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    grid, surface = data["hull_only_grid"], data["shortest_wavelength_m"]
+    check(grid["NZ"] == max(2, math.ceil(grid["Z_Depth"] / (surface / 10.0)) + 1),
+          "the hull-only grid is spaced for the surface wavelength, not the deepest joint's")
 
     if failures:
         print("FAIL: " + "; ".join(failures))

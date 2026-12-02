@@ -52,6 +52,8 @@ def load_preflight():
         "cabledyn_preflight", ROOT / "integration" / "openfast" / "cabledyn_preflight.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # registered first: its dataclasses look their module up while being defined
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

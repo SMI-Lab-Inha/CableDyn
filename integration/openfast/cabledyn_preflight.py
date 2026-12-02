@@ -327,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
             x, y, max(z, -eff), args.margin if kind.lower() in {"coupled", "vessel"} else 0.0)})
         lines_out.append({"line": lid, "outside_axes": problems})
         if problems and not spectral:
-            stops.append(f"line {lid} reaches outside the SeaState grid in {', '.join(problems)}")
+            message = f"line {lid} reaches outside the SeaState grid in {', '.join(problems)}"
+            # waveGridCheck warn lets CableDyn run on with a warning, as for the resolution
+            (notes if warn_mode else stops).append(message + (" (waveGridCheck warn)" if warn_mode else ""))
     report["lines"] = lines_out
     try:
         joints = hull_joints(hd_path) if hd_path.exists() else []
@@ -348,7 +350,9 @@ def main(argv: list[str] | None = None) -> int:
             which = " and ".join(a for a, c in (("NX", coarse_x), ("NY", coarse_y)) if c)
             message = f"{which} = 2 under a sea that varies along that axis"
             (notes if warn_mode else stops).append(message + (" (waveGridCheck warn)" if warn_mode else ""))
-    lam_hull = shortest_wavelength(ss, eff, min((z for _, _, z in joints), default=0.0)) if waves else None
+    # the hull-only grid must resolve its shallowest wetted joint, where the short waves are
+    hull_top = min(max((z for _, _, z in joints), default=0.0), 0.0)
+    lam_hull = shortest_wavelength(ss, eff, hull_top) if waves else None
     lam_surface = shortest_wavelength(ss, eff, 0.0) if waves else None
     spacing = (xhw / (nx - 1) if nx > 1 else xhw, yhw / (ny - 1) if ny > 1 else yhw)
     if lam_surface:
