@@ -56,6 +56,8 @@ PROGRAM test_provenance
   p%lines(1)%oog_n_nodes_max = 49
   p%lines(1)%oog_deepest = [-735.5_wp, 0.0_wp, -200.0_wp]
   p%lines(1)%oog_shallowest = [-77.5_wp, 0.0_wp, -41.9_wp]
+  p%lines(1)%has_wvr = .TRUE.
+  p%lines(1)%wvr = 0.375_wp
   p%lines(1)%flags = [CHARACTER(64) :: 'grid_coarse_across_waves']
   p%lines(2)%id = 4
   ALLOCATE (p%lines(2)%flags(0))
@@ -84,7 +86,7 @@ PROGRAM test_provenance
     CALL has('"wave_grid_check": "warn"')
     CALL has('"id": 1, "n_nodes": 51')
     CALL has('"n_nodes_max": 49')
-    CALL has('"weighted_velocity_ratio_max": null')
+    CALL has('"weighted_velocity_ratio_max": 3.7500000000000000E-001')
     CALL has('"resolution_flags": ["grid_coarse_across_waves"]')
     CALL has('"id": 4, "n_nodes": null')
     CALL has('"out_of_grid": null')

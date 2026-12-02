@@ -33,6 +33,8 @@ MODULE CableDyn_Provenance
     INTEGER :: oog_n_nodes_max = 0
     REAL(wp) :: oog_first_time = 0.0_wp
     REAL(wp) :: oog_deepest(3) = 0.0_wp, oog_shallowest(3) = 0.0_wp
+    LOGICAL :: has_wvr = .FALSE.                     !< the weighted velocity ratio is known (wave components)
+    REAL(wp) :: wvr = 0.0_wp                          !< rms wave velocity at the shallowest outside node / surface
     CHARACTER(64), ALLOCATABLE :: flags(:)            !< resolution flags of the line
     LOGICAL :: has_drop = .FALSE.                    !< node-wise route: the dropped variances
     REAL(wp) :: drop_v_max = 0.0_wp, drop_a_max = 0.0_wp
@@ -201,7 +203,7 @@ CONTAINS
               jr(ln%oog_first_time, .TRUE.)//','
             WRITE (un, '(A)') I8//'"deepest_xyz": '//jvec(ln%oog_deepest)//', "shallowest_xyz": '// &
               jvec(ln%oog_shallowest)//','
-            WRITE (un, '(A)') I8//'"weighted_velocity_ratio_max": null'
+            WRITE (un, '(A)') I8//'"weighted_velocity_ratio_max": '//jr(ln%wvr, ln%has_wvr)
             WRITE (un, '(A)') I6//'},'
           ELSE
             WRITE (un, '(A)') I6//'"out_of_grid": null,'

@@ -29,7 +29,9 @@ All notable changes to CableDyn are recorded in this file. The format follows
   `cabledyn.provenance/1` with the host, the wave route, the sea (SeaState's `WaveMod`, direction,
   wave step and period, depth, and a fingerprint of its components that identifies the sea exactly),
   the SeaState grid and `waveGridCheck` mode on the grid route, and per deck line the wave-grid guard's
-  findings and the variances the node-wise route drops. It is written at the start and replaced, in one
+  findings (with the weighted velocity ratio: the rms wave velocity at the line's shallowest node
+  outside the grid over that at the surface, from SeaState's components, also given in the guard's
+  message) and the variances the node-wise route drops. It is written at the start and replaced, in one
   step, at the end (`complete`, or `stopped` after an error); a checkpoint carries its findings, so a
   restarted run writes the same record but for `restarted_from`. Unknown values are `null`. Under
   `waveGridCheck warn` the coverage check now goes on silently after its one warning, for the record, and

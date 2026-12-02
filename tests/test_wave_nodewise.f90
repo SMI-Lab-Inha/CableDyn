@@ -37,6 +37,7 @@ PROGRAM test_wave_nodewise
   CALL hermite()
   CALL truncation()
   CALL limits()
+  CALL velocity_ratio()
 
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
@@ -336,5 +337,43 @@ CONTAINS
                  'a deep node with an underflowing short wave keeps the long wave')
     CALL CD_NWK_End(f)
   END SUBROUTINE limits
+
+  SUBROUTINE velocity_ratio()
+    !! the weighted velocity ratio against hand computations: one component, sqrt(cosh 2k(z+h) /
+    !! cosh 2kh); a JONSWAP set summed directly with cosh and sinh; the deep-water limit; clamping
+    REAL(wp), PARAMETER :: H = 60.0_wp, Z = -17.0_wp, HS = 4.0_wp, TP = 8.0_wp
+    REAL(wp) :: w(1), k(1), r, ref, om, sw(200), sk(200), num, den, s, wp_, sig, d1, d2, d10, d20
+    INTEGER :: j
+    k(1) = 0.07_wp
+    w(1) = 3.0_wp
+    r = CD_NWK_Velocity_Ratio(w, k, H, Z)
+    ref = SQRT(COSH(2.0_wp*k(1)*(Z + H))/COSH(2.0_wp*k(1)*H))
+    CALL require(ABS(r - ref) < 1.0e-12_wp*ref, 'one component: sqrt(cosh 2k(z+h) / cosh 2kh)')
+    num = 0.0_wp
+    den = 0.0_wp
+    wp_ = 2.0_wp*PI/TP
+    DO j = 1, 200
+      om = 0.02_wp*REAL(j, wp)
+      sig = MERGE(0.07_wp, 0.09_wp, om <= wp_)
+      s = 5.0_wp/16.0_wp*HS**2*wp_**4/om**5*EXP(-1.25_wp*(wp_/om)**4)*3.3_wp**EXP(-0.5_wp*((om/wp_ - 1.0_wp)/sig)**2)
+      sk(j) = wavenumber(om, H)
+      sw(j) = 2.0_wp*s*0.02_wp*om**2           ! |A|^2 omega^2 with |A|^2 = 2 S d omega
+      d1 = COSH(sk(j)*(Z + H))/SINH(sk(j)*H)
+      d2 = SINH(sk(j)*(Z + H))/SINH(sk(j)*H)
+      d10 = COSH(sk(j)*H)/SINH(sk(j)*H)
+      d20 = 1.0_wp
+      num = num + sw(j)*(d1**2 + d2**2)
+      den = den + sw(j)*(d10**2 + d20**2)
+    END DO
+    r = CD_NWK_Velocity_Ratio(sw, sk, H, Z)
+    CALL require(ABS(r - SQRT(num/den)) < 1.0e-10_wp, 'a JONSWAP set: the direct finite-depth sum')
+    CALL require(ABS(CD_NWK_Velocity_Ratio(sw, sk, H, 0.0_wp) - 1.0_wp) < 1.0e-12_wp .AND. &
+                 ABS(CD_NWK_Velocity_Ratio(sw, sk, H, 5.0_wp) - 1.0_wp) < 1.0e-12_wp, &
+                 '1 at the still-water level and above it')
+    k(1) = 0.5_wp
+    r = CD_NWK_Velocity_Ratio(w, k, 4000.0_wp, -30.0_wp)
+    CALL require(ABS(r - EXP(0.5_wp*(-30.0_wp))) < 1.0e-12_wp, 'deep water: e^{kz}, no overflow')
+    CALL require(CD_NWK_Velocity_Ratio([0.0_wp], k, H, Z) < 0.0_wp, '-1 without components')
+  END SUBROUTINE velocity_ratio
 
 END PROGRAM test_wave_nodewise

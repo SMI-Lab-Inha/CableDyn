@@ -146,7 +146,8 @@ MODULE CableDyn
                                   CD_Fingerprint_Hex
    USE CableDyn_Banner, ONLY: CD_Version
    USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_Hermite, &
-                                    CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK
+                                    CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK, &
+                                    CD_NWK_Velocity_Ratio
 
    IMPLICIT NONE
 
@@ -334,6 +335,10 @@ MODULE CableDyn
       REAL(ReKi), ALLOCATABLE :: nwk_pos(:,:), nwk_dcv(:,:), nwk_dca(:,:)
       ! the dropped variances of each node at its static position (velocity, acceleration; nwk_setup)
       REAL(wp), ALLOCATABLE   :: nwk_drop(:,:)
+      ! the weights |A|^2 omega^2 (up to a common factor) and wavenumbers of SeaState's components
+      ! and its depth, for the weighted velocity ratio of the out-of-grid record (vel_ratio)
+      REAL(wp), ALLOCATABLE   :: vr_w(:), vr_k(:)
+      REAL(wp)                :: vr_h = 0.0_wp
       ! the provenance record <root>.CD.provenance.json (prov_init, prov_note, prov_write)
       TYPE(CD_Prov)           :: prov
       CHARACTER(1024)         :: prov_path = ''
@@ -2627,7 +2632,7 @@ CONTAINS
             'their motion, and raise '//TRIM(refine)//' to keep the grid spacing.'
       ! SetErrStat appends the message to ErrMsg after a line break and the routine name
       room = LEN(ErrMsg) - LEN(RoutineName) - 2 - LEN(head) - LEN(option) - LEN(fix)
-      CALL flagged_nodes_by_line( inst_e, room - 16, by_line )
+      CALL flagged_nodes_by_line( inst_e, room - 16, by_line, with_ratio=.TRUE. )
       msg = head
       IF (LEN(by_line) > 0) msg = msg//' By line: '//by_line//'.'
       IF (LEN(msg) + LEN(fix) + LEN(option) + 12 + LEN_TRIM(farthest) <= LEN(ErrMsg) - LEN(RoutineName) - 2) &
@@ -2789,16 +2794,18 @@ CONTAINS
 
    END SUBROUTINE check_wavefield_resolution
 
-   SUBROUTINE flagged_nodes_by_line( inst_e, budget, report )
+   SUBROUTINE flagged_nodes_by_line( inst_e, budget, report, with_ratio )
       !! The sampling nodes flagged in inst_e%fx_flag, by line, in the order of the fluid blocks
       !! (CD_AGG_GetFluidNodePositions: the EI = 0 lines, the finite-EI cables, then the Rigid6
       !! body reference points, the rod stations and the buoy points): per line the count and the
       !! positions of the deepest and the shallowest flagged node, '; '-separated. An item that
       !! would take the report past `budget` characters is left out and counted in a closing
-      !! 'and N more'.
+      !! 'and N more'. With with_ratio, a line item also gives the weighted velocity ratio at its
+      !! shallowest flagged node (vel_ratio) when SeaState has wave components.
       TYPE(CD_OF_Instance),      INTENT(IN ) :: inst_e
       INTEGER(IntKi),            INTENT(IN ) :: budget
       CHARACTER(:), ALLOCATABLE, INTENT(OUT) :: report
+      LOGICAL, OPTIONAL,         INTENT(IN ) :: with_ratio
       INTEGER(IntKi)            :: b, i, n, ideep, ishal, nskip
       CHARACTER(:), ALLOCATABLE :: item
 
@@ -2826,6 +2833,12 @@ CONTAINS
             item = TRIM(fluid_block_label(inst_e%agg, b))//', '//TRIM(Num2LStr(n))//' nodes, deepest at '// &
                     node_position(ideep)//', shallowest at '//node_position(ishal)
          END IF
+         IF (PRESENT(with_ratio)) THEN
+            IF (with_ratio .AND. vel_ratio( inst_e, REAL(inst_e%fx_xyz(3, ishal), wp) ) >= 0.0_wp) &
+               item = item//', weighted velocity ratio '//ratio_text( vel_ratio( inst_e, &
+                      REAL(inst_e%fx_xyz(3, ishal), wp) ) )// &
+                      TRIM(MERGE(' at the shallowest node', ' at the node           ', n > 1_IntKi))
+         END IF
          IF (LEN(report) + LEN(item) + 2 > budget) THEN
             nskip = nskip + 1_IntKi
             CYCLE
@@ -2836,6 +2849,22 @@ CONTAINS
       IF (nskip > 0_IntKi) report = report//'; and '//TRIM(Num2LStr(nskip))//' more'
 
    CONTAINS
+
+      FUNCTION ratio_text(r) RESULT(s)
+         !! two significant digits: 0.37, 0.012, 3.1E-04
+         REAL(wp), INTENT(IN) :: r
+         CHARACTER(:), ALLOCATABLE :: s
+         CHARACTER(16) :: b
+         IF (r >= 0.1_wp) THEN
+            WRITE (b, '(F0.2)') r
+         ELSE IF (r >= 0.01_wp) THEN
+            WRITE (b, '(F0.3)') r
+         ELSE
+            WRITE (b, '(ES8.1)') r
+         END IF
+         s = TRIM(ADJUSTL(b))
+         IF (s(1:1) == '.') s = '0'//s
+      END FUNCTION ratio_text
 
       FUNCTION node_position(i) RESULT(s)
          INTEGER(IntKi), INTENT(IN) :: i
@@ -3253,6 +3282,7 @@ CONTAINS
 
       inst_e%prov_path = TRIM(root)//'.provenance.json'
       inst_e%prov = CD_Prov()
+      IF (ALLOCATED(inst_e%vr_w)) DEALLOCATE (inst_e%vr_w, inst_e%vr_k)
       inst_e%prov%cabledyn_version = CD_Version()
       inst_e%prov%host = 'openfast'
       IF (inst_e%agg%n_turbines > 0) inst_e%prov%host = 'fast.farm'
@@ -3291,6 +3321,8 @@ CONTAINS
                CALL CD_Fingerprint_Add( fp, wf%WaveDirArr )
                CALL CD_Fingerprint_Add( fp, [wf%WaveDOmega] )
                inst_e%prov%fingerprint = CD_Fingerprint_Hex( fp )
+               ! the weights and wavenumbers of the weighted velocity ratio (vel_ratio)
+               CALL vr_setup( inst_e, wf )
             END IF
          END IF
          IF (.NOT. inst_e%nwk_on) THEN
@@ -3329,6 +3361,39 @@ CONTAINS
          END DO
       END IF
    END SUBROUTINE prov_init
+
+   SUBROUTINE vr_setup( inst_e, wf )
+      !! The weights |A_i|^2 omega_i^2 (without the common factor (WaveDOmega/NStepWave)^2) and the
+      !! wavenumbers of SeaState's first-order components, in its depth EffWtrDpth, for vel_ratio.
+      TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      INTEGER(IntKi) :: i, n2
+      REAL(wp) :: wgt, g
+      IF (ALLOCATED(inst_e%vr_w)) DEALLOCATE (inst_e%vr_w, inst_e%vr_k)
+      n2 = wf%NStepWave2
+      IF (n2 < 1_IntKi .OR. UBOUND(wf%WaveElevC0, 2) < n2) RETURN
+      g = 9.80665_wp
+      IF (wf%WtrDens > 0.0_ReKi) g = REAL(wf%RhoXg, wp)/REAL(wf%WtrDens, wp)
+      ALLOCATE (inst_e%vr_w(n2), inst_e%vr_k(n2))
+      DO i = 1, n2
+         wgt = 2.0_wp
+         IF (i == n2) wgt = 1.0_wp
+         inst_e%vr_w(i) = (wgt*REAL(i, wp))**2*(REAL(wf%WaveElevC0(1, i), wp)**2 + REAL(wf%WaveElevC0(2, i), wp)**2)
+         inst_e%vr_k(i) = REAL(WaveNumber(REAL(i, SiKi)*wf%WaveDOmega, REAL(g, ReKi), wf%EffWtrDpth), wp)
+      END DO
+      inst_e%vr_h = REAL(wf%EffWtrDpth, wp)
+   END SUBROUTINE vr_setup
+
+   REAL(wp) FUNCTION vel_ratio( inst_e, z ) RESULT(r)
+      !! The weighted velocity ratio at depth z: the rms wave-particle velocity magnitude there over
+      !! that at the still-water level, from SeaState's components with the finite-depth Airy
+      !! transfer (CD_NWK_Velocity_Ratio), at the node's own depth (no stretching); -1 without
+      !! components (still water, WaveMod 6).
+      TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
+      REAL(wp),             INTENT(IN) :: z
+      r = -1.0_wp
+      IF (ALLOCATED(inst_e%vr_w)) r = CD_NWK_Velocity_Ratio( inst_e%vr_w, inst_e%vr_k, inst_e%vr_h, z )
+   END FUNCTION vel_ratio
 
    PURE INTEGER(IntKi) FUNCTION prov_line_block( agg, line_id ) RESULT(b)
       !! The fluid block (CD_AGG_GetFluidNodePositions) of deck line line_id; 0 when it has none.
@@ -3375,6 +3440,12 @@ CONTAINS
                   IF (inst_e%fx_xyz(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_xyz(:, i)
                END IF
             END DO
+            ! the weighted velocity ratio grows toward the surface: its largest value over the line's
+            ! outside nodes is that of the shallowest one
+            IF (n > 0_IntKi .AND. kind == 'out_of_grid') THEN
+               ln%wvr = vel_ratio( inst_e, ln%oog_shallowest(3) )
+               ln%has_wvr = ln%wvr >= 0.0_wp
+            END IF
             IF (n > 0_IntKi .AND. kind == 'out_of_grid') ln%oog_n_nodes_max = MAX(ln%oog_n_nodes_max, INT(n))
             IF (n > 0_IntKi .AND. kind == 'resolution') THEN
                IF (.NOT. ANY(ln%flags == 'grid_coarse_across_waves')) THEN
@@ -3397,10 +3468,10 @@ CONTAINS
       !! The run state of the provenance record carried in the OtherState after the node-wise cache
       !! (save_held_fluid), so that a restarted run reports what the uninterrupted one does: the
       !! coverage check's one-warning flag, then per line the out-of-grid record, the resolution
-      !! flag and the dropped-variance maxima.
+      !! flag, the dropped-variance maxima and the weighted velocity ratio.
       TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
       n = 1_IntKi
-      IF (ALLOCATED(inst_e%prov%lines)) n = n + 13_IntKi*SIZE(inst_e%prov%lines)
+      IF (ALLOCATED(inst_e%prov%lines)) n = n + 15_IntKi*SIZE(inst_e%prov%lines)
    END FUNCTION prov_mirror_size
 
    SUBROUTINE prov_pack( inst_e, buf )
@@ -3410,7 +3481,7 @@ CONTAINS
       buf(1) = MERGE(1.0_DbKi, 0.0_DbKi, inst_e%grid_warned)
       IF (.NOT. ALLOCATED(inst_e%prov%lines)) RETURN
       DO k = 1, SIZE(inst_e%prov%lines)
-         j = 1_IntKi + 13_IntKi*(k - 1_IntKi)
+         j = 1_IntKi + 15_IntKi*(k - 1_IntKi)
          ASSOCIATE (ln => inst_e%prov%lines(k))
             buf(j + 1) = MERGE(1.0_DbKi, 0.0_DbKi, ln%has_oog)
             buf(j + 2) = REAL(ln%oog_n_nodes_max, DbKi)
@@ -3424,6 +3495,8 @@ CONTAINS
             buf(j + 11) = MERGE(1.0_DbKi, 0.0_DbKi, ln%has_drop)
             buf(j + 12) = REAL(ln%drop_v_max, DbKi)
             buf(j + 13) = REAL(ln%drop_a_max, DbKi)
+            buf(j + 14) = MERGE(1.0_DbKi, 0.0_DbKi, ln%has_wvr)
+            buf(j + 15) = REAL(ln%wvr, DbKi)
          END ASSOCIATE
       END DO
    END SUBROUTINE prov_pack
@@ -3435,7 +3508,7 @@ CONTAINS
       inst_e%grid_warned = buf(1) > 0.5_DbKi
       IF (.NOT. ALLOCATED(inst_e%prov%lines)) RETURN
       DO k = 1, SIZE(inst_e%prov%lines)
-         j = 1_IntKi + 13_IntKi*(k - 1_IntKi)
+         j = 1_IntKi + 15_IntKi*(k - 1_IntKi)
          ASSOCIATE (ln => inst_e%prov%lines(k))
             ln%has_oog = buf(j + 1) > 0.5_DbKi
             ln%oog_n_nodes_max = NINT(buf(j + 2))
@@ -3451,6 +3524,8 @@ CONTAINS
             ln%has_drop = buf(j + 11) > 0.5_DbKi
             ln%drop_v_max = REAL(buf(j + 12), wp)
             ln%drop_a_max = REAL(buf(j + 13), wp)
+            ln%has_wvr = buf(j + 14) > 0.5_DbKi
+            ln%wvr = REAL(buf(j + 15), wp)
          END ASSOCIATE
       END DO
    END SUBROUTINE prov_unpack
@@ -6510,6 +6585,7 @@ CONTAINS
       CALL CD_NWK_End( Inst(k)%nwk )
       Inst(k)%nwk_on = .FALSE.
       IF (ALLOCATED(Inst(k)%nwk_drop)) DEALLOCATE (Inst(k)%nwk_drop)
+      IF (ALLOCATED(Inst(k)%vr_w)) DEALLOCATE (Inst(k)%vr_w, Inst(k)%vr_k)
       Inst(k)%prov_path = ''
       IF (ALLOCATED(Inst(k)%prov%lines)) DEALLOCATE (Inst(k)%prov%lines)
       Inst(k)%use_extfluid = .FALSE.

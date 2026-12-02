@@ -55,7 +55,7 @@ MODULE CableDyn_WaveNodewise
   PRIVATE
 
   PUBLIC :: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Set_Times, CD_NWK_Eval, CD_NWK_Hermite
-  PUBLIC :: CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End
+  PUBLIC :: CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_Velocity_Ratio
 
   INTEGER, PARAMETER, PUBLIC :: CD_NWK_OK = 0, CD_NWK_BADINPUT = 1
   !> quantities: 1-3 velocity, 4-6 acceleration, 7 free-surface elevation, 8 dynamic pressure
@@ -259,6 +259,29 @@ CONTAINS
     IF (loc_v > 0.0_wp) drop_v = drop_v/loc_v
     IF (loc_a > 0.0_wp) drop_a = drop_a/loc_a
   END SUBROUTINE CD_NWK_Dropped
+
+  PURE REAL(wp) FUNCTION CD_NWK_Velocity_Ratio(w, k, depth, z) RESULT(r)
+    !! The rms wave-particle velocity magnitude (horizontal and vertical) at depth z over its value
+    !! at the still-water level, for components of weights w = |A|^2 omega^2 (any common factor) and
+    !! wavenumbers k in water of depth `depth`, with the finite-depth Airy transfer: per component
+    !! D1^2 + D2^2 = 2 (e^{2kz} + e^{-2k(z+2h)}) / (1 - e^{-2kh})^2 (D1 = cosh k(z+h)/sinh kh,
+    !! D2 = sinh k(z+h)/sinh kh), which tends to 2 e^{2kz} in deep water and does not overflow. z
+    !! is clamped to the water column; -1 when the weights are all zero.
+    REAL(wp), INTENT(IN) :: w(:), k(:), depth, z
+    REAL(wp) :: zc, num, den, s
+    INTEGER :: j
+    zc = MIN(MAX(z, -depth), 0.0_wp)
+    num = 0.0_wp
+    den = 0.0_wp
+    DO j = 1, MIN(SIZE(w), SIZE(k))
+      IF (.NOT. (w(j) > 0.0_wp .AND. k(j) > 0.0_wp)) CYCLE
+      s = (1.0_wp - EXP(-2.0_wp*k(j)*depth))**2
+      num = num + w(j)*(EXP(2.0_wp*k(j)*zc) + EXP(-2.0_wp*k(j)*(zc + 2.0_wp*depth)))/s
+      den = den + w(j)*(1.0_wp + EXP(-4.0_wp*k(j)*depth))/s
+    END DO
+    r = -1.0_wp
+    IF (den > 0.0_wp) r = SQRT(num/den)
+  END FUNCTION CD_NWK_Velocity_Ratio
 
   SUBROUTINE CD_NWK_Set_Step(f, n)
     !! Hold the time phasors exp(j omega t) of wave steps n and n + 1 (shared by every node).

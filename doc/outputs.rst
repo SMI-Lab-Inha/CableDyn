@@ -1221,7 +1221,7 @@ does not know is ``null``, never a guess:
        ``n_nodes`` (its sampling nodes in OpenFAST, else ``null``), ``out_of_grid`` (``null``, or
        the guard's findings: ``n_nodes_max`` nodes outside at once, the ``first_time`` it found
        one, the ``deepest_xyz`` and ``shallowest_xyz`` positions among them, and
-       ``weighted_velocity_ratio_max``, ``null`` for now), ``resolution_flags`` (``[]``, or
+       ``weighted_velocity_ratio_max``, see below), ``resolution_flags`` (``[]``, or
        ``["grid_coarse_across_waves"]`` when the grid has ``NX`` or ``NY`` = 2 under waves that
        vary along that axis), and ``dropped_velocity_variance_max`` and
        ``dropped_acceleration_variance_max`` (the node-wise route: the largest variances a node
@@ -1235,6 +1235,22 @@ does not know is ``null``, never a guess:
 
 Under ``waveGridCheck warn`` the coverage check goes on at every step after its one warning, so
 the out-of-grid findings cover the whole run in both modes.
+
+``weighted_velocity_ratio_max`` says how much the waves still move the water where a line left the
+grid: the rms wave-particle velocity magnitude (horizontal and vertical together) at the depth of
+the line's shallowest node outside the grid, over its value at the still-water level. It is summed
+over SeaState's own first-order components (their amplitudes from ``WaveElevC0``, frequencies
+:math:`\omega_i = i\,\Delta\omega` with :math:`\Delta\omega` = ``WaveDOmega``) with the
+finite-depth Airy transfer in ``EffWtrDpth``,
+:math:`|\mathbf u_i|^2 \propto \omega_i^2 |A_i|^2 (D_{1,i}^2 + D_{2,i}^2)`,
+:math:`D_1 = \cosh k(z+h)/\sinh kh`, :math:`D_2 = \sinh k(z+h)/\sinh kh`, which per component tends
+to :math:`e^{kz}` in deep water; the depth is the node's own, without stretching, and the ratio is
+1 at or above the still-water level. It only grows toward the surface, so the shallowest outside
+node gives the largest value over the line's outside nodes and over the run. A value of 0.01 means
+the nodes outside the grid see at most a hundredth of the surface wave velocity, so the boundary
+kinematics SeaState gave them matter little; a value near 1 means the line left the grid near the
+surface. It is ``null`` without wave components (still water, and ``WaveMod = 6``, whose kinematics
+SeaState reads from files). The wave-grid guard's message gives the ratio at the shallowest node it reports, per line.
 
 Reading and post-processing
 ---------------------------

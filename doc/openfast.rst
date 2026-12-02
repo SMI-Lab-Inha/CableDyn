@@ -183,17 +183,20 @@ node outside it, at initialisation for the ``MD_Shared`` grid:
    CableDyn mooring module: 147 of the 153 CableDyn sampling nodes in the water lie outside the
    SeaState wave-kinematics grid at t = 0 s, where SeaState would give them the kinematics of the
    grid boundary, which are not physical there. By line: line 1, 49 nodes, deepest at (x, y, z) =
-   (-735.56, 0, -200.01) m, shallowest at (x, y, z) = (-77.518, 0, -41.866) m; line 2, 49 nodes,
-   deepest at (x, y, z) = (367.78, 637.01, -200.01) m, shallowest at (x, y, z) = (38.759, 67.132,
-   -41.866) m; line 3, ... . Farthest: x = -837.6 m (grid |x| <= X_HalfWidth = 100 m); y = 725.38
-   m (grid |y| <= Y_HalfWidth = 100 m); z = -200.01 m (grid z >= -Z_Depth = -40 m). In the SeaState
-   input file enlarge X_HalfWidth, Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth + MSL2SWL, its
-   default) to cover the lines with margin for their motion, and raise NX, NY and NZ to keep the
-   grid spacing. To run on with those kinematics, set waveGridCheck warn in the OPTIONS of the
-   CableDyn deck.
+   (-735.56, 0, -200.01) m, shallowest at (x, y, z) = (-77.518, 0, -41.866) m, weighted velocity
+   ratio 0.19 at the shallowest node; line 2, 49 nodes, deepest at (x, y, z) = (367.78, 637.01,
+   -200.01) m, shallowest at (x, y, z) = (38.759, 67.132, -41.866) m, weighted velocity ratio 0.19 at
+   the shallowest node; line 3, ... . Farthest: x = -837.6 m (grid |x| <= X_HalfWidth = 100 m);
+   y = 725.38 m (grid |y| <= Y_HalfWidth = 100 m); z = -200.01 m (grid z >= -Z_Depth = -40 m). In the
+   SeaState input file enlarge X_HalfWidth, Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth +
+   MSL2SWL, its default) to cover the lines with margin for their motion, and raise NX, NY and NZ to
+   keep the grid spacing. To run on with those kinematics, set waveGridCheck warn in the OPTIONS of
+   the CableDyn deck.
 
 The message gives the time and, line by line, the number of nodes outside the grid with the
-deepest and the shallowest of them. A node that leaves the grid during the run, as a line swings
+deepest and the shallowest of them, and the weighted velocity ratio at the shallowest: the rms wave
+velocity there over that at the surface (:ref:`outputs-provenance`), which says how much the wrong
+kinematics of those nodes can matter. A node that leaves the grid during the run, as a line swings
 out with the platform, stops the run at that step. With ``waveGridCheck warn`` the message is a
 warning, given once per run (a restart from a checkpoint does not repeat it), and the run
 continues with the boundary kinematics at those nodes; the check goes on at every step for the
