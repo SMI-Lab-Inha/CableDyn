@@ -265,7 +265,8 @@ Wave kinematics at the nodes (SEASTATE_SPECTRAL)
 components and evaluates them at the line nodes, so the lines need no grid at all: no grid has
 to reach the anchors, and a sea at any heading, long- or short-crested, costs the same. At a grid
 vertex and a wave step the values equal SeaState's grid to the round-off of its single-precision
-FFT; between the vertices they are exact where the grid interpolates. ``SEASTATE`` (or
+FFT; between the vertices they are the sums of the components themselves, where the grid
+interpolates, less the components each node may drop under ``waveKinTol``. ``SEASTATE`` (or
 ``SEASTATE_GRID``) and a deck without a WaterKin row keep the grid. The formulas, the time
 interpolation and the truncation are in :ref:`theory-nodewise-waves`.
 

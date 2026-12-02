@@ -13,7 +13,7 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - `OPTIONS SEASTATE_SPECTRAL WaterKin` (OpenFAST): the lines take SeaState's first-order waves from its
   own wave components, evaluated at the line nodes, instead of interpolating its grid. At a grid vertex
   and a wave step the values equal SeaState's grid to the round-off of its single-precision FFT; between
-  the vertices they are exact, so a sea at any heading, long- or short-crested, needs no grid over the
+  the vertices they are the sums of the components, not an interpolation, so a sea at any heading, long- or short-crested, needs no grid over the
   lines and SeaState's grid can shrink to the hull. Each node evaluates the components once per wave
   step at its position advanced to the middle of the step and interpolates by cubic Hermite polynomials
   with the exact time derivatives; `OPTIONS waveKinTol` (default `1e-6`) lets each node drop the

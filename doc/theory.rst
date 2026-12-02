@@ -2137,7 +2137,12 @@ on 1024 depth levels. A dropped component has a larger wavenumber than every kep
 faster with depth (:math:`\cosh k_j(z+h)/\cosh k_i(z+h)` falls with depth for :math:`k_j > k_i`),
 so the dropped share of a prefix only falls with depth; a node takes the prefix of the level at
 or above the shallowest depth it can reach within the step (under Wheeler stretching, under the
-lowest elevation the sea can reach), and both bounds hold at every depth it reaches.
+lowest elevation the sea can reach), and both bounds hold at every depth it reaches. The
+free-surface elevation a node takes (for its wetting and, under Wheeler stretching, for its mapped
+depth) is summed over the same kept components: a node near the surface keeps nearly all of them,
+while a deep node's elevation lacks the short waves it drops, which move its Wheeler depth by a
+fraction :math:`(h+z)/h` of their height at most and change its kinematics by the vertical
+gradient of the long waves it keeps over that distance.
 
 **Grid interpolation, for comparison.** SeaState interpolates its grid with Catmull-Rom cubics
 in time (periodic) and in space, quadratically at the edges of the grid and between the three
