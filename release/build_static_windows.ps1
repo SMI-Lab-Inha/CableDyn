@@ -450,7 +450,9 @@ try {
         $runLog = $run.Text
         Write-Host $runLog
         if ($run.ExitCode -ne 0) { throw "openfast.exe smoke case failed`n$runLog" }
-        if ($runLog -notmatch 'lie outside the SeaState wave-kinematics grid at t = 0 s \(warned once\)') {
+        # CableDyn wraps its long messages to the screen width, so a phrase may break at any space
+        $runFlat = $runLog -replace '\s+', ' '
+        if ($runFlat -notmatch 'lie outside the SeaState wave-kinematics grid at t = 0 s \(warned once\)') {
             throw "openfast.exe did not report the platform-only SeaState grid of the smoke case`n$runLog"
         }
         if ($runLog -notmatch 'Running CableDyn \(' -or $runLog -notmatch 'OpenFAST terminated normally') {
@@ -461,7 +463,7 @@ try {
         }
         if ($runLog -notmatch 'Created CableDyn model:' -or
             $runLog -notmatch 'Line 1 fairlead effective tension:' -or
-            $runLog -notmatch ('Requested CableDyn OUTPUTS at t = 0 s \(equilibrium pose, SeaState ' +
+            $runFlat -notmatch ('Requested CableDyn OUTPUTS at t = 0 s \(equilibrium pose, SeaState ' +
                                'kinematics at t = 0\):') -or
             $runLog -notmatch 'FairTen1\s*=') {
             throw "openfast.exe did not print the CableDyn initialization and requested-output reports`n$runLog"
