@@ -219,7 +219,11 @@ in the water at all, the run stops by default:
    kinematics, set waveGridCheck warn in the OPTIONS of the CableDyn deck.
 
 The directions are those of SeaState's wave components (the spread of ``WaveDirMod = 1``, the
-component directions of ``WaveMod = 7``), or ``WaveDir`` for ``WaveMod = 6``. A line lying on a
+component directions of ``WaveMod = 7``). Externally supplied kinematics (``WaveMod = 6``) have no
+components, and SeaState does not use ``WaveDir`` in that mode, so there the supplied ``WaveVel``
+and ``WaveAcc`` are compared across the three grid points of the coarse axis: the check stops the
+run when they differ by more than 1e-5 of their largest magnitude, and passes a field that is the
+same at every point along that axis (waves along the other axis). A line lying on a
 grid line across the coarse axis, such as one along ``y = 0``, is no exception: a node off it by a
 small part of the half-width is already wrong in phase, and the sea sways the line off it. The
 hull's Morison members read the same grid, so their kinematics are interpolated across the axis

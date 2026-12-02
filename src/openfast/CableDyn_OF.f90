@@ -137,8 +137,8 @@ MODULE CableDyn
                               CD_Recompute_System_Acceleration, CD_SYSTEM_OK
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
-   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WAVEGRID_DIR_TOL, &
-                                CD_WAVEGRID_COARSE_HALF_NODES
+   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WAVEGRID_DIR_TOL, &
+                                CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
 
    IMPLICIT NONE
@@ -2556,9 +2556,12 @@ CONTAINS
       !!
       !! The sea's directions are those of its first-order components with a nonzero amplitude
       !! (WaveDirArr where WaveElevC0 is nonzero: one direction for a long-crested sea, the spread
-      !! of WaveDirMod 1, the component directions of WaveMod 7), or WaveDir where SeaState keeps no
-      !! components (WaveMod 6 reads the kinematics themselves). A direction is along an axis
-      !! within CD_WAVEGRID_DIR_TOL (1e-4 deg). It applies when the lines sample the grid in the
+      !! of WaveDirMod 1, the component directions of WaveMod 7), or WaveDir if no component has an
+      !! amplitude. A direction is along an axis within CD_WAVEGRID_DIR_TOL (1e-4 deg). Externally
+      !! supplied kinematics (WaveMod 6) have no components, and SeaState does not use WaveDir in
+      !! that mode: a coarse axis is then judged from the supplied WaveVel and WaveAcc themselves,
+      !! which must be the same at the three grid points across it (CD_WaveGrid_Field_Varies,
+      !! within CD_WAVEGRID_FIELD_RTOL of their largest magnitude). It applies when the lines sample the grid in the
       !! water, by the wet-node rule of check_wavefield_grid on the static positions just sampled;
       !! the message lists those nodes by line.
       !!
@@ -2587,6 +2590,19 @@ CONTAINS
       END DO
       IF (ALL(half > CD_WAVEGRID_COARSE_HALF_NODES)) RETURN
 
+      ! externally supplied kinematics (WaveMod 6): no component directions, and SeaState does not
+      ! use WaveDir in that mode, so a coarse axis is judged from the supplied grid data
+      IF (wf%WaveMod == WaveMod_ExtFull) THEN
+         coarse = .FALSE.
+         DO k = 1, 2
+            IF (half(k) > CD_WAVEGRID_COARSE_HALF_NODES) CYCLE
+            IF (ALLOCATED(wf%WaveVel)) coarse(k) = CD_WaveGrid_Field_Varies( wf%WaveVel, k, CD_WAVEGRID_FIELD_RTOL )
+            IF (.NOT. coarse(k) .AND. ALLOCATED(wf%WaveAcc)) &
+               coarse(k) = CD_WaveGrid_Field_Varies( wf%WaveAcc, k, CD_WAVEGRID_FIELD_RTOL )
+         END DO
+         IF (.NOT. ANY(coarse)) RETURN
+      END IF
+
       ! the directions of the components the sea carries
       ndir = 0_IntKi
       IF (wf%WaveMod /= WaveMod_ExtFull .AND. ALLOCATED(wf%WaveDirArr) .AND. ALLOCATED(wf%WaveElevC0)) THEN
@@ -2605,8 +2621,10 @@ CONTAINS
          ndir = 1_IntKi
          dirs(1) = REAL(wf%WaveDir, wp)
       END IF
-      CALL CD_WaveGrid_Coarse_Axes( half, dirs(1:ndir), coarse )
-      IF (.NOT. ANY(coarse)) RETURN
+      IF (wf%WaveMod /= WaveMod_ExtFull) THEN
+         CALL CD_WaveGrid_Coarse_Axes( half, dirs(1:ndir), coarse )
+         IF (.NOT. ANY(coarse)) RETURN
+      END IF
 
       ! the nodes that sample the grid in the water
       nwet  = 0_IntKi
@@ -2622,7 +2640,9 @@ CONTAINS
 
       dmin = MINVAL(dirs(1:ndir))
       dmax = MAXVAL(dirs(1:ndir))
-      IF (wf%WaveMultiDir) THEN
+      IF (wf%WaveMod == WaveMod_ExtFull) THEN
+         sea = 'externally supplied wave kinematics (WaveMod 6) that differ between the grid points across it'
+      ELSE IF (wf%WaveMultiDir) THEN
          sea = 'a short-crested sea (directions '//TRIM(Num2LStr(dmin))//' to '//TRIM(Num2LStr(dmax))//' deg)'
       ELSE IF (dmax - dmin <= CD_WAVEGRID_DIR_TOL) THEN
          sea = 'long-crested waves at '//TRIM(Num2LStr(dmin))//' deg'

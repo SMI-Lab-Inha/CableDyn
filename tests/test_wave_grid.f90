@@ -12,15 +12,18 @@ PROGRAM test_wave_grid
   !!     first argument): error by default and as written, warn as written, any other value is
   !!     refused by name.
   USE CableDyn_Precision, ONLY: wp
-  USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WAVEGRID_DIR_TOL
+  USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, &
+                               CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_End, CD_AGG_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_VALUE, IEEE_QUIET_NAN
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
   IMPLICIT NONE
 
   INTEGER :: nfail, k
   CHARACTER(1024) :: deck
   LOGICAL :: coarse(2)
   REAL(wp) :: spread(7), nan
+  REAL(REAL32), ALLOCATABLE :: field(:, :, :, :, :)
 
   nfail = 0
 
@@ -85,6 +88,31 @@ PROGRAM test_wave_grid
   CALL CD_WaveGrid_Coarse_Axes([2, 2], spread(1:0), coarse)
   CALL require(.NOT. ANY(coarse), 'a sea with no component is never coarse')
 
+  ! supplied kinematics (WaveMod 6), judged from the data: f(time, x, y, z, component) on a 3 x 3 x 2
+  ! grid, a wave along y (the same at every x), along x, and the same with round-off and a NaN
+  ALLOCATE (field(4, 3, 3, 2, 3))
+  field = 0.0_REAL32
+  CALL require(.NOT. (CD_WaveGrid_Field_Varies(field, 1, CD_WAVEGRID_FIELD_RTOL) .OR. &
+                      CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL)), 'a zero field varies along no axis')
+  CALL wave_along(field, 2)
+  CALL require(.NOT. CD_WaveGrid_Field_Varies(field, 1, CD_WAVEGRID_FIELD_RTOL), 'a wave along y does not vary along x')
+  CALL require(CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL), 'a wave along y varies along y')
+  CALL wave_along(field, 1)
+  CALL require(CD_WaveGrid_Field_Varies(field, 1, CD_WAVEGRID_FIELD_RTOL), 'a wave along x varies along x')
+  CALL require(.NOT. CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL), 'a wave along x does not vary along y')
+  field(2, 1, 3, 1, 1) = field(2, 1, 3, 1, 1)*(1.0_REAL32 + 1.0E-6_REAL32)
+  CALL require(.NOT. CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL), &
+               'a difference below the tolerance does not vary')
+  field(2, 1, 3, 1, 1) = field(2, 1, 3, 1, 1) + 1.0E-3_REAL32*MAXVAL(ABS(field))
+  CALL require(CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL), 'a difference above the tolerance varies')
+  CALL wave_along(field, 1)
+  field(3, 2, 2, 2, 2) = REAL(nan, REAL32)
+  CALL require(CD_WaveGrid_Field_Varies(field, 2, CD_WAVEGRID_FIELD_RTOL), 'a NaN in the field counts as varying')
+  CALL wave_along(field, 1)
+  CALL require(.NOT. CD_WaveGrid_Field_Varies(field(:, :, 1:1, :, :), 2, CD_WAVEGRID_FIELD_RTOL), &
+               'a single point along the axis does not vary')
+  CALL require(.NOT. CD_WaveGrid_Field_Varies(field, 3, CD_WAVEGRID_FIELD_RTOL), 'there is no third axis')
+
   ! the deck option, through the aggregate the OpenFAST shell reads it from
   IF (COMMAND_ARGUMENT_COUNT() < 1) THEN
     WRITE (*, '(A)') 'FAIL: the mixed example deck path argument is required'
@@ -145,6 +173,29 @@ CONTAINS
     END IF
     CALL CD_AGG_End(agg, es, em)
   END SUBROUTINE check_option
+
+  SUBROUTINE wave_along(f, axis)
+    !! A long-crested wave travelling along grid axis `axis` (1: x, 2: y), with a different
+    !! amplitude per component and depth, sampled at four times on a grid 30 m apart.
+    REAL(REAL32), INTENT(OUT) :: f(:, :, :, :, :)
+    INTEGER, INTENT(IN) :: axis
+    INTEGER :: it, ix, iy, iz, ic
+    REAL(wp) :: s
+
+    DO ic = 1, SIZE(f, 5)
+      DO iz = 1, SIZE(f, 4)
+        DO iy = 1, SIZE(f, 3)
+          DO ix = 1, SIZE(f, 2)
+            DO it = 1, SIZE(f, 1)
+              s = 30.0_wp*REAL(MERGE(ix, iy, axis == 1), wp)
+              f(it, ix, iy, iz, ic) = REAL(REAL(ic, wp)*EXP(-0.1_wp*REAL(iz, wp))* &
+                                           COS(0.069_wp*s - 0.8_wp*REAL(it, wp)), REAL32)
+            END DO
+          END DO
+        END DO
+      END DO
+    END DO
+  END SUBROUTINE wave_along
 
   SUBROUTINE require(ok, what)
     LOGICAL, INTENT(IN) :: ok

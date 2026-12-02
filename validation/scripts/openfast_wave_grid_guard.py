@@ -20,10 +20,14 @@ Cases that must STOP by default (``waveGridCheck error``) and RUN with ``waveGri
                the platform drifts down-wave (+x, about 8 m in 60 s) and carries nodes out during
                the run, which stops at t > 0.
 
+  ext_oblique  the covering grid with NY = 2 under supplied kinematics (WaveMod 6, HydroDyn PotMod 0)
+               of a wave at 30 deg, with WaveDir left at 0 (unused in that mode): judged from the data.
+
 Cases that must RUN by default, with no guard message:
 
   ny2_along_x  the covering grid with NY = 2 under waves at 0 deg (the tutorial grid);
-  nx2_along_y  NX = 2, NY = 37 under waves at 90 deg.
+  nx2_along_y  NX = 2, NY = 37 under waves at 90 deg;
+  ext_along_x  the covering grid with NY = 2 under supplied kinematics of a wave at 0 deg.
 
 Each stopping case's message must name the time, a line, the node count, the deepest and the
 shallowest node, and the option that downgrades it. With ``--base-exe`` (an openfast.exe built
@@ -38,6 +42,7 @@ usage: openfast_wave_grid_guard.py --exe <openfast.exe> --case-dir <MD_Shared fi
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import shutil
 import subprocess
@@ -53,6 +58,8 @@ DECK = "CableDyn_UMaine.dat"
 
 COVER = {"X_HalfWidth": "900", "Y_HalfWidth": "900", "Z_Depth": '"default"', "NX": "37", "NY": "2", "NZ": "11"}
 LIGHT = {"WaveTMax": "200"}
+# WaveMod 6 reads WaveTMax/WaveDT + 1 records of the whole grid from text files; keep them small
+EXTERNAL = {"WaveMod": "6", "WaveTMax": "20", "WaveDT": "0.25", "WvKinFile": '"ext/wave"'}
 
 HANGING_DECK = """--------------------- CableDyn Input File ------------------------------------
 One chain from a point of the IEA-15 MW UMaine platform at x = 58 m to an anchor below it (wave-grid guard)
@@ -101,7 +108,13 @@ CASES = {
     ),
     "ny2_along_x": ({**COVER, **LIGHT}, DECK, 1.0, False),
     "nx2_along_y": ({**COVER, **LIGHT, "NX": "2", "NY": "37", "WaveDir": "90"}, DECK, 1.0, False),
+    # supplied kinematics (WaveMod 6, written by write_external): SeaState does not use WaveDir in
+    # this mode, so the guard judges the grid from the data; WaveDir is left at 0 on purpose
+    "ext_oblique": ({**COVER, **EXTERNAL}, DECK, 1.0, True),
+    "ext_along_x": ({**COVER, **EXTERNAL}, DECK, 1.0, False),
 }
+# the direction (deg) of the long-crested wave written into each WaveMod 6 case's files
+EXTERNAL_DIR = {"ext_oblique": 30.0, "ext_along_x": 0.0}
 BIT_IDENTICAL = [("ny2_along_x", "error"), ("nx2_along_y", "error"), ("outside", "warn"), ("ny2_oblique", "warn")]
 
 
@@ -116,6 +129,63 @@ def set_value(path: Path, key: str, value: str) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="latin-1")
 
 
+def write_external(folder: Path, direction_deg: float) -> None:
+    """The WaveMod 6 files of a long-crested Airy wave (1 m amplitude, 10 s, travelling at
+    ``direction_deg``) on the COVER grid, in SeaState's layout: 13 header lines, then for every
+    time step, depth level (z = (cos(k dtheta) - 1) Z_Depth) and y, one row of the x values."""
+    depth, half = 200.0, 900.0
+    nx, ny, nz = int(COVER["NX"]), int(COVER["NY"]), int(COVER["NZ"])
+    tmax, dt = float(EXTERNAL["WaveTMax"]), float(EXTERNAL["WaveDT"])
+    xs = [-half + i * half / (nx - 1) for i in range(2 * nx - 1)]
+    ys = [-half + j * half / (ny - 1) for j in range(2 * ny - 1)]
+    dth = math.pi / (2 * (nz - 1))
+    zs = [(math.cos(k * dth) - 1.0) * depth for k in range(nz)]
+    omega = 2.0 * math.pi / 10.0
+    k_wave = omega**2 / 9.80665  # omega^2 = g k tanh(k h), by fixed point
+    for _ in range(50):
+        k_wave = omega**2 / (9.80665 * math.tanh(k_wave * depth))
+    cb, sb = math.cos(math.radians(direction_deg)), math.sin(math.radians(direction_deg))
+    steps = round(tmax / dt)
+    out = folder / "ext"
+    out.mkdir()
+    header = [f"wave-grid guard test: Airy wave at {direction_deg} deg"] + ["-"] * 12
+
+    def phase(t: float, x: float, y: float) -> float:
+        return omega * t - k_wave * (x * cb + y * sb)
+
+    def rows(name: str) -> list[str]:
+        lines = []
+        for m in range(steps + 1):
+            for z in zs:
+                ch = math.cosh(k_wave * (z + depth)) / math.sinh(k_wave * depth)
+                sh = math.sinh(k_wave * (z + depth)) / math.sinh(k_wave * depth)
+                cp = 1025.0 * 9.80665 * math.cosh(k_wave * (z + depth)) / math.cosh(k_wave * depth)
+                for y in ys:
+                    values = []
+                    for x in xs:
+                        p = phase(m * dt, x, y)
+                        # u = omega ch cos p (along the heading), w = omega sh sin p
+                        value = {
+                            "Vxi": omega * ch * math.cos(p) * cb,
+                            "Vyi": omega * ch * math.cos(p) * sb,
+                            "Vzi": omega * sh * math.sin(p),
+                            "Axi": -(omega**2) * ch * math.sin(p) * cb,
+                            "Ayi": -(omega**2) * ch * math.sin(p) * sb,
+                            "Azi": omega**2 * sh * math.cos(p),
+                            "DynP": cp * math.cos(p),
+                        }[name]
+                        values.append(f"{value:.7e}")
+                    lines.append(" ".join(values))
+        return lines
+
+    for name in ("Vxi", "Vyi", "Vzi", "Axi", "Ayi", "Azi", "DynP"):
+        (out / f"wave.{name}").write_text("\n".join(header + rows(name)) + "\n", encoding="ascii")
+    elev = [
+        " ".join(f"{math.cos(phase(m * dt, x, y)):.7e}" for x in xs) for m in range(steps + 1) for y in ys
+    ]
+    (out / "wave.Elev").write_text("\n".join(header + elev) + "\n", encoding="ascii")
+
+
 def prepare(case_dir: Path, work: Path, name: str, mode: str) -> Path:
     """A case folder: the turbine files with the pose reset, the SeaState edits and the deck."""
     edits, deck, tmax, _ = CASES[name]
@@ -128,6 +198,9 @@ def prepare(case_dir: Path, work: Path, name: str, mode: str) -> Path:
     set_value(folder / HD, "PtfmRefY", "0")
     for key, value in edits.items():
         set_value(folder / SS, key, value)
+    if name in EXTERNAL_DIR:  # SeaState refuses WaveMod 6 with potential flow
+        set_value(folder / HD, "PotMod", "0")
+        write_external(folder, EXTERNAL_DIR[name])
     shutil.copy(ROOT / "examples/openfast/IEA-15-UMaine_CompMooring5_CableDyn.fst", folder / FST)
     set_value(folder / FST, "TMax", str(tmax))
     if deck == DECK:
@@ -179,9 +252,11 @@ def main() -> int:
                 if name == "midrun":
                     times = [float(t) for t in re.findall(r"wave-kinematics grid at t = ([0-9.Ee+-]+) s", log)]
                     ok = ok and bool(times) and times[0] > 0.0
-                if name.startswith("ny2"):
+                if name.startswith("ny2") or name == "ext_oblique":
                     # every line sampling the grid in the water counts, line 1 along y = 0 too
                     ok = ok and "NY = 2 (3 points" in log and "line 1, 51 nodes" in log
+                if name == "ext_oblique":
+                    ok = ok and "externally supplied wave kinematics (WaveMod 6)" in log
                 if name == "outside":
                     ok = ok and "shallowest at" in log
                 print(f"{tag:22s} exit {code}: {'stops as required' if ok else 'FAIL'}")
