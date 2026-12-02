@@ -74,7 +74,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
   the tensions by at most 200 N (0.002 standard deviations); on a chain and lazy-wave cable mooring at
   dtM 0.0125 s over 300 s the standard deviations of tension, curvature and twist move by less than
   0.001 % and the largest differences are at the last printed digit. The wave-grid guard and the
-  provenance record are unchanged; a checkpoint carries the position history, so a restarted run
+  provenance record check and report the positions sampled, so a node that a step's motion carries
+  out of the grid is found at that step; a checkpoint carries the position history, so a restarted run
   continues bit for bit. The node-wise route (`SEASTATE_SPECTRAL`) advanced its nodes so from the start.
 
 ### Fixed

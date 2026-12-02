@@ -2298,6 +2298,10 @@ CONTAINS
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(em), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
+      ! the positions the guard and the provenance record check and report (fx_smp): on the grid
+      ! route those SeaState is asked at, the positions read advanced to the sample time below; on
+      ! the node-wise route the positions read
+      inst_e%fx_smp = inst_e%fx_xyz
       ! SeaState measures its wave field and grid from the still-water level, and its node
       ! queries take SWL-relative positions; the mooring samples it at positions relative to the
       ! mean sea level, which coincide only for MSL2SWL = 0. Checked here, where the deck's
@@ -2448,8 +2452,8 @@ CONTAINS
          inst_e%prof_t_wave_kin = inst_e%prof_t_wave_kin + REAL(prof_c1 - prof_c0, wp)/REAL(prof_rate, wp)
          prof_c0 = prof_c1
       END IF
-      ! Grid coverage: checked on the committed positions (within a mooring step's motion of those
-      ! just sampled, with the free-surface elevations sampled there), at Init (the static equilibrium) and then every mooring step: to the end of
+      ! Grid coverage: checked on the positions just sampled (fx_smp, with the free-surface
+      ! elevations sampled there), at Init (the static equilibrium) and then every mooring step: to the end of
       ! the run, which it stops at the first node outside (OPTION waveGridCheck error, the
       ! default), or warning once and then silently noting the nodes outside in the provenance
       ! record (waveGridCheck warn), which is written at once when the check reports.
@@ -2618,17 +2622,17 @@ CONTAINS
          ! nodes above the free surface carry no fluid load (see above)
          surface = inst_e%fx_wl(i)
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > surface) CYCLE
+         IF (inst_e%fx_smp(3, i) > surface) CYCLE
          nwet = nwet + 1_IntKi
          outside = .FALSE.
          DO k = 1, 2
             IF (.NOT. check_xy(k)) CYCLE
-            ex = MAX(lo(k) - inst_e%fx_xyz(k, i), inst_e%fx_xyz(k, i) - hi(k))
+            ex = MAX(lo(k) - inst_e%fx_smp(k, i), inst_e%fx_smp(k, i) - hi(k))
             IF (ex > tol(k)) THEN
                outside = .TRUE.
                IF (ex > ex_max(k)) THEN
                   ex_max(k) = ex
-                  at_max(k) = inst_e%fx_xyz(k, i)
+                  at_max(k) = inst_e%fx_smp(k, i)
                END IF
             END IF
          END DO
@@ -2637,7 +2641,7 @@ CONTAINS
             ! the depth mapped linearly from [-EffWtrDpth, wave elevation] to [-EffWtrDpth, 0] with
             ! the elevation it sampled -- also for the current of a current-only host mode, whose
             ! fx_wl is the still-water level
-            zq = inst_e%fx_xyz(3, i)
+            zq = inst_e%fx_smp(3, i)
             IF (wf%WaveMod /= WaveMod_None .AND. wf%WaveStMod == 3_IntKi) THEN
                dep = REAL(wf%EffWtrDpth, wp)
                IF (dep + inst_e%fx_zeta(i) > 0.0_wp) &
@@ -2648,7 +2652,7 @@ CONTAINS
                outside = .TRUE.
                IF (ex > ex_max(3)) THEN
                   ex_max(3) = ex
-                  at_max(3) = inst_e%fx_xyz(3, i)
+                  at_max(3) = inst_e%fx_smp(3, i)
                END IF
             END IF
          END IF
@@ -2826,7 +2830,7 @@ CONTAINS
          inst_e%fx_flag(i) = .FALSE.
          surface = inst_e%fx_wl(i)
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > surface) CYCLE
+         IF (inst_e%fx_smp(3, i) > surface) CYCLE
          nwet = nwet + 1_IntKi
          inst_e%fx_flag(i) = .TRUE.
       END DO
@@ -2908,8 +2912,8 @@ CONTAINS
                ideep = i
                ishal = i
             END IF
-            IF (inst_e%fx_xyz(3, i) < inst_e%fx_xyz(3, ideep)) ideep = i
-            IF (inst_e%fx_xyz(3, i) > inst_e%fx_xyz(3, ishal)) ishal = i
+            IF (inst_e%fx_smp(3, i) < inst_e%fx_smp(3, ideep)) ideep = i
+            IF (inst_e%fx_smp(3, i) > inst_e%fx_smp(3, ishal)) ishal = i
          END DO
          IF (n == 0_IntKi) CYCLE
          IF (n == 1_IntKi) THEN
@@ -2919,9 +2923,9 @@ CONTAINS
                     node_position(ideep)//', shallowest at '//node_position(ishal)
          END IF
          IF (PRESENT(with_ratio)) THEN
-            IF (with_ratio .AND. vel_ratio( inst_e, REAL(inst_e%fx_xyz(3, ishal), wp) ) >= 0.0_wp) &
+            IF (with_ratio .AND. vel_ratio( inst_e, REAL(inst_e%fx_smp(3, ishal), wp) ) >= 0.0_wp) &
                item = item//', weighted velocity ratio '//ratio_text( vel_ratio( inst_e, &
-                      REAL(inst_e%fx_xyz(3, ishal), wp) ) )// &
+                      REAL(inst_e%fx_smp(3, ishal), wp) ) )// &
                       TRIM(MERGE(' at the shallowest node', ' at the node           ', n > 1_IntKi))
          END IF
          IF (LEN(report) + LEN(item) + 2 > budget) THEN
@@ -2954,8 +2958,8 @@ CONTAINS
       FUNCTION node_position(i) RESULT(s)
          INTEGER(IntKi), INTENT(IN) :: i
          CHARACTER(:), ALLOCATABLE :: s
-         s = '(x, y, z) = ('//TRIM(Num2LStr(inst_e%fx_xyz(1, i)))//', '//TRIM(Num2LStr(inst_e%fx_xyz(2, i)))// &
-             ', '//TRIM(Num2LStr(inst_e%fx_xyz(3, i)))//') m'
+         s = '(x, y, z) = ('//TRIM(Num2LStr(inst_e%fx_smp(1, i)))//', '//TRIM(Num2LStr(inst_e%fx_smp(2, i)))// &
+             ', '//TRIM(Num2LStr(inst_e%fx_smp(3, i)))//') m'
       END FUNCTION node_position
 
    END SUBROUTINE flagged_nodes_by_line
@@ -3518,11 +3522,11 @@ CONTAINS
                   IF (.NOT. ln%has_oog) THEN
                      ln%has_oog = .TRUE.
                      ln%oog_first_time = REAL(t_event, wp)
-                     ln%oog_deepest = inst_e%fx_xyz(:, i)
-                     ln%oog_shallowest = inst_e%fx_xyz(:, i)
+                     ln%oog_deepest = inst_e%fx_smp(:, i)
+                     ln%oog_shallowest = inst_e%fx_smp(:, i)
                   END IF
-                  IF (inst_e%fx_xyz(3, i) < ln%oog_deepest(3)) ln%oog_deepest = inst_e%fx_xyz(:, i)
-                  IF (inst_e%fx_xyz(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_xyz(:, i)
+                  IF (inst_e%fx_smp(3, i) < ln%oog_deepest(3)) ln%oog_deepest = inst_e%fx_smp(:, i)
+                  IF (inst_e%fx_smp(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_smp(:, i)
                END IF
             END DO
             ! the weighted velocity ratio grows toward the surface: its largest value over the line's
@@ -3653,7 +3657,7 @@ CONTAINS
       interval = depth*SIN(REAL(wf%VolGridParams%delta(4), wp))
       IF (depth < REAL(wf%EffWtrDpth, wp) - 0.01_wp*interval) RETURN
       IF (interval <= SEASTATE_DEEP_INTERVAL*depth) RETURN
-      nodes = COUNT(inst_e%fx_xyz(3, 1:inst_e%nfluid) < interval - depth)
+      nodes = COUNT(inst_e%fx_smp(3, 1:inst_e%nfluid) < interval - depth)
       IF (nodes == 0_IntKi) RETURN
       CALL WrScr( '   Note: the deepest interval of the SeaState depth grid is '//TRIM(Num2LStr(interval))// &
                   ' m (NZ = '//TRIM(Num2LStr(nz))//', Z_Depth = '//TRIM(Num2LStr(depth))//' m), over '// &
@@ -3692,8 +3696,8 @@ CONTAINS
       ey = 0.0_wp
       DO i = 1, inst_e%nfluid
          surface = MIN(inst_e%fx_wl(i), 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
-         pos = [inst_e%fx_xyz(1, i), inst_e%fx_xyz(2, i), inst_e%fx_xyz(3, i) + dep]
+         IF (inst_e%fx_smp(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
+         pos = [inst_e%fx_smp(1, i), inst_e%fx_smp(2, i), inst_e%fx_smp(3, i) + dep]
          IF (wf%CurrField%RotateWindBox) THEN
             rel = MATMUL(REAL(wf%CurrField%RotToWind, wp), pos - REAL(wf%CurrField%RefPosition, wp)) + &
                   REAL(wf%CurrField%RefPosition, wp)
