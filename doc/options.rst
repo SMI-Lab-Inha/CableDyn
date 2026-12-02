@@ -579,7 +579,7 @@ Finite-EI cable controls
      - ``error`` or ``warn`` (case-insensitive). The checks of the SeaState grid the lines take their
        wave and current kinematics from: a line node in the water outside the grid (at the static
        start or at any CableDyn step), and ``NX = 2`` or ``NY = 2`` under waves that vary along that
-       axis with line nodes in the water between the grid points (at the start). ``error`` stops the
+       axis while the lines sample the grid in the water (at the start). ``error`` stops the
        run with a message that gives the time and, by line, the nodes concerned; ``warn`` warns once
        and runs on with SeaState's kinematics there (see :ref:`openfast:SeaState grid`)
      - OpenFAST (a run that samples SeaState); accepted and unused elsewhere

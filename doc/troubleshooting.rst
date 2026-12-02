@@ -715,8 +715,9 @@ Warnings and notes that do not stop a run
        in y) under ...`` (OpenFAST; an error, or with ``waveGridCheck warn`` a warning)
      - the grid has three points across an axis along which the waves vary: ``NY = 2`` under a
        sea not along x, or ``NX = 2`` under a sea not along y (a long-crested sea at another
-       heading, or a short-crested sea), and line nodes in the water lie between the grid points,
-       where SeaState interpolates across a large part of a wavelength. Raise ``NY`` (or ``NX``) so
+       heading, or a short-crested sea), while the lines sample the grid in the water. SeaState
+       interpolates across a large part of a wavelength for every line node and hull member, also
+       near a grid line, from which the sea sways the lines. Raise ``NY`` (or ``NX``) so
        that the spacing resolves the shortest wavelength that matters at the lines. See
        :ref:`openfast:SeaState grid`.
    * - ``Note: LINE <L> is stretched to a static strain of ... % at the fairlead``

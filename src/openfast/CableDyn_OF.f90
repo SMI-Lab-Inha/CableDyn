@@ -137,7 +137,7 @@ MODULE CableDyn
                               CD_Recompute_System_Acceleration, CD_SYSTEM_OK
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
-   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Off_Vertex, CD_WAVEGRID_DIR_TOL, &
+   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
 
@@ -2549,19 +2549,20 @@ CONTAINS
       !! (CableDyn_WaveGrid). That is exact only for waves that do not vary along x, a long-crested
       !! sea travelling along y; likewise NY = 2 only for a sea along x. Under any other sea -- a
       !! long-crested one in another direction, a short-crested one, or components in several
-      !! directions -- the sampling nodes in the water between grid points across that axis receive
-      !! an interpolation over a large part of a wavelength, wrong in amplitude and phase.
+      !! directions -- every point interpolated across that axis, the line nodes and the hull's Morison
+      !! members alike, receives an interpolation over a large part of a wavelength, wrong in
+      !! amplitude and phase. A node near a grid line at Init is no exception: one off it by a small
+      !! part of the half-width is already wrong in phase, and the sea sways the lines off it.
       !!
       !! The sea's directions are those of its first-order components with a nonzero amplitude
       !! (WaveDirArr where WaveElevC0 is nonzero: one direction for a long-crested sea, the spread
       !! of WaveDirMod 1, the component directions of WaveMod 7), or WaveDir where SeaState keeps no
       !! components (WaveMod 6 reads the kinematics themselves). A direction is along an axis
-      !! within CD_WAVEGRID_DIR_TOL (1e-4 deg). Checked on the static positions just sampled, with
-      !! the wet-node rule of check_wavefield_grid; nodes outside the grid are left to that check.
-      !! A node on a grid line across the coarse axis (within 1 % of the spacing) is exact there
-      !! and not flagged.
+      !! within CD_WAVEGRID_DIR_TOL (1e-4 deg). It applies when the lines sample the grid in the
+      !! water, by the wet-node rule of check_wavefield_grid on the static positions just sampled;
+      !! the message lists those nodes by line.
       !!
-      !! Under OPTION waveGridCheck error (the default) a flagged node is a fatal error; under warn
+      !! Under OPTION waveGridCheck error (the default) it is a fatal error; under warn
       !! a warning, written to the screen too (the glue drops Init warnings). Only the waves are
       !! concerned: SeaState's current is uniform in x and y.
       TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
@@ -2571,9 +2572,9 @@ CONTAINS
 
       character(*), parameter   :: RoutineName = 'check_wavefield_resolution'
       CHARACTER(1), PARAMETER   :: AXIS_NAME(2) = ['x', 'y'], AXIS_UPPER(2) = ['X', 'Y']
-      LOGICAL                   :: coarse(2), fatal, inside
-      INTEGER(IntKi)            :: i, k, i0, i1, ndir, nflag, nwet, room, half(2)
-      REAL(wp)                  :: lo(2), delta(2), tol(2), surface, dmin, dmax
+      LOGICAL                   :: coarse(2), fatal
+      INTEGER(IntKi)            :: i, k, i0, i1, ndir, nwet, room, half(2)
+      REAL(wp)                  :: delta(2), surface, dmin, dmax
       REAL(wp), ALLOCATABLE     :: dirs(:)
       CHARACTER(:), ALLOCATABLE :: head, sea, grid, fix, option, by_line, msg
 
@@ -2582,9 +2583,7 @@ CONTAINS
       IF (.NOT. (inst_e%agg%host_wave_enabled .AND. wf%WaveMod /= WaveMod_None)) RETURN
       DO k = 1, 2
          half(k)  = (wf%VolGridParams%n(k + 1) + 1_IntKi)/2_IntKi
-         lo(k)    = REAL(wf%VolGridParams%pZero(k + 1), wp)
          delta(k) = REAL(wf%VolGridParams%delta(k + 1), wp)
-         tol(k)   = 0.01_wp*delta(k)
       END DO
       IF (ALL(half > CD_WAVEGRID_COARSE_HALF_NODES)) RETURN
 
@@ -2609,8 +2608,7 @@ CONTAINS
       CALL CD_WaveGrid_Coarse_Axes( half, dirs(1:ndir), coarse )
       IF (.NOT. ANY(coarse)) RETURN
 
-      ! the nodes in the water between grid points across a coarse axis
-      nflag = 0_IntKi
+      ! the nodes that sample the grid in the water
       nwet  = 0_IntKi
       DO i = 1, inst_e%nfluid
          inst_e%fx_flag(i) = .FALSE.
@@ -2618,17 +2616,9 @@ CONTAINS
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
          IF (inst_e%fx_xyz(3, i) > surface) CYCLE
          nwet = nwet + 1_IntKi
-         inside = .FALSE.
-         DO k = 1, 2
-            IF (coarse(k)) inside = inside .OR. CD_WaveGrid_Off_Vertex( inst_e%fx_xyz(k, i), lo(k), delta(k), &
-                                                                        wf%VolGridParams%n(k + 1), tol(k) )
-         END DO
-         IF (inside) THEN
-            nflag = nflag + 1_IntKi
-            inst_e%fx_flag(i) = .TRUE.
-         END IF
+         inst_e%fx_flag(i) = .TRUE.
       END DO
-      IF (nflag == 0_IntKi) RETURN
+      IF (nwet == 0_IntKi) RETURN
 
       dmin = MINVAL(dirs(1:ndir))
       dmax = MAXVAL(dirs(1:ndir))
@@ -2649,8 +2639,8 @@ CONTAINS
       fatal = .NOT. inst_e%agg%wave_grid_warn
       head = 'CableDyn mooring module: the SeaState wave-kinematics grid has '//grid//' under '//sea// &
              ', which vary along that axis: SeaState interpolates them between the three grid points, '// &
-             'over distances that are a large part of a wavelength or more, and '//TRIM(Num2LStr(nflag))//' of the '// &
-             TRIM(Num2LStr(nwet))//' CableDyn sampling nodes in the water lie between grid points there.'
+             'over distances that are a large part of a wavelength or more, for the hull members and for '// &
+             'the lines, which sample the grid in the water at '//TRIM(Num2LStr(nwet))//' CableDyn nodes.'
       fix = ' A grid with NY = 2 represents only waves along x (0 or 180 deg) and one with NX = 2 only '// &
             'waves along y (90 or 270 deg), within 1e-4 deg; in the SeaState input file raise the count so '// &
             'that the spacing resolves the shortest wavelength that matters at the lines (a tenth of it '// &

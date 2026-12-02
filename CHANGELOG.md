@@ -16,8 +16,9 @@ All notable changes to CableDyn are recorded in this file. The format follows
   where SeaState gives it the kinematics of the grid boundary; the message gives the time and, line by
   line, the number of such nodes and the deepest and shallowest of them. It also stops at the start when
   the grid has `NX = 2` or `NY = 2` (three points across that axis) under waves that vary along the axis
-  (a long-crested sea not along the other axis, within 1e-4 deg, or a short-crested sea) and line nodes in
-  the water lie between the grid points, where SeaState interpolates across a large part of a wavelength.
+  (a long-crested sea not along the other axis, within 1e-4 deg, or a short-crested sea) while the lines
+  sample the grid in the water: SeaState then interpolates across a large part of a wavelength for every
+  line node and hull member, also near a grid line, from which the sea sways the lines.
   A grid with `NY = 2` under waves along x, or `NX = 2` under waves along y, still runs. The new
   `OPTIONS waveGridCheck warn` turns both checks into the former warnings (`error`, the default, stops).
   The r-test `MD_Shared` SeaState file of the OpenFAST tutorial, which covers only the platform, now stops

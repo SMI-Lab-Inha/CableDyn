@@ -202,27 +202,28 @@ At initialisation CableDyn also checks the grid against the directions of the se
 ``NX = 2`` or ``NY = 2`` has three points along that axis, ``X_HalfWidth`` (or ``Y_HalfWidth``)
 apart, and SeaState interpolates the kinematics across the axis between them. That is exact only
 for waves that do not vary along the axis: ``NY = 2`` for a long-crested sea along x and
-``NX = 2`` for one along y, each within 1e-4°. Under any other sea, with line nodes in the water
-between the grid points across that axis, the run stops by default:
+``NX = 2`` for one along y, each within 1e-4°. Under any other sea, when the lines sample the grid
+in the water at all, the run stops by default:
 
 .. code-block:: text
 
    CableDyn mooring module: the SeaState wave-kinematics grid has NY = 2 (3 points 900 m apart in y)
    under long-crested waves at 30 deg, which vary along that axis: SeaState interpolates them
    between the three grid points, over distances that are a large part of a wavelength or more,
-   and 102 of the 153 CableDyn sampling nodes in the water lie between grid points there. By line:
-   line 2, 51 nodes, deepest at (x, y, z) = (367.78, 637.01, -200.01) m, shallowest at (x, y, z) =
-   (29, 50.229, -14) m; line 3, ... . A grid with NY = 2 represents only waves along x (0 or 180 deg)
-   and one with NX = 2 only waves along y (90 or 270 deg), within 1e-4 deg; in the SeaState input
-   file raise the count so that the spacing resolves the shortest wavelength that matters at the
-   lines (a tenth of it or finer). To run on with the interpolated kinematics, set waveGridCheck
-   warn in the OPTIONS of the CableDyn deck.
-
+   for the hull members and for the lines, which sample the grid in the water at 153 CableDyn
+   nodes. By line: line 1, 51 nodes, deepest at (x, y, z) = (-735.56, 0, -200.01) m, shallowest at
+   (x, y, z) = (-58, 0, -14) m; line 2, ... ; line 3, ... . A grid with NY = 2 represents only
+   waves along x (0 or 180 deg) and one with NX = 2 only waves along y (90 or 270 deg), within
+   1e-4 deg; in the SeaState input file raise the count so that the spacing resolves the shortest
+   wavelength that matters at the lines (a tenth of it or finer). To run on with the interpolated
+   kinematics, set waveGridCheck warn in the OPTIONS of the CableDyn deck.
 
 The directions are those of SeaState's wave components (the spread of ``WaveDirMod = 1``, the
-component directions of ``WaveMod = 7``), or ``WaveDir`` for ``WaveMod = 6``; a node on a grid
-line across the coarse axis, such as a line at ``y = 0``, takes the grid values there exactly and
-is not counted. ``waveGridCheck warn`` turns this check into a warning too.
+component directions of ``WaveMod = 7``), or ``WaveDir`` for ``WaveMod = 6``. A line lying on a
+grid line across the coarse axis, such as one along ``y = 0``, is no exception: a node off it by a
+small part of the half-width is already wrong in phase, and the sea sways the line off it. The
+hull's Morison members read the same grid, so their kinematics are interpolated across the axis
+too. ``waveGridCheck warn`` turns this check into a warning.
 
 Only nodes in the water are checked: a node above the free surface carries no fluid load,
 whatever kinematics SeaState would give it, so a suspended cable or jumper above the water may

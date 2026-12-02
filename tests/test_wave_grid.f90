@@ -8,14 +8,11 @@ PROGRAM test_wave_grid
   !!   * NY = 2 is coarse for every long-crested sea not along x (30, 60 and 90 deg) and for a
   !!     short-crested sea; NX = 2 for every sea not along y; an aligned sea (NY = 2 at 0 or
   !!     180 deg, NX = 2 at 90 or 270 deg) and a finer grid (NX = NY = 3) are never coarse;
-  !!   * a coordinate is off a vertex only inside the axis and more than the tolerance from every
-  !!     grid point;
   !!   * OPTION waveGridCheck reaches the coupled aggregate (the mixed IEA-15 MW example deck, the
   !!     first argument): error by default and as written, warn as written, any other value is
   !!     refused by name.
   USE CableDyn_Precision, ONLY: wp
-  USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Off_Vertex, &
-                               CD_WAVEGRID_DIR_TOL
+  USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WAVEGRID_DIR_TOL
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_End, CD_AGG_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_VALUE, IEEE_QUIET_NAN
   IMPLICIT NONE
@@ -88,21 +85,6 @@ PROGRAM test_wave_grid
   CALL CD_WaveGrid_Coarse_Axes([2, 2], spread(1:0), coarse)
   CALL require(.NOT. ANY(coarse), 'a sea with no component is never coarse')
 
-  ! nodes between grid points: the axis -45, 0, 45 m (NY = 2, Y_HalfWidth = 45 m), tolerance 0.45 m
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(0.0_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), 'y = 0 is a vertex')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(-45.0_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), 'y = -45 m is a vertex')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(44.6_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), &
-               'y = 44.6 m is within the tolerance of a vertex')
-  CALL require(CD_WaveGrid_Off_Vertex(44.5_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), 'y = 44.5 m is off the vertices')
-  CALL require(CD_WaveGrid_Off_Vertex(20.0_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), 'y = 20 m is off the vertices')
-  CALL require(CD_WaveGrid_Off_Vertex(-22.5_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), 'y = -22.5 m is off the vertices')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(45.3_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), &
-               'y = 45.3 m is within the tolerance of the edge')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(60.0_wp, -45.0_wp, 45.0_wp, 3, 0.45_wp), &
-               'y = 60 m is outside the grid, not off a vertex')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(20.0_wp, -45.0_wp, 45.0_wp, 1, 0.45_wp), 'a one-point axis has no interior')
-  CALL require(.NOT. CD_WaveGrid_Off_Vertex(20.0_wp, -45.0_wp, 0.0_wp, 3, 0.45_wp), 'a zero spacing has no interior')
-
   ! the deck option, through the aggregate the OpenFAST shell reads it from
   IF (COMMAND_ARGUMENT_COUNT() < 1) THEN
     WRITE (*, '(A)') 'FAIL: the mixed example deck path argument is required'
@@ -119,7 +101,7 @@ PROGRAM test_wave_grid
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
     ERROR STOP 1
   END IF
-  WRITE (*, '(A)') 'PASS: the wave-grid guard rules (directions along the axes, coarse axes, off-vertex nodes) '// &
+  WRITE (*, '(A)') 'PASS: the wave-grid guard rules (directions along the axes, coarse axes) '// &
     'and OPTION waveGridCheck'
 
 CONTAINS

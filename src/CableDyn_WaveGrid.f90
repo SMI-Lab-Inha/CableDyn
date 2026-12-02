@@ -3,7 +3,7 @@
 ! Copyright (c) 2026 Jae Hoon Seo, SMI Lab, Inha University
 MODULE CableDyn_WaveGrid
   !! The rules by which the coupled route judges a gridded wave field (the OpenFAST SeaState
-  !! grid) against the sea it carries and the nodes that sample it: the wave-grid guard of the
+  !! grid) against the sea it carries: the wave-grid guard of the
   !! OpenFAST shell (check_wavefield_grid and check_wavefield_resolution in
   !! src/openfast/CableDyn_OF.f90, OPTION waveGridCheck). Pure functions of plain numbers, so
   !! the rules are tested without OpenFAST (tests/test_wave_grid.f90).
@@ -26,7 +26,7 @@ MODULE CableDyn_WaveGrid
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Off_Vertex
+  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes
 
   !> the tolerance on a wave direction taken as along a grid axis (deg)
   REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_DIR_TOL = 1.0E-4_wp
@@ -73,22 +73,5 @@ CONTAINS
         coarse(2) = .TRUE.
     END DO
   END SUBROUTINE CD_WaveGrid_Coarse_Axes
-
-  PURE LOGICAL FUNCTION CD_WaveGrid_Off_Vertex(c, lo, delta, npts, tol) RESULT(off)
-    !! Whether the coordinate c lies inside the grid axis of npts points lo + k delta
-    !! (k = 0 .. npts - 1) but more than tol from every point, so that the grid interpolates
-    !! there. A coordinate outside the axis by more than tol is not off a vertex: the grid gives it
-    !! the boundary point's kinematics, which the out-of-grid check reports.
-    REAL(wp), INTENT(IN) :: c, lo, delta, tol
-    INTEGER, INTENT(IN) :: npts
-    REAL(wp) :: s, hi
-
-    off = .FALSE.
-    IF (npts < 2 .OR. .NOT. (delta > 0.0_wp)) RETURN
-    hi = lo + REAL(npts - 1, wp)*delta
-    IF (c < lo - tol .OR. c > hi + tol) RETURN
-    s = (c - lo)/delta
-    off = ABS(s - ANINT(s))*delta > tol
-  END FUNCTION CD_WaveGrid_Off_Vertex
 
 END MODULE CableDyn_WaveGrid

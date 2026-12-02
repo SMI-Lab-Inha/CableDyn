@@ -12,7 +12,8 @@ mid-run case 60 s) and its grid small (``WaveTMax`` 200 s), so the whole set nee
 Cases that must STOP by default (``waveGridCheck error``) and RUN with ``waveGridCheck warn``:
 
   outside      the MD_Shared grid (100 m half-widths, 40 m deep): nodes outside at t = 0;
-  ny2_oblique  a grid covering the lines with NY = 2 under long-crested waves at 30 deg;
+  ny2_oblique  a grid covering the lines with NY = 2 under long-crested waves at 30 deg (line 1, which
+               lies along y = 0, is reported with the others);
   ny2_short    the same grid under a short-crested sea (WaveDirMod 1, 5 directions over 60 deg);
   midrun       one 178 m chain from a platform point at x = 58 m to an anchor 176 m below and
                18 m inboard, the platform's only line, on a grid 2 m wider in x than that point:
@@ -179,7 +180,8 @@ def main() -> int:
                     times = [float(t) for t in re.findall(r"wave-kinematics grid at t = ([0-9.Ee+-]+) s", log)]
                     ok = ok and bool(times) and times[0] > 0.0
                 if name.startswith("ny2"):
-                    ok = ok and "NY = 2 (3 points" in log
+                    # every line sampling the grid in the water counts, line 1 along y = 0 too
+                    ok = ok and "NY = 2 (3 points" in log and "line 1, 51 nodes" in log
                 if name == "outside":
                     ok = ok and "shallowest at" in log
                 print(f"{tag:22s} exit {code}: {'stops as required' if ok else 'FAIL'}")
