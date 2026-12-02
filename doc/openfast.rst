@@ -279,9 +279,10 @@ interpolation and the truncation are in :ref:`theory-nodewise-waves`.
 * **Time.** Each node evaluates the components at the two wave steps (SeaState's ``WaveDT``)
   around the sample time, once per wave step, at its position advanced to the middle of the step,
   and interpolates by cubic Hermite polynomials with the exact time derivatives in between.
-* **Truncation.** ``waveKinTol`` (default ``1e-4``; ``0`` keeps every component) bounds the
+* **Truncation.** ``waveKinTol`` (default ``1e-6``; ``0`` keeps every component) bounds the
   velocity and the acceleration variance each node drops, each relative to its own total at the
-  surface. Deep nodes keep few components. The initialisation prints the range of components kept
+  node's depth, at every depth the node reaches. Deep nodes keep the few long waves that reach
+  them. The initialisation prints the range of components kept
   and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``.
 * **Cost.** A node sums its kept components at both ends of each wave step. For a one-hour sea of
   2407 components (``WaveDT = 0.2 s``, Tp 7.65 s) at 600 nodes on three catenaries and a cable in

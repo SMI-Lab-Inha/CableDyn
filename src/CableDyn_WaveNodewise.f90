@@ -34,11 +34,13 @@ MODULE CableDyn_WaveNodewise
   !!
   !! Truncation: the components are sorted by wavenumber. A node at depth z keeps the shortest
   !! prefix whose dropped velocity variance, sum 0.5 omega^2 |A|^2 D1(z)^2 over the dropped
-  !! components, is at most tol times the total at the surface (D1(0)), and whose dropped
-  !! acceleration variance (omega^4) is at most tol times its own surface total. The prefix is
-  !! tabulated on NLEV depth levels; a node takes the prefix of the level at or above the
-  !! shallowest depth it can reach, so the bound holds wherever it is. tol = 0 keeps every
-  !! component.
+  !! components, is at most tol times the velocity variance of all components at that depth, and
+  !! whose dropped acceleration variance (omega^4) is at most tol times its own total there. The
+  !! prefix is tabulated on NLEV depth levels from the seabed to the surface. A dropped component
+  !! has a larger wavenumber than every kept one and decays faster with depth, so the dropped share
+  !! of a prefix only falls with depth: a node takes the prefix of the level at or above the
+  !! shallowest depth it can reach, and both bounds hold at every depth it reaches. tol = 0 keeps
+  !! every component.
   !!
   !! Cost per node and wave step: one block sine/cosine of the position phase over the retained
   !! components (CD_Wave_SinCos), and one or two block exponentials (two under Wheeler
@@ -94,8 +96,8 @@ CONTAINS
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     INTEGER :: n2, i, j, m, lev, p
     INTEGER, ALLOCATABLE :: idx(:)
-    REAL(wp) :: wgt, d2r, a2, z, tail_v, tail_a, e, ff
-    REAL(wp), ALLOCATABLE :: kv(:), wv(:), wa(:)
+    REAL(wp) :: wgt, d2r, a2, z, tail_v, tail_a, e, loc_v, loc_a
+    REAL(wp), ALLOCATABLE :: kv(:), wv(:), wa(:), ez(:)
 
     ErrStat = CD_NWK_OK
     ErrMsg = ''
@@ -164,22 +166,28 @@ CONTAINS
       f%var_v = f%var_v + wv(j)*e*e
       f%var_a = f%var_a + wa(j)*e*e
     END DO
+    ALLOCATE (ez(m))
     DO lev = 1, NLEV
       IF (tol <= 0.0_wp .OR. m == 0) THEN
         f%plev(lev) = m
         CYCLE
       END IF
       z = -depth + depth*REAL(lev - 1, wp)/REAL(NLEV - 1, wp)
+      ! the variances at this depth: the bound is relative to them, not to the surface totals
+      loc_v = 0.0_wp
+      loc_a = 0.0_wp
+      DO j = 1, m
+        ez(j) = ((EXP(f%kk(j)*z) + EXP(-f%kk(j)*(z + 2.0_wp*depth)))*f%dsh(j))**2
+        loc_v = loc_v + wv(j)*ez(j)
+        loc_a = loc_a + wa(j)*ez(j)
+      END DO
       tail_v = 0.0_wp
       tail_a = 0.0_wp
       p = m
       DO j = m, 1, -1
-        e = EXP(f%kk(j)*z)
-        ff = EXP(-f%kk(j)*(z + 2.0_wp*depth))
-        e = ((e + ff)*f%dsh(j))**2
-        IF (tail_v + wv(j)*e > tol*f%var_v .OR. tail_a + wa(j)*e > tol*f%var_a) EXIT
-        tail_v = tail_v + wv(j)*e
-        tail_a = tail_a + wa(j)*e
+        IF (tail_v + wv(j)*ez(j) > tol*loc_v .OR. tail_a + wa(j)*ez(j) > tol*loc_a) EXIT
+        tail_v = tail_v + wv(j)*ez(j)
+        tail_a = tail_a + wa(j)*ez(j)
         p = j - 1
       END DO
       f%plev(lev) = p
@@ -216,24 +224,29 @@ CONTAINS
 
   SUBROUTINE CD_NWK_Dropped(f, z, p, drop_v, drop_a)
     !! The velocity and acceleration variances a node at depth z drops when it keeps the first p
-    !! components, each relative to its surface total.
+    !! components, each relative to its own total at that depth.
     TYPE(CD_NWK_Field), INTENT(IN) :: f
     REAL(wp), INTENT(IN) :: z
     INTEGER, INTENT(IN) :: p
     REAL(wp), INTENT(OUT) :: drop_v, drop_a
     INTEGER :: j
-    REAL(wp) :: zc, e, a2
+    REAL(wp) :: zc, e, a2, loc_v, loc_a
     drop_v = 0.0_wp
     drop_a = 0.0_wp
+    loc_v = 0.0_wp
+    loc_a = 0.0_wp
     zc = MIN(MAX(z, -f%h), 0.0_wp)
-    DO j = p + 1, f%m
+    DO j = 1, f%m
       a2 = 0.5_wp*(f%ar(j)**2 + f%ai(j)**2)
       e = ((EXP(f%kk(j)*zc) + EXP(-f%kk(j)*(zc + 2.0_wp*f%h)))*f%dsh(j))**2
+      loc_v = loc_v + a2*f%om(j)**2*e
+      loc_a = loc_a + a2*f%om(j)**4*e
+      IF (j <= p) CYCLE
       drop_v = drop_v + a2*f%om(j)**2*e
       drop_a = drop_a + a2*f%om(j)**4*e
     END DO
-    IF (f%var_v > 0.0_wp) drop_v = drop_v/f%var_v
-    IF (f%var_a > 0.0_wp) drop_a = drop_a/f%var_a
+    IF (loc_v > 0.0_wp) drop_v = drop_v/loc_v
+    IF (loc_a > 0.0_wp) drop_a = drop_a/loc_a
   END SUBROUTINE CD_NWK_Dropped
 
   SUBROUTINE CD_NWK_Set_Step(f, n)

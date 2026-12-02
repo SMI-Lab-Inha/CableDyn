@@ -824,7 +824,7 @@ MODULE CableDyn_DeckDriver
     LOGICAL  :: waterkin_nodewise = .FALSE.
     ! OPTION waveKinTol: the truncation tolerance of the node-wise route (dropped velocity and
     ! acceleration variances, each relative to its surface total)
-    REAL(wp) :: wave_kin_tol = 1.0e-4_wp
+    REAL(wp) :: wave_kin_tol = 1.0e-6_wp
     LOGICAL  :: waterkin_host_wave = .FALSE.
     LOGICAL  :: waterkin_host_current = .FALSE.
     LOGICAL  :: has_wave = .FALSE.
@@ -1325,7 +1325,7 @@ MODULE CableDyn_DeckDriver
     LOGICAL :: host_current_enabled = .FALSE.
     ! WaterKin SEASTATE_SPECTRAL and OPTION waveKinTol (see CD_AGG_ModuleType%host_wave_nodewise)
     LOGICAL :: host_wave_nodewise = .FALSE.
-    REAL(wp) :: wave_kin_tol = 1.0e-4_wp
+    REAL(wp) :: wave_kin_tol = 1.0e-6_wp
     LOGICAL :: cable_load_feedback = .TRUE.
     ! Deck OPTION predictLoads (the OpenFAST shell; see CD_AGG_ModuleType%predict_loads)
     LOGICAL :: predict_loads = .TRUE.
@@ -9693,7 +9693,7 @@ CONTAINS
     agg%host_wave_enabled = .FALSE.
     agg%host_current_enabled = .FALSE.
     agg%host_wave_nodewise = .FALSE.
-    agg%wave_kin_tol = 1.0e-4_wp
+    agg%wave_kin_tol = 1.0e-6_wp
     agg%cable_load_feedback = .TRUE.
     agg%predict_loads = .TRUE.
     agg%wave_grid_warn = .FALSE.

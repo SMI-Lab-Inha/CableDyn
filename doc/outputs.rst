@@ -1225,7 +1225,7 @@ does not know is ``null``, never a guess:
        ``["grid_coarse_across_waves"]`` when the grid has ``NX`` or ``NY`` = 2 under waves that
        vary along that axis), and ``dropped_velocity_variance_max`` and
        ``dropped_acceleration_variance_max`` (the node-wise route: the largest variances a node
-       of the line drops at its static position, relative to the surface totals; else ``null``)
+       of the line drops at its static position, relative to the totals at that depth; else ``null``)
    * - ``restarted_from``
      - the time of the checkpoint a restarted run continued from, else ``null``. A checkpoint
        carries the record's findings, so a restarted run writes the same record as the

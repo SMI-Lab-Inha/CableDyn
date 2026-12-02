@@ -2991,7 +2991,7 @@ CONTAINS
       IF (un > 0) THEN
          WRITE (un, '(A)') '# CableDyn node-wise wave kinematics (WaterKin SEASTATE_SPECTRAL): the components each '// &
                            'sampling node keeps at its static position and the velocity and acceleration variances '// &
-                           'it drops, each relative to its total at the surface'
+                           'it drops, each relative to its total at the node depth'
          WRITE (un, '(A,I0,A,ES10.3)') '# components ', inst_e%nwk%m, ', waveKinTol ', inst_e%nwk%tol
          WRITE (un, '(A)') 'Object'//TAB//'Node'//TAB//'X'//TAB//'Y'//TAB//'Z'//TAB//'Kept'//TAB//'DroppedVelVar'// &
                            TAB//'DroppedAccVar'
@@ -3021,8 +3021,8 @@ CONTAINS
       CALL WrScr( '    CableDyn: the SeaState waves are evaluated at the nodes from '//TRIM(Num2LStr(inst_e%nwk%m))// &
                   ' wave components (WaterKin SEASTATE_SPECTRAL, waveKinTol = '//TRIM(Num2LStr(inst_e%nwk%tol))// &
                   '): the nodes keep '//TRIM(Num2LStr(pmin))//' to '//TRIM(Num2LStr(pmax))//', and drop at most '// &
-                  TRIM(Num2LStr(dvmax))//' of the surface velocity variance and '//TRIM(Num2LStr(damax))// &
-                  ' of the acceleration variance; per node in '//TRIM(report_file)//'.' )
+                  TRIM(Num2LStr(dvmax))//' of the velocity variance and '//TRIM(Num2LStr(damax))// &
+                  ' of the acceleration variance at their depth; per node in '//TRIM(report_file)//'.' )
       inst_e%nwk_p = 0_IntKi
    END SUBROUTINE nwk_setup
 

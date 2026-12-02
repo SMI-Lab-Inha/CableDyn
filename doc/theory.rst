@@ -2128,12 +2128,16 @@ by all nodes.
 
 **Truncation.** The components are sorted by wavenumber. A node keeps the shortest prefix whose
 dropped velocity variance, :math:`\sum \tfrac12\omega_i^2|A_i|^2 D_i(z)^2` over the dropped
-components with :math:`D = \cosh k(z+h)/\sinh kh`, is at most ``waveKinTol`` times its total at
-the surface, and whose dropped acceleration variance (weight :math:`\omega_i^4`) is at most
-``waveKinTol`` times its own surface total; the acceleration bound binds near the surface. The
-prefix is tabulated on 1024 depth levels, and a node takes the prefix of the level at or above
-the shallowest depth it can reach within the step (under Wheeler stretching, under the lowest
-elevation the sea can reach), so both bounds hold wherever it is.
+components with :math:`D = \cosh k(z+h)/\sinh kh`, is at most ``waveKinTol`` times the velocity
+variance of all components at the node's depth, and whose dropped acceleration variance (weight
+:math:`\omega_i^4`) is at most ``waveKinTol`` times its own total there. Both bounds are relative
+to the sea at that depth, not at the surface: a deep node sees only the long waves, and a bound
+relative to the surface would let it drop a large part of what it sees. The prefix is tabulated
+on 1024 depth levels. A dropped component has a larger wavenumber than every kept one and decays
+faster with depth (:math:`\cosh k_j(z+h)/\cosh k_i(z+h)` falls with depth for :math:`k_j > k_i`),
+so the dropped share of a prefix only falls with depth; a node takes the prefix of the level at
+or above the shallowest depth it can reach within the step (under Wheeler stretching, under the
+lowest elevation the sea can reach), and both bounds hold at every depth it reaches.
 
 **Grid interpolation, for comparison.** SeaState interpolates its grid with Catmull-Rom cubics
 in time (periodic) and in space, quadratically at the edges of the grid and between the three

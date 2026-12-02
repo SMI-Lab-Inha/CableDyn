@@ -14,7 +14,8 @@ PROGRAM test_wave_nodewise
   !!   * cubic Hermite interpolation over a wave step is exact at the ends and within (omega dt)^4
   !!     of the field between them;
   !!   * truncation: the kept prefix grows toward the surface, the dropped velocity and acceleration
-  !!     variances stay within the tolerance, and tol = 0 keeps every component.
+  !!     variances, relative to the totals at the node's depth, stay within the tolerance there and
+  !!     at every depth below, and tol = 0 keeps every component.
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_WaveNodewise
   IMPLICIT NONE
@@ -288,7 +289,16 @@ CONTAINS
       pprev = p
       CALL CD_NWK_Dropped(f, z, p, dv, da)
       CALL require(dv <= 1.0e-4_wp .AND. da <= 1.0e-4_wp, 'the dropped variances stay within the tolerance')
+      ! a node whose shallowest reach is z keeps that prefix at every depth below it, and the
+      ! dropped variances, relative to the totals at each of those depths, stay within the tolerance
+      DO j = 1, 8
+        CALL CD_NWK_Dropped(f, z - REAL(j, wp)**2, p, dv, da)
+        CALL require(dv <= 1.0e-4_wp .AND. da <= 1.0e-4_wp, 'the bound holds below the shallowest reach')
+      END DO
     END DO
+    CALL CD_NWK_Dropped(f, -h, 0, dv, da)
+    CALL require(ABS(dv - 1.0_wp) < 1.0e-12_wp .AND. ABS(da - 1.0_wp) < 1.0e-12_wp, &
+                 'the dropped share is relative to the totals at that depth')
     CALL require(CD_NWK_Prefix(f, -h) < f%m, 'a deep node drops components')
     CALL require(CD_NWK_Prefix(f, -150.0_wp) < CD_NWK_Prefix(f, 0.0_wp), 'deeper nodes keep fewer')
     CALL CD_NWK_Set_Step(f, 5)

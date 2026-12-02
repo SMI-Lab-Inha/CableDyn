@@ -586,11 +586,11 @@ Finite-EI cable controls
      - ``warn waveGridCheck``
    * - ``waveKinTol`` / ``wave_kin_tol``
      - real, –
-     - ``1e-4``
+     - ``1e-6``
      - finite, at least 0 and below 1. With ``WaterKin SEASTATE_SPECTRAL``: each node keeps the
        fewest wave components (in order of wavenumber) whose dropped velocity variance and dropped
-       acceleration variance are each at most this fraction of their totals at the surface; ``0``
-       keeps every component (:ref:`theory-nodewise-waves`)
+       acceleration variance are each at most this fraction of their totals at the node's depth;
+       ``0`` keeps every component (:ref:`theory-nodewise-waves`)
      - OpenFAST with ``SEASTATE_SPECTRAL``; accepted and unused elsewhere
      - ``1e-6 waveKinTol``
    * - ``CDOutDt`` / ``cd_out_dt``
