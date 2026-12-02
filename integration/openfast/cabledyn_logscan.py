@@ -49,8 +49,12 @@ def scan(path: Path) -> dict[str, object]:
         run["route"] = "seastate_grid"
     else:
         run["route"] = "unknown"
-    run["ended"] = "normally" if "OpenFAST terminated normally" in text else (
-        "stopped" if "Aborting OpenFAST" in text else "unknown")
+    # OpenFAST and FAST.Farm end their logs alike
+    ended = re.search(r"(?:OpenFAST|FAST\.Farm) terminated normally|Aborting (?:OpenFAST|FAST\.Farm)", text)
+    if ended is None:
+        run["ended"] = "unknown"
+    else:
+        run["ended"] = "stopped" if ended.group(0).startswith("Aborting") else "normally"
     lines: dict[int, dict[str, object]] = {}
     for kind, pattern in (("outside", OUTSIDE), ("resolution", RESOLUTION)):
         for match in pattern.finditer(text):
@@ -79,6 +83,10 @@ def scan(path: Path) -> dict[str, object]:
             continue
         run["record"] = str(record_path)
         run["record_status"] = record.get("status")
+        waves = record.get("waves") or {}
+        if run["route"] == "unknown" and waves.get("route"):
+            # a restarted run does not repeat the route line of its initialisation
+            run["route"] = waves["route"]
         for entry in record.get("lines", []):
             line = lines.setdefault(int(entry["id"]), {})
             oog = entry.get("out_of_grid")

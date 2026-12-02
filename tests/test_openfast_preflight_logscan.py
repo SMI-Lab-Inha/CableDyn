@@ -9,7 +9,8 @@
   the node-wise route refuses WvCrntMod 1; the stored memory follows the documented formula and the
   Catmull-Rom amplitude midway between grid points is 9/8 cos(phi/2) - 1/8 cos(3 phi/2);
 * log scanner: the guard messages of a stopped run (wrapped at 100 columns, as OpenFAST prints
-  them) give the per-line count, time and nodes, and a provenance record beside the log is read.
+  them) give the per-line count, time and nodes, and a provenance record beside the log is read;
+  a FAST.Farm log ends normally and takes its route from its record.
 
 usage: test_openfast_preflight_logscan.py --output <dir>
 """
@@ -145,6 +146,16 @@ def main() -> int:
     check(run["lines"][7]["outside_nodes"] == 5 and run.get("record_status") == "stopped",
           "the provenance record beside the log is preferred")
     check(scan.main([str(log_dir)]) == 1, "the scanner exits 1 on a guard finding")
+    farm_dir = out / "farm_logs"
+    farm_dir.mkdir(parents=True, exist_ok=True)
+    (farm_dir / "f.log").write_text(" CableDyn initialization completed.\n  FAST.Farm terminated normally.\n",
+                                     encoding="utf-8")
+    (farm_dir / "f.FarmCD.provenance.json").write_text(
+        json.dumps({"status": "complete", "waves": {"route": "none"}, "lines": []}), encoding="utf-8")
+    run = scan.scan(farm_dir / "f.log")
+    check(run["ended"] == "normally" and run["route"] == "none" and run.get("record_status") == "complete",
+          f"a FAST.Farm log and its record: {run}")
+    check(scan.main([str(farm_dir)]) == 0, "the scanner exits 0 without a guard finding")
 
     if failures:
         print("FAIL: " + "; ".join(failures))
