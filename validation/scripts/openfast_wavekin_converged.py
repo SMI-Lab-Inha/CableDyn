@@ -135,7 +135,7 @@ def size(args: argparse.Namespace) -> int:
         nz += 1
     dt = pf.number(ss.get("WaveDT"), 0.25)
     tmax = pf.number(ss.get("WaveTMax"), 0.0)
-    nsteps = max(2, math.ceil(tmax / dt) + (math.ceil(tmax / dt) % 2))
+    nsteps = pf.wave_steps(tmax, dt)
     stmod = int(pf.number(ss.get("WaveStMod"), 0))
     mcf = pf.number(ss.get("MCFD"), 0.0) > 0.0
     memory = pf.grid_memory(nx, ny, nz, nsteps, stmod, mcf)

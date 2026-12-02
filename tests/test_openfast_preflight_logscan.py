@@ -179,6 +179,19 @@ def main() -> int:
     check("record" not in scan.scan(other_dir / "A.log"), "another run's record is not taken")
     check(scan.scan(other_dir / "B.log").get("record_status") == "complete", "a line entry without an id is skipped")
 
+    # SeaState's wave steps, quoted paths with spaces, malformed hull tables, refusals gated on waves
+    check(pre.wave_steps(200.0, 0.2) == 1000 and pre.wave_steps(4200.0, 0.2) == 21000, "even products of small factors")
+    check(pre.wave_steps(403.6, 0.2) == 2024, "NStepWave/2 = 1009 (prime) rounds up to 1012 = 4 x 11 x 23")
+    check(pre.value_key('"my dir/SeaState.dat"   SeaStFile   - x') == ("my dir/SeaState.dat", "SeaStFile"),
+          "a quoted path keeps its spaces")
+    bad = write_case(out / "bad_hull", {})
+    (bad.parent / "HydroDyn.dat").write_text("HydroDyn\n 2   NJoints   - x\nh\n(-)\n 1  0.0  0.0\n", encoding="ascii")
+    check(pre.main([str(bad)]) == 2, "a malformed joint table is a named input error (exit 2)")
+    report = out / "still_qtf.json"
+    check(pre.main([str(write_case(out / "still_qtf", {"WaveMod": "0", "WvDiffQTF": "TRUE"},
+                                   waterkin="SEASTATE_SPECTRAL")), "--json", str(report)]) == 0,
+          "second-order flags without waves are not refused")
+
     if failures:
         print("FAIL: " + "; ".join(failures))
         return 1

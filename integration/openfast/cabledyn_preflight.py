@@ -45,14 +45,58 @@ PEAK_RATIO = 3.0
 BYTES = 4  # SeaState stores its grid in single precision
 
 
+class CaseError(ValueError):
+    """An input file of the case that the check cannot read (named in the message)."""
+
+
+def value_key(line: str) -> tuple[str, str] | None:
+    """The value and the key of a `value key - comment` row; a quoted value keeps its spaces."""
+    text = line.strip()
+    if not text or text.startswith(("!", "#", "-")):
+        return None
+    if text[0] in "\"'":
+        end = text.find(text[0], 1)
+        if end < 0:
+            return None
+        value, rest = text[1:end], text[end + 1 :].split()
+    else:
+        parts = text.split()
+        value, rest = parts[0], parts[1:]
+    return (value, rest[0]) if rest else None
+
+
 def values(path: Path) -> dict[str, str]:
     """The `value key` rows of an OpenFAST input file (first token, second token)."""
     out: dict[str, str] = {}
     for line in path.read_text(encoding="latin-1").splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and not line.lstrip().startswith(("!", "#", "-")):
-            out.setdefault(parts[1], parts[0].strip('"'))
+        row = value_key(line)
+        if row:
+            out.setdefault(row[1], row[0])
     return out
+
+
+def psf(n: int) -> int:
+    """The smallest number at least n whose prime factors are all among the first nine primes
+    (SeaState's PSF, which sizes its FFT)."""
+    m = max(n, 1)
+    while True:
+        r = m
+        for prime in (2, 3, 5, 7, 11, 13, 17, 19, 23):
+            while r % prime == 0:
+                r //= prime
+        if r == 1:
+            return m
+        m += 1
+
+
+def wave_steps(tmax: float, dt: float) -> int:
+    """SeaState's NStepWave: WaveTMax/WaveDT rounded up to an even number, then up to twice a
+    product of small factors."""
+    if dt <= 0.0:
+        return 0
+    n = math.ceil(tmax / dt)
+    n += n % 2
+    return 2 * psf(max(n // 2, 1))
 
 
 def number(raw: str | None, default: float) -> float:
@@ -97,7 +141,9 @@ def read_deck(path: Path) -> Deck:
             except ValueError:
                 continue
         elif section == "OPTIONS" and len(parts) >= 2:
-            deck.options[parts[1].lower()] = parts[0].strip('"')
+            row = value_key(line)
+            if row:
+                deck.options[row[1].lower()] = row[0]
     return deck
 
 
@@ -107,11 +153,17 @@ def hull_joints(path: Path) -> list[tuple[float, float, float]]:
     for i, row in enumerate(rows):
         parts = row.split()
         if len(parts) >= 2 and parts[1] == "NJoints":
-            n = int(float(parts[0]))
-            joints = []
-            for data in rows[i + 3 : i + 3 + n]:
-                cols = data.split()
-                joints.append((float(cols[1]), float(cols[2]), float(cols[3])))
+            try:
+                n = int(float(parts[0]))
+                joints = []
+                for data in rows[i + 3 : i + 3 + n]:
+                    cols = data.split()
+                    joints.append((float(cols[1]), float(cols[2]), float(cols[3])))
+            except (ValueError, IndexError) as error:
+                raise CaseError(f"{path}: the joint table after NJoints (line {i + 1}) is malformed: "
+                                f"{error}") from error
+            if len(joints) != n:
+                raise CaseError(f"{path}: NJoints = {n} but the joint table has {len(joints)} rows")
             return joints
     return []
 
@@ -244,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     nz = int(number(ss.get("NZ"), 2))
     dt = number(ss.get("WaveDT"), 0.25)
     tmax = number(ss.get("WaveTMax"), 0.0)
-    nsteps = max(2, math.ceil(tmax / dt) + (math.ceil(tmax / dt) % 2)) if dt > 0 else 0
+    nsteps = wave_steps(tmax, dt)
     stmod = int(number(ss.get("WaveStMod"), 0))
     wave_mod = ss.get("WaveMod", "0")
     waves = not wave_mod.startswith("0")
@@ -277,7 +329,11 @@ def main(argv: list[str] | None = None) -> int:
         if problems and not spectral:
             stops.append(f"line {lid} reaches outside the SeaState grid in {', '.join(problems)}")
     report["lines"] = lines_out
-    joints = hull_joints(hd_path) if hd_path.exists() else []
+    try:
+        joints = hull_joints(hd_path) if hd_path.exists() else []
+    except CaseError as error:
+        print(f"cannot read the case: {error}")
+        return 2
     hull_out = sorted({axis for x, y, z in joints for axis in outside(x, y, z, args.margin)})
     report["hull_outside_axes"] = hull_out
     if hull_out:
@@ -310,12 +366,15 @@ def main(argv: list[str] | None = None) -> int:
     report["startup_peak_gb"] = args.peak_ratio * mem / 1e9
 
     # the spectral route
+    # as the module refuses them: the wave items only with waves; CurrMod 2 always, since
+    # SEASTATE_SPECTRAL takes the host current
     refusals = []
-    if ss.get("WvDiffQTF", "FALSE").upper().startswith("T") or ss.get("WvSumQTF", "FALSE").upper().startswith("T"):
+    qtf = any(ss.get(key, "FALSE").upper().startswith("T") for key in ("WvDiffQTF", "WvSumQTF"))
+    if waves and qtf:
         refusals.append("second-order kinematics")
-    if wave_mod.startswith("6"):
+    if waves and wave_mod.startswith("6"):
         refusals.append("WaveMod 6")
-    if number(ss.get("WvCrntMod"), 0) != 0:
+    if waves and number(ss.get("WvCrntMod"), 0) != 0:
         refusals.append("WvCrntMod 1 or 2")
     if number(ss.get("CurrMod"), 0) == 2:
         refusals.append("CurrMod 2")
