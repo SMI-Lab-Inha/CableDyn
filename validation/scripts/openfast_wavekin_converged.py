@@ -195,6 +195,9 @@ def set_waterkin(deck: Path, value: str, extra: str = "") -> None:
         text = row.sub(lambda m: f"{m.group(1)}{value}{m.group(2)}", text, count=1)
     else:
         extra = f"{value}      WaterKin\n" + extra
+    if re.search(r"(?i)\bwave_?grid_?check\b", extra):
+        # the inserted guard setting replaces any the deck has (a later row would win)
+        text = re.sub(r"(?mi)^[ \t]*\S+[ \t]+wave_?grid_?check\b.*\n?", "", text)
     if extra:
         text = re.sub(r"(?m)^(\S+\s+dtM\b.*)$", lambda m: m.group(1) + "\n" + extra.rstrip("\n"), text, count=1)
     deck.write_text(text, encoding="latin-1")

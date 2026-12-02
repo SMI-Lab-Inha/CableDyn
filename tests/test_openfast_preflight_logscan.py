@@ -29,7 +29,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load(name: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "integration" / "openfast" / f"{name}.py")
+    return load_path(ROOT / "integration" / "openfast" / f"{name}.py", name)
+
+
+def load_path(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     # registered first: its dataclasses look their module up while being defined
@@ -221,6 +225,23 @@ def main() -> int:
                                    encoding="utf-8")
     check(scan.scan(rod_dir / "r.log")["lines"] == {}, "a rod is not a deck line")
     check(scan.main([str(rod_dir)]) == 1, "a run-level guard finding sets the exit status")
+
+    # a signed value is read (a separator line is not), and both spellings of the guard option count
+    check(pre.value_key("       -30   WaveDir   - x") == ("-30", "WaveDir"), "a negative value is read")
+    check(pre.value_key("---------------------- SEA STATE ---") is None, "a separator line is skipped")
+    check(pre.main([str(write_case(out / "oblique_neg", {"WaveDir": "-30"})), "--margin", "0"]) == 1,
+          "NY = 2 under -30 deg stops")
+    check(pre.main([str(write_case(out / "small_warn_alias", small, "warn wave_grid_check"))]) == 0,
+          "warn wave_grid_check is the same option")
+    # the converged-grid script's warn row replaces the deck's own guard setting
+    conv = load_path(ROOT / "validation" / "scripts" / "openfast_wavekin_converged.py", "openfast_wavekin_converged")
+    deck_path = out / "guard_deck.dat"
+    deck_path.write_text("x\n0.025 dtM\nSEASTATE WaterKin\nerror waveGridCheck\nerror  wave_grid_check\n",
+                         encoding="latin-1")
+    conv.set_waterkin(deck_path, "SEASTATE_GRID", "warn      waveGridCheck\n")
+    guard_rows = [r for r in deck_path.read_text(encoding="latin-1").splitlines() if "grid_check" in r.lower()
+                  or "gridcheck" in r.lower()]
+    check(guard_rows == ["warn      waveGridCheck"], f"one guard row, warn: {guard_rows}")
 
     # still water without current reads no grid: a shallow Z_Depth is no finding (CableDyn skips it)
     shallow = {"Z_Depth": "40", "NZ": "2"}

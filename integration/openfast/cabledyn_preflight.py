@@ -52,8 +52,10 @@ class CaseError(ValueError):
 def value_key(line: str) -> tuple[str, str] | None:
     """The value and the key of a `value key - comment` row; a quoted value keeps its spaces."""
     text = line.strip()
-    if not text or text.startswith(("!", "#", "-")):
+    if not text or text.startswith(("!", "#")):
         return None
+    if text.startswith("-") and math.isnan(number(text.split()[0], math.nan)):
+        return None  # a separator line; a signed number such as -30 is a value
     if text[0] in "\"'":
         end = text.find(text[0], 1)
         if end < 0:
@@ -305,7 +307,9 @@ def main(argv: list[str] | None = None) -> int:
     grid_current = number(ss.get("CurrMod"), 0) != 0
     route = deck.options.get("waterkin", deck.options.get("wavekin", "0")).upper()
     spectral = route == "SEASTATE_SPECTRAL"
-    warn_mode = deck.options.get("wavegridcheck", "error").lower() == "warn"
+    # both documented spellings of the option (doc/options.rst)
+    guard = deck.options.get("wavegridcheck", deck.options.get("wave_grid_check", "error"))
+    warn_mode = guard.lower() == "warn"
     report: dict[str, object] = {"fst": str(fst), "route": "seastate_spectral" if spectral else "seastate_grid"}
     stops: list[str] = []
     notes: list[str] = []
