@@ -28,7 +28,7 @@ node at the static position).
            (validation) with openfast_wavekin_compare.py.
 
 usage: openfast_wavekin_converged.py size --fst <case.fst> --wavekin <root>.CD.wavekin.out
-           [--fraction 20] [--margin 20] [--decay 1e-4] [--json grid.json]
+           [--fraction 20] [--margin 20] [--decay 1e-6] [--json grid.json]
        openfast_wavekin_converged.py prepare --case-dir <dir> --fst <name.fst> --grid grid.json
            --out <dir> [--tmax T]
 """
@@ -126,13 +126,15 @@ def size(args: argparse.Namespace) -> int:
     if not lam_short or z_cut is None:
         raise SystemExit("the sea has no spectrum to size a grid for (WaveMod 2 with WaveHs and WaveTp)")
     near = [(x, y) for x, y, z in nodes if z >= z_cut] + [(x, y) for x, y, _ in joints]
-    x_half = max(abs(x) for x, _ in near) + args.margin
-    y_half = max(abs(y) for _, y in near) + args.margin
     wave_dir = pf.number(ss.get("WaveDir"), 0.0) if args.wave_dir is None else args.wave_dir
     multi = pf.multi_directional(ss)   # SeaState's rule for a short-crested sea
     # along each axis a long-crested sea at direction beta has the wavelength lambda/|cos| (x) or
     # lambda/|sin| (y); a short-crested one is taken at lambda on both, as is the vertical
     spacing = lam_short / args.fraction
+    # with no node above z_cut and no hull joint (a cable submerged below the waves) every node takes
+    # the grid-bottom values: the grid keeps the margin about the origin, and at least one spacing
+    x_half = max(max((abs(x) for x, _ in near), default=0.0) + args.margin, spacing)
+    y_half = max(max((abs(y) for _, y in near), default=0.0) + args.margin, spacing)
     sx, sy = spacing, spacing
     if not multi:
         cx, cy = abs(math.cos(math.radians(wave_dir))), abs(math.sin(math.radians(wave_dir)))

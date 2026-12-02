@@ -125,6 +125,23 @@ def main() -> int:
     check(abs(pre.kept_amplitude(10.0, 100.0) - 0.99647) < 1e-4, "0.35 % lost at a tenth of the wavelength")
     check(pre.kept_amplitude(100.0, 40.9) == 0.0, "nothing kept beyond half a wavelength (aliased)")
 
+    # the shortest wavelength is judged on the band SeaState keeps, WvLowCOff to WvHiCOff
+    band = {"WaveMod": "2", "WaveHs": "6", "WaveTp": "12", "WavePkShp": "DEFAULT", "WvLowCOff": "0", "WvHiCOff": "6.28"}
+    full = pre.shortest_wavelength(band, 200.0, 0.0)
+    band["WvLowCOff"] = "2"
+    cut = pre.shortest_wavelength(band, 200.0, 0.0)
+    check(full is not None and abs(full - 22.8) < 0.1 and cut is not None and abs(cut - 2.44) < 0.01,
+          f"a low cut above the peak judges the kept band (22.8 m whole, 2.44 m from 2 rad/s): {full}, {cut}")
+    band["WvLowCOff"] = "7"
+    check(pre.shortest_wavelength(band, 200.0, 0.0) is None, "a band that keeps nothing has no shortest wavelength")
+    comps = [(0.5, 3.0, 0.0), (3.0, 1.0, 0.0)]
+    user = {"WaveMod": "7", "WvLowCOff": "0", "WvHiCOff": "6.28"}
+    both = pre.shortest_wavelength(user, 200.0, 0.0, comps)
+    user["WvHiCOff"] = "2"
+    below = pre.shortest_wavelength(user, 200.0, 0.0, comps)
+    check(both is not None and below is not None and both < 7.0 and below > 200.0,
+          f"user components above WvHiCOff are not judged: {both}, {below}")
+
     # log scanner
     log_dir = out / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -242,6 +259,19 @@ def main() -> int:
     guard_rows = [r for r in deck_path.read_text(encoding="latin-1").splitlines() if "grid_check" in r.lower()
                   or "gridcheck" in r.lower()]
     check(guard_rows == ["warn      waveGridCheck"], f"one guard row, warn: {guard_rows}")
+
+    # a cable submerged below the waves (every node under z_cut, no hull joint) still gets a grid:
+    # the margin about the origin, at least one spacing, with every node outside it
+    deep = write_case(out / "deep_size", {"WtrDpth": "1000", "Z_Depth": '"default"'})
+    wavekin = deep.parent / "deep.CD.wavekin.out"
+    wavekin.write_text("Object\tNode\tX\tY\tZ\tKept\nLine1\t1\t-300\t0\t-900\t1\nLine1\t2\t-310\t5\t-920\t1\n",
+                       encoding="utf-8")
+    grid_json = deep.parent / "deep_grid.json"
+    rc = conv.main(["size", "--fst", str(deep), "--wavekin", str(wavekin), "--margin", "20",
+                    "--json", str(grid_json)])
+    deep_grid = json.loads(grid_json.read_text(encoding="utf-8"))["seastate"] if rc == 0 else {}
+    check(rc == 0 and float(deep_grid.get("X_HalfWidth", 0)) >= 20.0 and float(deep_grid.get("Y_HalfWidth", 0)) >= 20.0
+          and int(deep_grid.get("NX", 0)) >= 2, f"a grid for a cable below the waves: {deep_grid}")
 
     # an indented dtM row still takes the options, and a deck without one is a named error
     deck_path.write_text("x\n--- OPTIONS ---\n   0.025   dtM\n", encoding="latin-1")

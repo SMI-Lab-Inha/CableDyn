@@ -333,12 +333,14 @@ def peak_wavelength(ss: Values, depth: float) -> float | None:
 
 def shortest_wavelength(ss: Values, depth: float, z: float,
                         components: list[tuple[float, float, float]] | None = None) -> float | None:
-    """The shortest wavelength that matters at depth z: the highest frequency (up to WvHiCOff)
-    whose spectral density there, S(omega) exp(2 k z), is at least 1 % of the peak density. A
-    regular wave (WaveMod 1) is its own; white noise (3) reaches WvHiCOff; user components (7,
-    `components` as omega, amplitude, direction) are judged from their amplitudes. None where
-    the spectrum is not known here (WaveMod 0, 4, 5, 6)."""
+    """The shortest wavelength that matters at depth z: the highest frequency (from WvLowCOff to
+    WvHiCOff, the band SeaState keeps of a spectrum or of user components) whose spectral density
+    there, S(omega) exp(2 k z), is at least 1 % of the peak density in that band. A regular wave
+    (WaveMod 1) is its own; white noise (3) reaches WvHiCOff; user components (7, `components` as
+    omega, amplitude, direction) are judged from their amplitudes. None where the spectrum is not
+    known here (WaveMod 0, 4, 5, 6) or the band keeps nothing."""
     mod = wave_mod(ss)
+    lo = number(ss.get("WvLowCOff"), 0.0)
     hi = number(ss.get("WvHiCOff"), 2.0 * math.pi)
     tp = number(ss.get("WaveTp"), 0.0)
     if mod == 1:
@@ -348,7 +350,8 @@ def shortest_wavelength(ss: Values, depth: float, z: float,
     if mod == 7:
         if not components:
             return None
-        dens = [(w, a * a * math.exp(2.0 * wavenumber(w, depth) * min(z, 0.0))) for w, a, _ in components if w > 0.0]
+        dens = [(w, a * a * math.exp(2.0 * wavenumber(w, depth) * min(z, 0.0)))
+                for w, a, _ in components if w > 0.0 and lo <= w <= hi]
         peak = max((d for _, d in dens), default=0.0)
         if peak <= 0.0:
             return None
@@ -359,7 +362,7 @@ def shortest_wavelength(ss: Values, depth: float, z: float,
     if hs <= 0.0 or tp <= 0.0:
         return None
     gamma = peak_shape(ss, hs, tp)
-    omegas = [0.05 + 0.005 * i for i in range(2000) if 0.05 + 0.005 * i <= hi]
+    omegas = [0.05 + 0.005 * i for i in range(2000) if lo <= 0.05 + 0.005 * i <= hi]
     dens = [jonswap(w, hs, tp, gamma) * math.exp(2.0 * wavenumber(w, depth) * min(z, 0.0)) for w in omegas]
     peak = max(dens) if dens else 0.0
     if peak <= 0.0:
