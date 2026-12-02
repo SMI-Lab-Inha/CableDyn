@@ -12,8 +12,10 @@ reset) with ``examples/openfast/CableDyn_UMaine.dat``, short runs on small SeaSt
                standard deviation (reported; within 2 % required, a smoke check, not validation);
   oblique      waves at 30 deg on the platform-only MD_Shared grid: the spectral route runs (the
                grid route stops there, see openfast_wave_grid_guard.py);
-  restart      the spectral route checkpointed at 10 s and restarted: from 10 s to 20 s its output
-               rows equal those of the uninterrupted run, byte for byte;
+  restart      the spectral route, and the grid route under waveGridCheck warn on the platform-only
+               grid, checkpointed at 10 s and restarted: from 10 s to 20 s the output rows equal
+               those of the uninterrupted run, byte for byte, and the provenance records
+               (<root>.CD.provenance.json) are the same but for restarted_from;
   refused      second-order kinematics (WvDiffQTF) and wave-current interaction (WvCrntMod 1 with a
                current) stop at initialisation with a message naming SEASTATE_GRID.
 
@@ -23,6 +25,7 @@ usage: openfast_wavekin_route.py --exe <openfast.exe> --case-dir <MD_Shared file
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import shutil
@@ -51,7 +54,7 @@ def set_value(path: Path, key: str, value: str) -> None:
 
 
 def prepare(case_dir: Path, folder: Path, seastate: dict[str, str], tmax: float, waterkin: str,
-            fst: dict[str, str] | None = None) -> Path:
+            fst: dict[str, str] | None = None, deck_rows: str = "") -> Path:
     if folder.exists():
         shutil.rmtree(folder)
     shutil.copytree(case_dir, folder)
@@ -66,6 +69,8 @@ def prepare(case_dir: Path, folder: Path, seastate: dict[str, str], tmax: float,
         set_value(folder / FST, key, value)
     deck = (ROOT / "examples/openfast" / DECK).read_text(encoding="utf-8")
     deck = re.sub(r"(?m)^0(\s+)WaterKin\b", waterkin + r"\1WaterKin", deck, count=1)
+    if deck_rows:
+        deck = re.sub(r"(?m)^(\S+\s+dtM\b.*)$", lambda m: m.group(1) + "\n" + deck_rows, deck, count=1)
     (folder / DECK).write_text(deck, encoding="ascii")
     return folder
 
@@ -150,31 +155,54 @@ def main() -> int:
         failures.append("oblique")
         print("    ..." + " ".join(log.split())[-1500:])
 
-    # restart
-    base = prepare(args.case_dir, args.work / "restart_ref", {**COVER, **LIGHT, "WaveDir": "0"}, 20.0,
-                   "SEASTATE_SPECTRAL")
-    code_a, log_a = run(args.exe, base, [FST])
-    rst = prepare(args.case_dir, args.work / "restart_run", {**COVER, **LIGHT, "WaveDir": "0"}, 20.0,
-                  "SEASTATE_SPECTRAL", {"ChkptTime": "10.0"})
-    code_b, log_b = run(args.exe, rst, [FST])
-    chk = sorted(rst.glob("case.*.chkp"))
-    ok = code_a == 0 and code_b == 0 and bool(chk)
-    if ok:
-        first = chk[0].name[: -len(".chkp")]
-        for out in ("case.out", "case.CD.out"):
-            shutil.copy(rst / out, rst / f"full_{out}")
-        code_c, log_c = run(args.exe, rst, ["-restart", first])
-        ok = code_c == 0
-        t0 = float(first.split(".")[-1]) * 0.025
-        for out in ("case.out", "case.CD.out"):
-            # OpenFAST appends the restarted rows to its .out after those of the first run;
-            # CableDyn starts its .CD.out afresh at the checkpoint: compare the last rows
-            ref_rows = rows_from(base / out, t0)
-            ok = ok and rows_from(rst / out, t0)[-len(ref_rows) :] == ref_rows
-            ok = ok and rows_from(base / out, t0) == rows_from(rst / f"full_{out}", t0)
-    print(f"restart at 10 s: {'continues bit for bit' if ok else 'FAIL'}")
-    if not ok:
-        failures.append("restart")
+    # restart: the node-wise route, and the grid route under waveGridCheck warn on the platform-only
+    # grid (out-of-grid events before and after the checkpoint in the provenance record)
+    for tag, seastate, waterkin, rows in (
+        ("spectral", {**COVER, **LIGHT, "WaveDir": "0"}, "SEASTATE_SPECTRAL", ""),
+        ("grid warn", {**LIGHT, "WaveDir": "0"}, "SEASTATE_GRID", "warn waveGridCheck"),
+    ):
+        name = tag.replace(" ", "_")
+        base = prepare(args.case_dir, args.work / f"restart_ref_{name}", seastate, 20.0, waterkin,
+                       deck_rows=rows)
+        code_a, _ = run(args.exe, base, [FST])
+        rst = prepare(args.case_dir, args.work / f"restart_run_{name}", seastate, 20.0, waterkin,
+                      {"ChkptTime": "10.0"}, deck_rows=rows)
+        code_b, _ = run(args.exe, rst, [FST])
+        chk = sorted(rst.glob("case.*.chkp"))
+        ok = code_a == 0 and code_b == 0 and bool(chk)
+        same_record = False
+        if ok:
+            first = chk[0].name[: -len(".chkp")]
+            for out in ("case.out", "case.CD.out"):
+                shutil.copy(rst / out, rst / f"full_{out}")
+            code_c, _ = run(args.exe, rst, ["-restart", first])
+            ok = code_c == 0
+            t0 = float(first.split(".")[-1]) * 0.025
+            for out in ("case.out", "case.CD.out"):
+                # OpenFAST appends the restarted rows to its .out after those of the first run;
+                # CableDyn starts its .CD.out afresh at the checkpoint: compare the last rows
+                ref_rows = rows_from(base / out, t0)
+                ok = ok and rows_from(rst / out, t0)[-len(ref_rows) :] == ref_rows
+                ok = ok and rows_from(base / out, t0) == rows_from(rst / f"full_{out}", t0)
+            # the provenance records agree but for the one key restarted_from
+            ref = json.loads((base / "case.CD.provenance.json").read_text(encoding="utf-8"))
+            new = json.loads((rst / "case.CD.provenance.json").read_text(encoding="utf-8"))
+            same_record = (
+                ref.pop("restarted_from") is None
+                and abs(new.pop("restarted_from") - t0) < 1.0e-9
+                and ref == new
+                and ref["status"] == "complete"
+            )
+            if tag == "grid warn":
+                same_record = same_record and any(line["out_of_grid"] for line in ref["lines"])
+            else:
+                same_record = same_record and all(
+                    line["dropped_velocity_variance_max"] is not None for line in ref["lines"]
+                )
+        print(f"restart at 10 s ({tag}): {'continues bit for bit' if ok else 'FAIL'}, provenance record "
+              f"{'the same' if same_record else 'FAIL'}")
+        if not (ok and same_record):
+            failures.append(f"restart {tag}")
 
     # refused
     for tag, edits in (

@@ -11,7 +11,7 @@ MODULE CableDyn_Banner
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: output_unit
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: CD_BANNER_NLINE, CD_Banner_Line, CD_Print_Banner
+  PUBLIC :: CD_BANNER_NLINE, CD_Banner_Line, CD_Print_Banner, CD_Version
 
   INTEGER, PARAMETER :: CD_BANNER_NLINE = 9
 
@@ -44,6 +44,15 @@ CONTAINS
       s = ''
     END SELECT
   END FUNCTION CD_Banner_Line
+
+  PURE FUNCTION CD_Version() RESULT(v)
+    !! The CableDyn version the banner names (its second line, after the "v"), as in "0.4.3".
+    CHARACTER(:), ALLOCATABLE :: v, s
+    INTEGER :: k
+    s = CD_Banner_Line(2)
+    k = INDEX(s, ' v')
+    v = TRIM(ADJUSTL(s(k + 2:)))
+  END FUNCTION CD_Version
 
   SUBROUTINE CD_Print_Banner(unit)
     !! Write the whole banner to `unit` (default: standard output). Used by the standalone

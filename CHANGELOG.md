@@ -24,6 +24,17 @@ All notable changes to CableDyn are recorded in this file. The format follows
   row, keeps the grid. `cabledyn_wavekin_check` (built in the OpenFAST tree) compares the two routes at
   SeaState's grid vertices.
 
+- Every OpenFAST, FAST.Farm and standalone run writes a provenance record, `<RootName>.CD.provenance.json`
+  (`<FarmRoot>.FarmCD.provenance.json`, `<out_root>.CD.provenance.json`): JSON of schema
+  `cabledyn.provenance/1` with the host, the wave route, the sea (SeaState's `WaveMod`, direction,
+  wave step and period, depth, and a fingerprint of its components that identifies the sea exactly),
+  the SeaState grid and `waveGridCheck` mode on the grid route, and per deck line the wave-grid guard's
+  findings and the variances the node-wise route drops. It is written at the start and replaced, in one
+  step, at the end (`complete`, or `stopped` after an error); a checkpoint carries its findings, so a
+  restarted run writes the same record but for `restarted_from`. Unknown values are `null`. Under
+  `waveGridCheck warn` the coverage check now goes on silently after its one warning, for the record, and
+  a restart no longer repeats the warning.
+
 ### Changed
 
 - In OpenFAST, a coupled run whose lines take their wave or current kinematics from the SeaState grid now

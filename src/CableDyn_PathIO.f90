@@ -14,7 +14,7 @@ MODULE CableDyn_PathIO
   PRIVATE
 
   PUBLIC :: CD_Get_Argument, CD_Native_Path, CD_Open_Input, CD_Open_Read, CD_Open_Write, CD_Path_Openable
-  PUBLIC :: CD_Path_Is_Device, CD_Lock_Path
+  PUBLIC :: CD_Path_Is_Device, CD_Lock_Path, CD_Path_Replace
   PUBLIC :: CD_Strip_BOM
 
   !> CD_Native_Path status: converted, a reserved device name, a name the ANSI code
@@ -68,6 +68,12 @@ MODULE CableDyn_PathIO
       INTEGER(C_INT), VALUE :: in_len, for_output
       INTEGER(C_INT) :: n
     END FUNCTION c_path_probe
+    FUNCTION c_path_replace(a, a_len, b, b_len) RESULT(n) BIND(C, name='cabledyn_path_replace')
+      IMPORT :: C_INT, C_CHAR
+      CHARACTER(KIND=C_CHAR), INTENT(IN) :: a(*), b(*)
+      INTEGER(C_INT), VALUE :: a_len, b_len
+      INTEGER(C_INT) :: n
+    END FUNCTION c_path_replace
   END INTERFACE
 
 CONTAINS
@@ -209,6 +215,13 @@ CONTAINS
       OPEN (NEWUNIT=unit, FILE=name, STATUS='REPLACE', ACTION='WRITE', IOSTAT=ios)
     END IF
   END SUBROUTINE CD_Open_Write
+
+  LOGICAL FUNCTION CD_Path_Replace(from, to) RESULT(ok)
+    !! Move the file `from` over `to` in one step (MoveFileEx with replacement on Windows, rename
+    !! elsewhere), both runtime spellings as an OPEN takes them; .FALSE. when it fails.
+    CHARACTER(*), INTENT(IN) :: from, to
+    ok = c_path_replace(from, INT(LEN_TRIM(from), C_INT), to, INT(LEN_TRIM(to), C_INT)) == 0_C_INT
+  END FUNCTION CD_Path_Replace
 
   LOGICAL FUNCTION CD_Path_Openable(name, for_output) RESULT(openable)
     !! Whether the system opens name (a runtime spelling, trailing blanks ignored) for

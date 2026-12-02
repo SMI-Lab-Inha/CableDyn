@@ -29,6 +29,9 @@
  *       whether the system opens a runtime spelling for reading or for writing, asked
  *       before the Fortran OPEN so that an OPEN that would fail is never attempted
  *       (see CD_Path_Openable in src/CableDyn_PathIO.f90).
+ *   cabledyn_path_replace
+ *       a written file moved over another in one step (the provenance record), so a reader
+ *       sees the old file or the new one, never half of one.
  *
  * On other systems names are UTF-8 byte strings that the runtime opens unchanged,
  * so the conversion is the identity and the lock uses an advisory flock().
@@ -57,6 +60,7 @@ int cabledyn_path_native(const char *in, int in_len, int for_output, int reserve
 int cabledyn_path_is_device(const char *in, int in_len);
 int cabledyn_path_lock(const char *in, int in_len);
 int cabledyn_path_probe(const char *in, int in_len, int for_output);
+int cabledyn_path_replace(const char *from, int from_len, const char *to, int to_len);
 
 /* The name s[0..n) as a NUL-terminated copy (malloc), or NULL. */
 static char *terminated(const char *s, int n) {
@@ -436,8 +440,21 @@ int cabledyn_path_probe(const char *in, int in_len, int for_output) {
   return 0;
 }
 
+/* 0 when the runtime spelling from[0..from_len) now replaces to[0..to_len) (created when
+ * missing), else 1. */
+int cabledyn_path_replace(const char *from, int from_len, const char *to, int to_len) {
+  char *a = terminated(from, from_len);
+  char *b = terminated(to, to_len);
+  int ok = 0;
+  if (a != NULL && b != NULL) ok = MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  free(a);
+  free(b);
+  return ok ? 0 : 1;
+}
+
 #else /* !_WIN32 */
 
+#include <stdio.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -522,6 +539,17 @@ int cabledyn_path_lock(const char *in, int in_len) {
   free(lock_name);
   lock_name = NULL;
   return CD_LOCK_FAILED;
+}
+
+/* 0 when from[0..from_len) now replaces to[0..to_len), else 1 (rename is atomic on POSIX). */
+int cabledyn_path_replace(const char *from, int from_len, const char *to, int to_len) {
+  char *a = terminated(from, from_len);
+  char *b = terminated(to, to_len);
+  int ok = 0;
+  if (a != NULL && b != NULL) ok = rename(a, b) == 0;
+  free(a);
+  free(b);
+  return ok ? 0 : 1;
 }
 
 #endif

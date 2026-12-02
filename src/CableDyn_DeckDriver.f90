@@ -166,6 +166,8 @@ MODULE CableDyn_DeckDriver
                                   CD_RQ_CURVATURE, CD_RQ_BEND, CD_RQ_DECLINATION, CD_RQ_CLEARANCE, CD_TDP_N, &
                                   CD_RQ_TORQUE, CD_RQ_TWIST
   USE CableDyn_Conventions, ONLY: CD_Body_Rotation
+  USE CableDyn_Provenance, ONLY: CD_Prov, CD_Prov_Write
+  USE CableDyn_Banner, ONLY: CD_Version
   USE CableDyn_RigidKinematics, ONLY: CD_Rigid_Advance_Newmark, CD_RIGID_OK, CD_RIGID_NEWMARK_GAMMA, &
                                       CD_RIGID_NEWMARK_BETA
   USE CableDyn_SO3, ONLY: CD_Log_SO3, CD_Exp_SO3
@@ -10030,17 +10032,73 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: converged
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
-    CALL run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg)
+    TYPE(CD_Prov) :: prov
+    INTEGER :: prov_es
+    CHARACTER(1024) :: prov_em
+    CALL run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg, prov)
+    ! the provenance record <out_root>.CD.provenance.json (CableDyn_Provenance), written by the run at
+    ! its start and completed here, also after an error
+    IF (LEN_TRIM(prov%host) > 0) THEN
+      IF (ErrStat == CD_DECKDRV_OK) THEN
+        CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'complete', prov_es, prov_em)
+      ELSE
+        CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'stopped', prov_es, prov_em)
+      END IF
+      IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
+    END IF
     ! the verification probe serves one run, whichever route it took and however it ended
     probe_armed = .FALSE.
   END SUBROUTINE CD_Run_Deck_Driver
 
-  SUBROUTINE run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg)
-    !! CD_Run_Deck_Driver's body.
+  SUBROUTINE standalone_provenance(opts, lines, prov)
+    !! The provenance record of a standalone run (CableDyn_Provenance): the deck's own sea -- a
+    !! waves row's height, period, direction and, for a JONSWAP row, its WaveSeed; spreading makes
+    !! it short-crested -- and one entry per line. A WaterKin file or wave trains give the route
+    !! "deck" with the values the record cannot state as one sea left null. No grid, no guard.
+    TYPE(DeckOptions), INTENT(IN) :: opts
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(CD_Prov), INTENT(OUT) :: prov
+    INTEGER :: i
+    prov%cabledyn_version = CD_Version()
+    prov%host = 'standalone'
+    prov%route = 'none'
+    IF (opts%has_wave) THEN
+      prov%route = 'deck'
+      IF (opts%wave_kind == WAVE_AIRY .OR. opts%wave_kind == WAVE_JONSWAP .OR. opts%wave_kind == WAVE_STREAM) THEN
+        prov%has_hs = .TRUE.
+        prov%hs = opts%wave_height
+        prov%has_tp = .TRUE.
+        prov%tp = opts%wave_period
+        prov%has_dir = .TRUE.
+        prov%dir = opts%wave_direction
+        prov%has_dir_mod = .TRUE.
+        prov%dir_mod = MERGE(1, 0, opts%wave_spreading > CD_ZERO)
+        IF (opts%wave_kind == WAVE_JONSWAP) THEN
+          prov%has_seed = .TRUE.
+          prov%seed(1) = int_to_str(opts%wave_seed)
+        END IF
+      END IF
+    END IF
+    IF (opts%has_wtrdpth) THEN
+      prov%has_depth = .TRUE.
+      prov%depth = opts%wtrdpth
+    END IF
+    ALLOCATE (prov%lines(SIZE(lines)))
+    DO i = 1, SIZE(lines)
+      prov%lines(i)%id = lines(i)%id
+      ALLOCATE (prov%lines(i)%flags(0))
+    END DO
+  END SUBROUTINE standalone_provenance
+
+  SUBROUTINE run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg, prov)
+    !! CD_Run_Deck_Driver's body; prov receives the provenance record of the run.
     CHARACTER(*), INTENT(IN)  :: deck_path, out_root
     LOGICAL, INTENT(OUT) :: converged
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
+    TYPE(CD_Prov), INTENT(OUT) :: prov
+    INTEGER :: prov_es
+    CHARACTER(1024) :: prov_em
 
     TYPE(DeckLineType), ALLOCATABLE :: types(:)
     TYPE(DeckBody), ALLOCATABLE :: bodies(:)
@@ -10073,6 +10131,9 @@ CONTAINS
     CALL parse_deck(deck_path, types, bodies, rod_types, rods, points, lines, sections, opts, channels, &
                     ErrStat, ErrMsg, failures=fails)
     IF (ErrStat /= 0) RETURN
+    CALL standalone_provenance(opts, lines, prov)
+    CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'init', prov_es, prov_em)
+    IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
     CALL deck_start_notes(lines, channels, opts, opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
     IF (ANY([(line_torsion_active(lines(li)), li=1, SIZE(lines))])) THEN
       IF (opts%has_tmax .AND. opts%tmax > CD_ZERO .AND. .NOT. opts%alpha_force_blend) THEN

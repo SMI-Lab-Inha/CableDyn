@@ -195,8 +195,9 @@ node outside it, at initialisation for the ``MD_Shared`` grid:
 The message gives the time and, line by line, the number of nodes outside the grid with the
 deepest and the shallowest of them. A node that leaves the grid during the run, as a line swings
 out with the platform, stops the run at that step. With ``waveGridCheck warn`` the message is a
-warning, given once per run (also after a restart), and the run continues with the boundary
-kinematics at those nodes.
+warning, given once per run (a restart from a checkpoint does not repeat it), and the run
+continues with the boundary kinematics at those nodes; the check goes on at every step for the
+provenance record (:ref:`outputs-provenance`).
 
 At initialisation CableDyn also checks the grid against the directions of the sea. A grid with
 ``NX = 2`` or ``NY = 2`` has three points along that axis, ``X_HalfWidth`` (or ``Y_HalfWidth``)

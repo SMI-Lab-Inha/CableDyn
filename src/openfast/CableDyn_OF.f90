@@ -142,6 +142,9 @@ MODULE CableDyn
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
    USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
    USE Waves, ONLY: WaveNumber
+   USE CableDyn_Provenance, ONLY: CD_Prov, CD_Prov_Write, CD_Fingerprint, CD_Fingerprint_Init, CD_Fingerprint_Add, &
+                                  CD_Fingerprint_Hex
+   USE CableDyn_Banner, ONLY: CD_Version
    USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_Hermite, &
                                     CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK
 
@@ -279,6 +282,8 @@ MODULE CableDyn
       ! TRUE once the warning that sampling nodes lie outside the SeaState wave-kinematics grid has
       ! been issued (OPTION waveGridCheck warn): one warning per run (check_wavefield_grid).
       LOGICAL                 :: grid_warned = .FALSE.
+      ! the coverage check flagged nodes on its last sample (fx_flag), warned or not
+      LOGICAL                 :: grid_flag_new = .FALSE.
       LOGICAL                 :: curr_grid_warned = .FALSE.   !< the dynamic current-field grid check has warned
       ! CHECKPOINT-RESTART identity: serial is the generation stamp minted at
       ! Init/rebuild and mirrored into other%restart_serial; t_commit is the time of the
@@ -327,6 +332,11 @@ MODULE CableDyn
       REAL(wp), ALLOCATABLE   :: nwk_val(:,:,:), nwk_der(:,:,:), nwk_x(:,:), nwk_xl(:,:)
       REAL(DbKi)              :: nwk_t = -1.0_DbKi, nwk_tl = -1.0_DbKi
       REAL(ReKi), ALLOCATABLE :: nwk_pos(:,:), nwk_dcv(:,:), nwk_dca(:,:)
+      ! the dropped variances of each node at its static position (velocity, acceleration; nwk_setup)
+      REAL(wp), ALLOCATABLE   :: nwk_drop(:,:)
+      ! the provenance record <root>.CD.provenance.json (prov_init, prov_note, prov_write)
+      TYPE(CD_Prov)           :: prov
+      CHARACTER(1024)         :: prov_path = ''
    END TYPE CD_OF_Instance
 
    TYPE(CD_OF_Instance), ALLOCATABLE, SAVE :: Inst(:)
@@ -1094,6 +1104,8 @@ CONTAINS
                          ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
+         ! the provenance record, before the guard's checks below can note lines in it
+         CALL prov_init( Inst(id), InitInp%WaveField, .TRUE., native_root )
          IF (Inst(id)%agg%host_wave_enabled .AND. .NOT. Inst(id)%nwk_on .AND. &
              InitInp%WaveField%WaveMod /= WaveMod_None) &
             CALL WrScr( '    CableDyn: the line wave kinematics are interpolated on the SeaState grid (WaterKin '// &
@@ -1113,6 +1125,7 @@ CONTAINS
          ! (the node-wise route reads no grid for the lines)
          IF (.NOT. Inst(id)%nwk_on) THEN
             CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
+            IF (ErrStat2 /= ErrID_None) CALL prov_note( Inst(id), 'resolution', 0.0_DbKi, .TRUE. )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
             IF (ErrStat >= AbortErrLev) RETURN
             CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
@@ -1569,6 +1582,9 @@ CONTAINS
             CALL WrScr( '    CableDyn: no deck OUTPUTS requested; no CableDyn result columns will be written.' )
          END IF
       END IF
+      ! the provenance record (written once the run is set up; route none without a SeaState field)
+      IF (LEN_TRIM(Inst(id)%prov_path) == 0) CALL prov_init( Inst(id), InitInp%WaveField, .FALSE., native_root )
+      CALL prov_write( Inst(id), 'init' )
 
    END SUBROUTINE CD_Init
 
@@ -1771,6 +1787,8 @@ CONTAINS
          CALL nwk_setup( Inst(id), p%WaveField, REAL(p%g, wp), '', ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
+         ! the provenance record, whose run state comes with the held fields below
+         CALL prov_init( Inst(id), p%WaveField, .TRUE., TRIM(p%RootName) )
       END IF
       ! the WriteOutput channel buffer (CalcOutput evaluates the deck channels into it
       ! every reporting step; Init sizes it from the aggregate's channel count)
@@ -1931,6 +1949,11 @@ CONTAINS
       ! instance of a fresh process): release their aggregates and workspaces.
       IF (old_id >= 1_IntKi .AND. old_id <= SIZE(Inst) .AND. old_id /= id) CALL release_instance( old_id )
       IF (stale_id > 0_IntKi) CALL release_instance( stale_id )
+      ! the provenance record of a run without SeaState fields (with them it was set up above and its
+      ! run state restored with the held fields); it says where the run restarted
+      IF (LEN_TRIM(Inst(id)%prov_path) == 0) CALL prov_init( Inst(id), p%WaveField, .FALSE., TRIM(p%RootName) )
+      Inst(id)%prov%has_restart = .TRUE.
+      Inst(id)%prov%restarted_from = REAL(other%t_commit, wp)
       ! adopt the restored identity (the OtherState is authoritative across the restart)
       Inst(id)%serial = other%restart_serial
       Inst(id)%t_commit = other%t_commit
@@ -2206,8 +2229,8 @@ CONTAINS
       REAL(SiKi)                :: wave_fv(3), wave_fa(3), wave_famcf(3)
       REAL(wp)                  :: profile_fv(3), steady_fv_wp(3), grid_z
       REAL(SiKi)                :: steady_fv(3), grid_fv(3), grid_weight
-      ! check_grid: the grid check runs on this sample (always under OPTION waveGridCheck error, the
-      ! default; until its one warning under warn). It reads the SeaState free-surface elevation
+      ! check_grid: the grid check runs on this sample (every sample: under OPTION waveGridCheck
+      ! warn, after its one warning, for the provenance record only). It reads the SeaState free-surface elevation
       ! as sampled at each node (inst_e%fx_zeta, kept also when the host waves are off and fx_wl
       ! takes the still-water level): SeaState's Wheeler stretching interpolates the current at
       ! the depth mapped with it.
@@ -2275,7 +2298,7 @@ CONTAINS
             CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(em), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
-      check_grid = .NOT. inst_e%grid_warned
+      check_grid = .TRUE.
       IF (timed) CALL SYSTEM_CLOCK(prof_c0, prof_rate)
       DO i = 1, inst_e%nfluid
          IF (.NOT. inst_e%agg%host_wave_enabled .AND. .NOT. inst_e%agg%host_current_enabled) THEN
@@ -2380,9 +2403,12 @@ CONTAINS
       ! Grid coverage: checked on the positions just sampled (with their free-surface
       ! elevations), at Init (the static equilibrium) and then every mooring step: to the end of
       ! the run, which it stops at the first node outside (OPTION waveGridCheck error, the
-      ! default), or until its one warning (waveGridCheck warn).
+      ! default), or warning once and then silently noting the nodes outside in the provenance
+      ! record (waveGridCheck warn), which is written at once when the check reports.
       IF (check_grid) THEN
+         inst_e%grid_flag_new = .FALSE.
          CALL check_wavefield_grid( inst_e, p%WaveField, t_sample, init_call, ErrStat2, ErrMsg2 )
+         IF (inst_e%grid_flag_new) CALL prov_note( inst_e, 'out_of_grid', t_sample, ErrStat2 /= ErrID_None )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
       END IF
@@ -2522,6 +2548,9 @@ CONTAINS
          END IF
       END DO
       IF (nout == 0_IntKi) RETURN
+      inst_e%grid_flag_new = .TRUE.
+      ! after its one warning (waveGridCheck warn) the check goes on for the provenance record only
+      IF (inst_e%grid_warned) RETURN
 
       ! the farthest node per direction, and the SeaState inputs that would cover it
       nin = 0_IntKi
@@ -2951,6 +2980,9 @@ CONTAINS
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(ErrMsg), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
+      IF (ALLOCATED(inst_e%nwk_drop)) DEALLOCATE (inst_e%nwk_drop)
+      ALLOCATE (inst_e%nwk_drop(2, nf))
+      inst_e%nwk_drop = 0.0_wp
       CALL GetNewUnit( un )
       OPEN (un, FILE=TRIM(report_file), STATUS='REPLACE', ACTION='WRITE', IOSTAT=ios)
       IF (ios /= 0) un = -1
@@ -2971,6 +3003,7 @@ CONTAINS
             z = nwk_eval_depth( inst_e%nwk, inst_e%fx_xyz(3, i), 0.0_wp )
             inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, z )
             CALL CD_NWK_Dropped( inst_e%nwk, inst_e%fx_xyz(3, i), inst_e%nwk_p(i), dv, da )
+            inst_e%nwk_drop(:, i) = [dv, da]
             pmin = MIN(pmin, inst_e%nwk_p(i))
             pmax = MAX(pmax, inst_e%nwk_p(i))
             dvmax = MAX(dvmax, dv)
@@ -3183,6 +3216,229 @@ CONTAINS
       inst_e%nwk_t = buf(k + 1)
       inst_e%nwk_tl = buf(k + 2)
    END SUBROUTINE nwk_unpack
+
+   SUBROUTINE prov_init( inst_e, wf, use_wf, root )
+      !! The provenance record of this instance (CableDyn_Provenance): the host, the wave route and
+      !! the sea as the SeaState field holds it, the grid on the grid route, and one entry per
+      !! deck line. SeaState keeps no WaveHs, WaveTp, seeds or input-file name in its field, so
+      !! those are null; the component fingerprint identifies the sea instead.
+      TYPE(CD_OF_Instance),      INTENT(INOUT) :: inst_e
+      TYPE(SeaSt_WaveFieldType), POINTER, INTENT(IN) :: wf
+      LOGICAL,                   INTENT(IN   ) :: use_wf
+      CHARACTER(*),              INTENT(IN   ) :: root
+      TYPE(CD_Fingerprint) :: fp
+      INTEGER(IntKi) :: i, n, nl, b, k
+      LOGICAL :: waves
+
+      inst_e%prov_path = TRIM(root)//'.provenance.json'
+      inst_e%prov = CD_Prov()
+      inst_e%prov%cabledyn_version = CD_Version()
+      inst_e%prov%host = 'openfast'
+      IF (inst_e%agg%n_turbines > 0) inst_e%prov%host = 'fast.farm'
+      waves = .FALSE.
+      IF (use_wf .AND. ASSOCIATED(wf)) waves = inst_e%agg%host_wave_enabled .AND. wf%WaveMod /= WaveMod_None
+      IF (waves) THEN
+         inst_e%prov%route = 'seastate_grid'
+         IF (inst_e%nwk_on) inst_e%prov%route = 'seastate_spectral'
+         inst_e%prov%has_wave_mod = .TRUE.
+         inst_e%prov%wave_mod = INT(wf%WaveMod)
+         inst_e%prov%has_dir = wf%WaveMod /= WaveMod_ExtFull
+         inst_e%prov%dir = REAL(wf%WaveDir, wp)
+         inst_e%prov%has_dir_mod = .TRUE.
+         inst_e%prov%dir_mod = MERGE(1, 0, wf%WaveMultiDir)
+         inst_e%prov%has_wave_dt = .TRUE.
+         inst_e%prov%wave_dt = REAL(wf%VolGridParams%delta(1), wp)
+         inst_e%prov%has_wave_tmax = .TRUE.
+         inst_e%prov%wave_tmax = REAL(wf%NStepWave, wp)*REAL(wf%VolGridParams%delta(1), wp)
+         inst_e%prov%has_depth = .TRUE.
+         inst_e%prov%depth = REAL(wf%EffWtrDpth, wp)
+         IF (inst_e%nwk_on) THEN
+            inst_e%prov%has_tol = .TRUE.
+            inst_e%prov%tol = inst_e%nwk%tol
+         END IF
+         IF (wf%WaveMod /= WaveMod_ExtFull .AND. ALLOCATED(wf%WaveElevC0) .AND. ALLOCATED(wf%WaveDirArr)) THEN
+            n = 0_IntKi
+            DO i = LBOUND(wf%WaveElevC0, 2) + 1, UBOUND(wf%WaveElevC0, 2)
+               IF (wf%WaveElevC0(1, i)**2 + wf%WaveElevC0(2, i)**2 > 0.0_SiKi) n = n + 1_IntKi
+            END DO
+            inst_e%prov%has_ncomp = .TRUE.
+            inst_e%prov%ncomp = INT(n)
+            IF (n > 0_IntKi) THEN
+               ! WaveElevC0 in storage order (re, im of component 0, 1, ...), WaveDirArr, WaveDOmega
+               CALL CD_Fingerprint_Init( fp )
+               CALL CD_Fingerprint_Add( fp, RESHAPE(wf%WaveElevC0, [SIZE(wf%WaveElevC0)]) )
+               CALL CD_Fingerprint_Add( fp, wf%WaveDirArr )
+               CALL CD_Fingerprint_Add( fp, [wf%WaveDOmega] )
+               inst_e%prov%fingerprint = CD_Fingerprint_Hex( fp )
+            END IF
+         END IF
+         IF (.NOT. inst_e%nwk_on) THEN
+            inst_e%prov%has_grid = .TRUE.
+            inst_e%prov%nx = INT((wf%VolGridParams%n(2) + 1_IntKi)/2_IntKi)
+            inst_e%prov%ny = INT((wf%VolGridParams%n(3) + 1_IntKi)/2_IntKi)
+            inst_e%prov%nz = INT(wf%VolGridParams%n(4))
+            inst_e%prov%x_half_width = -REAL(wf%VolGridParams%pZero(2), wp)
+            inst_e%prov%y_half_width = -REAL(wf%VolGridParams%pZero(3), wp)
+            inst_e%prov%z_depth = REAL(wf%GridDepth, wp)
+            inst_e%prov%grid_check = MERGE('warn ', 'error', inst_e%agg%wave_grid_warn)
+         END IF
+      END IF
+      ! one entry per deck line, with its sampling nodes and the variances its nodes dropped
+      nl = 0_IntKi
+      IF (ALLOCATED(inst_e%agg%line_obj_index)) nl = COUNT(inst_e%agg%line_obj_index > 0)
+      ALLOCATE (inst_e%prov%lines(nl))
+      k = 0_IntKi
+      IF (nl > 0_IntKi) THEN
+         DO i = 1, SIZE(inst_e%agg%line_obj_index)
+            IF (inst_e%agg%line_obj_index(i) < 1) CYCLE
+            k = k + 1_IntKi
+            inst_e%prov%lines(k)%id = INT(i)
+            ALLOCATE (inst_e%prov%lines(k)%flags(0))
+            b = prov_line_block( inst_e%agg, INT(i, IntKi) )
+            IF (b > 0_IntKi .AND. ALLOCATED(inst_e%agg%fl_off)) THEN
+               inst_e%prov%lines(k)%n_nodes = inst_e%agg%fl_off(b + 1) - inst_e%agg%fl_off(b)
+               IF (inst_e%nwk_on .AND. ALLOCATED(inst_e%nwk_drop) .AND. inst_e%prov%has_tol) THEN
+                  inst_e%prov%lines(k)%has_drop = .TRUE.
+                  inst_e%prov%lines(k)%drop_v_max = MAXVAL(inst_e%nwk_drop(1, inst_e%agg%fl_off(b) + 1: &
+                                                                              inst_e%agg%fl_off(b + 1)))
+                  inst_e%prov%lines(k)%drop_a_max = MAXVAL(inst_e%nwk_drop(2, inst_e%agg%fl_off(b) + 1: &
+                                                                              inst_e%agg%fl_off(b + 1)))
+               END IF
+            END IF
+         END DO
+      END IF
+   END SUBROUTINE prov_init
+
+   PURE INTEGER(IntKi) FUNCTION prov_line_block( agg, line_id ) RESULT(b)
+      !! The fluid block (CD_AGG_GetFluidNodePositions) of deck line line_id; 0 when it has none.
+      TYPE(CD_AGG_ModuleType), INTENT(IN) :: agg
+      INTEGER(IntKi),          INTENT(IN) :: line_id
+      b = 0_IntKi
+      IF (.NOT. (ALLOCATED(agg%line_obj_index) .AND. ALLOCATED(agg%line_is_cable))) RETURN
+      IF (line_id < 1 .OR. line_id > SIZE(agg%line_obj_index)) RETURN
+      IF (agg%line_obj_index(line_id) < 1) RETURN
+      b = agg%line_obj_index(line_id)
+      IF (agg%line_is_cable(line_id)) b = agg%fl_nlines + b
+   END FUNCTION prov_line_block
+
+   SUBROUTINE prov_note( inst_e, kind, t_event, write_now )
+      !! Record in the provenance record the lines whose sampling nodes the wave-grid guard just
+      !! flagged (inst_e%fx_flag): kind 'out_of_grid' (with the time, the count and the deepest and
+      !! shallowest flagged node) or 'resolution' (the flag "grid_coarse_across_waves"). The record
+      !! is rewritten at once when write_now (the guard reported: a run it stops still leaves the
+      !! record), else at the end of the run.
+      TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
+      CHARACTER(*),         INTENT(IN   ) :: kind
+      REAL(DbKi),           INTENT(IN   ) :: t_event
+      LOGICAL,              INTENT(IN   ) :: write_now
+      INTEGER(IntKi) :: k, b, i, n
+      CHARACTER(64), ALLOCATABLE :: grown(:)
+      IF (.NOT. ALLOCATED(inst_e%prov%lines) .OR. .NOT. ALLOCATED(inst_e%fx_flag)) RETURN
+      DO k = 1, SIZE(inst_e%prov%lines)
+         b = prov_line_block( inst_e%agg, INT(inst_e%prov%lines(k)%id, IntKi) )
+         IF (b < 1_IntKi .OR. .NOT. ALLOCATED(inst_e%agg%fl_off)) CYCLE
+         n = 0_IntKi
+         ASSOCIATE (ln => inst_e%prov%lines(k))
+            DO i = inst_e%agg%fl_off(b) + 1, MIN(inst_e%agg%fl_off(b + 1), inst_e%nfluid)
+               IF (.NOT. inst_e%fx_flag(i)) CYCLE
+               n = n + 1_IntKi
+               IF (kind == 'out_of_grid') THEN
+                  IF (.NOT. ln%has_oog) THEN
+                     ln%has_oog = .TRUE.
+                     ln%oog_first_time = REAL(t_event, wp)
+                     ln%oog_deepest = inst_e%fx_xyz(:, i)
+                     ln%oog_shallowest = inst_e%fx_xyz(:, i)
+                  END IF
+                  IF (inst_e%fx_xyz(3, i) < ln%oog_deepest(3)) ln%oog_deepest = inst_e%fx_xyz(:, i)
+                  IF (inst_e%fx_xyz(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_xyz(:, i)
+               END IF
+            END DO
+            IF (n > 0_IntKi .AND. kind == 'out_of_grid') ln%oog_n_nodes_max = MAX(ln%oog_n_nodes_max, INT(n))
+            IF (n > 0_IntKi .AND. kind == 'resolution') THEN
+               IF (.NOT. ANY(ln%flags == 'grid_coarse_across_waves')) THEN
+                  ALLOCATE (grown(SIZE(ln%flags) + 1))
+                  grown(1:SIZE(ln%flags)) = ln%flags
+                  grown(SIZE(grown)) = 'grid_coarse_across_waves'
+                  CALL MOVE_ALLOC(grown, ln%flags)
+               END IF
+            END IF
+         END ASSOCIATE
+      END DO
+      IF (write_now) CALL prov_write( inst_e, 'init' )
+   END SUBROUTINE prov_note
+
+   PURE INTEGER(IntKi) FUNCTION prov_mirror_size( inst_e ) RESULT(n)
+      !! The run state of the provenance record carried in the OtherState after the node-wise cache
+      !! (save_held_fluid), so that a restarted run reports what the uninterrupted one does: the
+      !! coverage check's one-warning flag, then per line the out-of-grid record, the resolution
+      !! flag and the dropped-variance maxima.
+      TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
+      n = 1_IntKi
+      IF (ALLOCATED(inst_e%prov%lines)) n = n + 13_IntKi*SIZE(inst_e%prov%lines)
+   END FUNCTION prov_mirror_size
+
+   SUBROUTINE prov_pack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(IN   ) :: inst_e
+      REAL(DbKi),           INTENT(INOUT) :: buf(:)
+      INTEGER(IntKi) :: k, j
+      buf(1) = MERGE(1.0_DbKi, 0.0_DbKi, inst_e%grid_warned)
+      IF (.NOT. ALLOCATED(inst_e%prov%lines)) RETURN
+      DO k = 1, SIZE(inst_e%prov%lines)
+         j = 1_IntKi + 13_IntKi*(k - 1_IntKi)
+         ASSOCIATE (ln => inst_e%prov%lines(k))
+            buf(j + 1) = MERGE(1.0_DbKi, 0.0_DbKi, ln%has_oog)
+            buf(j + 2) = REAL(ln%oog_n_nodes_max, DbKi)
+            buf(j + 3) = REAL(ln%oog_first_time, DbKi)
+            buf(j + 4:j + 6) = REAL(ln%oog_deepest, DbKi)
+            buf(j + 7:j + 9) = REAL(ln%oog_shallowest, DbKi)
+            buf(j + 10) = 0.0_DbKi
+            IF (ALLOCATED(ln%flags)) THEN
+               IF (ANY(ln%flags == 'grid_coarse_across_waves')) buf(j + 10) = 1.0_DbKi
+            END IF
+            buf(j + 11) = MERGE(1.0_DbKi, 0.0_DbKi, ln%has_drop)
+            buf(j + 12) = REAL(ln%drop_v_max, DbKi)
+            buf(j + 13) = REAL(ln%drop_a_max, DbKi)
+         END ASSOCIATE
+      END DO
+   END SUBROUTINE prov_pack
+
+   SUBROUTINE prov_unpack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
+      REAL(DbKi),           INTENT(IN   ) :: buf(:)
+      INTEGER(IntKi) :: k, j
+      inst_e%grid_warned = buf(1) > 0.5_DbKi
+      IF (.NOT. ALLOCATED(inst_e%prov%lines)) RETURN
+      DO k = 1, SIZE(inst_e%prov%lines)
+         j = 1_IntKi + 13_IntKi*(k - 1_IntKi)
+         ASSOCIATE (ln => inst_e%prov%lines(k))
+            ln%has_oog = buf(j + 1) > 0.5_DbKi
+            ln%oog_n_nodes_max = NINT(buf(j + 2))
+            ln%oog_first_time = REAL(buf(j + 3), wp)
+            ln%oog_deepest = REAL(buf(j + 4:j + 6), wp)
+            ln%oog_shallowest = REAL(buf(j + 7:j + 9), wp)
+            IF (ALLOCATED(ln%flags)) DEALLOCATE (ln%flags)
+            IF (buf(j + 10) > 0.5_DbKi) THEN
+               ln%flags = [CHARACTER(64) :: 'grid_coarse_across_waves']
+            ELSE
+               ALLOCATE (ln%flags(0))
+            END IF
+            ln%has_drop = buf(j + 11) > 0.5_DbKi
+            ln%drop_v_max = REAL(buf(j + 12), wp)
+            ln%drop_a_max = REAL(buf(j + 13), wp)
+         END ASSOCIATE
+      END DO
+   END SUBROUTINE prov_unpack
+
+   SUBROUTINE prov_write( inst_e, status )
+      !! Write the provenance record; a failure is reported on the screen and does not stop the run.
+      TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
+      CHARACTER(*),         INTENT(IN) :: status
+      INTEGER :: es
+      CHARACTER(1024) :: em
+      IF (LEN_TRIM(inst_e%prov_path) == 0) RETURN
+      CALL CD_Prov_Write( inst_e%prov, TRIM(inst_e%prov_path), status, es, em )
+      IF (es /= 0) CALL WrScr( '   CableDyn: '//TRIM(em)//'.' )
+   END SUBROUTINE prov_write
 
    SUBROUTINE note_seastate_deep_interval( inst_e, wf )
       !! Say at initialisation, once per run (a restart rebuilds without passing here), when the
@@ -3592,19 +3848,22 @@ CONTAINS
       !! restart serves its loads from the same fields (restore_held_fluid).
       TYPE(CD_OF_Instance),     INTENT(IN   ) :: inst_e
       TYPE(CD_OtherStateType),  INTENT(INOUT) :: other
-      INTEGER(IntKi) :: nf, nn
+      INTEGER(IntKi) :: nf, nn, np
       nf = inst_e%nfluid
-      ! the node-wise route (WaterKin SEASTATE_SPECTRAL) appends its cache
+      ! the node-wise route (WaterKin SEASTATE_SPECTRAL) appends its cache, then the provenance
+      ! record its run state
       nn = nwk_mirror_size( inst_e )
+      np = prov_mirror_size( inst_e )
       IF (ALLOCATED(other%fluid_held)) THEN
-         IF (SIZE(other%fluid_held) /= 8*nf + nn) DEALLOCATE (other%fluid_held)
+         IF (SIZE(other%fluid_held) /= 8*nf + nn + np) DEALLOCATE (other%fluid_held)
       END IF
-      IF (.NOT. ALLOCATED(other%fluid_held)) ALLOCATE (other%fluid_held(8*nf + nn))
+      IF (.NOT. ALLOCATED(other%fluid_held)) ALLOCATE (other%fluid_held(8*nf + nn + np))
       other%fluid_held(1:3*nf) = RESHAPE(REAL(inst_e%fx_vel, DbKi), [3*nf])
       other%fluid_held(3*nf + 1:6*nf) = RESHAPE(REAL(inst_e%fx_acc, DbKi), [3*nf])
       other%fluid_held(6*nf + 1:7*nf) = REAL(inst_e%fx_wl, DbKi)
       other%fluid_held(7*nf + 1:8*nf) = REAL(inst_e%fx_pd, DbKi)
       IF (nn > 0_IntKi) CALL nwk_pack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
+      CALL prov_pack( inst_e, other%fluid_held(8*nf + nn + 1:8*nf + nn + np) )
    END SUBROUTINE save_held_fluid
 
    SUBROUTINE restore_held_fluid( inst_e, other, restored, ErrStat, ErrMsg )
@@ -3616,16 +3875,18 @@ CONTAINS
       LOGICAL,                  INTENT(  OUT) :: restored
       INTEGER(IntKi),           INTENT(  OUT) :: ErrStat
       CHARACTER(*),             INTENT(  OUT) :: ErrMsg
-      INTEGER(IntKi) :: nf, es, nn
+      INTEGER(IntKi) :: nf, es, nn, np
       CHARACTER(ErrMsgLen) :: em
       ErrStat = ErrID_None
       ErrMsg = ''
       restored = .FALSE.
       nf = inst_e%nfluid
       nn = nwk_mirror_size( inst_e )
+      np = prov_mirror_size( inst_e )
       IF (.NOT. ALLOCATED(other%fluid_held)) RETURN
-      IF (SIZE(other%fluid_held) /= 8*nf + nn) RETURN
+      IF (SIZE(other%fluid_held) /= 8*nf + nn + np) RETURN
       IF (nn > 0_IntKi) CALL nwk_unpack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
+      CALL prov_unpack( inst_e, other%fluid_held(8*nf + nn + 1:8*nf + nn + np) )
       inst_e%fx_vel = RESHAPE(REAL(other%fluid_held(1:3*nf), wp), [3, nf])
       inst_e%fx_acc = RESHAPE(REAL(other%fluid_held(3*nf + 1:6*nf), wp), [3, nf])
       inst_e%fx_wl = REAL(other%fluid_held(6*nf + 1:7*nf), wp)
@@ -4289,6 +4550,12 @@ CONTAINS
       IF (ALLOCATED(Inst)) THEN
          IF (m%CDInst >= 1 .AND. m%CDInst <= SIZE(Inst)) THEN
             IF (Inst(m%CDInst)%active) THEN
+               ! the provenance record: complete, or stopped when the run ended on an error
+               IF (m%HostComplete) THEN
+                  CALL prov_write( Inst(m%CDInst), 'complete' )
+               ELSE
+                  CALL prov_write( Inst(m%CDInst), 'stopped' )
+               END IF
                ! The range graphs cover the whole run, so a run that ended on an error writes none
                ! (as the standalone driver, which writes them on completion). The glue comes here
                ! after an abort too, so the host says which it was (m%HostComplete): a run can also
@@ -6216,6 +6483,9 @@ CONTAINS
                                                    Inst(k)%nwk_dcv, Inst(k)%nwk_dca)
       CALL CD_NWK_End( Inst(k)%nwk )
       Inst(k)%nwk_on = .FALSE.
+      IF (ALLOCATED(Inst(k)%nwk_drop)) DEALLOCATE (Inst(k)%nwk_drop)
+      Inst(k)%prov_path = ''
+      IF (ALLOCATED(Inst(k)%prov%lines)) DEALLOCATE (Inst(k)%prov%lines)
       Inst(k)%use_extfluid = .FALSE.
       Inst(k)%nfluid = 0
       Inst(k)%grid_warned = .FALSE.

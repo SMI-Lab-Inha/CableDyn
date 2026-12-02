@@ -421,6 +421,7 @@ add_library(cabledyn_obj OBJECT
   src/CableDyn_LoadPredictor.f90
   src/CableDyn_WaveGrid.f90
   src/CableDyn_PathIO.f90
+  src/CableDyn_Provenance.f90
   src/CableDyn_Banner.f90
   src/CableDyn_Linalg.f90
   src/CableDyn_AD.f90
@@ -1313,6 +1314,14 @@ target_link_libraries(test_wave_nodewise PRIVATE cabledyn_core)
 add_test(NAME wave_nodewise COMMAND test_wave_nodewise)
 set_tests_properties(wave_nodewise PROPERTIES LABELS "fortran;unit;openfast")
 
+# The provenance record <root>[.CD].provenance.json: the FNV-1a component fingerprint against
+# reference values, nulls, seeds, line entries and the one-step replacement.
+add_executable(test_provenance tests/test_provenance.f90)
+target_link_libraries(test_provenance PRIVATE cabledyn_core)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
+add_test(NAME provenance COMMAND test_provenance WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
+set_tests_properties(provenance PROPERTIES LABELS "fortran;unit")
+
 # The same deck initialises without a static compression/mesh note: the touchdown
 # contact kink is element-local, the smoothed element-mean axial force is tensile.
 add_executable(test_flagship_compression_note tests/test_flagship_compression_note.f90)
@@ -2167,6 +2176,17 @@ if(Python3_Interpreter_FOUND)
                    --output ${CMAKE_BINARY_DIR}/body_rod_numbering)
   set_tests_properties(body_rod_numbering PROPERTIES
     LABELS "python;driver;integration;dynamic"
+    TIMEOUT 600
+    ENVIRONMENT "${_cabledyn_python_test_environment}")
+
+  # The standalone provenance record: valid JSON of schema 1 for a still-water deck, a JONSWAP deck
+  # and a run that fails after parsing.
+  add_test(NAME provenance_sidecar
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_provenance_sidecar.py
+                   --exe $<TARGET_FILE:cabledyn>
+                   --output ${CMAKE_BINARY_DIR}/provenance_sidecar)
+  set_tests_properties(provenance_sidecar PROPERTIES
+    LABELS "python;driver;integration"
     TIMEOUT 600
     ENVIRONMENT "${_cabledyn_python_test_environment}")
 
