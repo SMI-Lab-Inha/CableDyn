@@ -6,9 +6,11 @@
 For every log (files, or folders searched for *.log; standard library only) it reports the wave
 route the run took (SeaState grid or WaterKin SEASTATE_SPECTRAL), whether the run ended normally or
 stopped, and, per line, the guard's findings: nodes outside the SeaState grid (count, time, deepest
-and shallowest node) and the NX or NY = 2 resolution stop or warning. A provenance record
-(<root>.CD.provenance.json) beside a log is read too and preferred for the per-line findings: under
-waveGridCheck warn the log shows only the first warning, the record the whole run.
+and shallowest node) and the NX or NY = 2 resolution stop or warning. The provenance record of the
+same run is read too and preferred for the per-line findings (under waveGridCheck warn the log shows
+only the first warning, the record the whole run): <stem>.CD.provenance.json (or .FarmCD.) for a
+log named after the run's root, else the only record in the log's folder unless another log there
+is named after its root.
 
 usage: cabledyn_logscan.py <log or folder>... [--csv out.csv]
 exit code: 0 when no run has a guard finding, 1 when one has, 2 when no log was found.
@@ -74,21 +76,27 @@ def scan(path: Path) -> dict[str, object]:
                     line.setdefault("shallowest", entry.group(4) or entry.group(3))
                 else:
                     line["resolution"] = "grid_coarse_across_waves"
-    # the provenance record, when the run left one beside its log
-    for record_path in sorted(path.parent.glob("*.CD.provenance.json")) + sorted(
-            path.parent.glob("*.FarmCD.provenance.json")):
+    # the provenance record of this run, when it left one beside its log
+    record_path = record_for(path)
+    record = None
+    if record_path is not None:
         try:
             record = json.loads(record_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            continue
+            record = None
+    if isinstance(record, dict):
         run["record"] = str(record_path)
         run["record_status"] = record.get("status")
         waves = record.get("waves") or {}
         if run["route"] == "unknown" and waves.get("route"):
             # a restarted run does not repeat the route line of its initialisation
             run["route"] = waves["route"]
-        for entry in record.get("lines", []):
-            line = lines.setdefault(int(entry["id"]), {})
+        for entry in record.get("lines") or []:
+            try:
+                lid = int(entry["id"])
+            except (KeyError, TypeError, ValueError):
+                continue  # a line entry without a usable id
+            line = lines.setdefault(lid, {})
             oog = entry.get("out_of_grid")
             if oog:
                 line["outside_nodes"] = oog.get("n_nodes_max")
@@ -100,9 +108,32 @@ def scan(path: Path) -> dict[str, object]:
             if entry.get("dropped_acceleration_variance_max") is not None:
                 line["dropped_vel_var"] = entry["dropped_velocity_variance_max"]
                 line["dropped_acc_var"] = entry["dropped_acceleration_variance_max"]
-        break
     run["lines"] = lines
     return run
+
+
+RECORD_SUFFIXES = (".CD.provenance.json", ".FarmCD.provenance.json")
+
+
+def record_for(log: Path) -> Path | None:
+    """The provenance record of the run a log belongs to: <stem>.CD.provenance.json (or
+    .FarmCD.) when the log is named after the run's root; else the only record in the folder,
+    unless another log there is named after its root (that record is that log's). None when
+    neither holds: a log of another run never takes a record."""
+    for suffix in RECORD_SUFFIXES:
+        named = log.with_name(log.stem + suffix)
+        if named.is_file():
+            return named
+    records = [p for suffix in RECORD_SUFFIXES for p in sorted(log.parent.glob("*" + suffix))]
+    if len(records) != 1:
+        return None
+    root = records[0].name
+    for suffix in RECORD_SUFFIXES:
+        if root.endswith(suffix):
+            root = root[: -len(suffix)]
+    if any(other.stem == root for other in log.parent.glob("*.log")):
+        return None
+    return records[0]
 
 
 def main(argv: list[str] | None = None) -> int:

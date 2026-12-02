@@ -156,6 +156,28 @@ def main() -> int:
     check(run["ended"] == "normally" and run["route"] == "none" and run.get("record_status") == "complete",
           f"a FAST.Farm log and its record: {run}")
     check(scan.main([str(farm_dir)]) == 0, "the scanner exits 0 without a guard finding")
+    # two runs in one folder: each log takes its own record, never the other's
+    two_dir = out / "two_runs"
+    two_dir.mkdir(parents=True, exist_ok=True)
+    clean = " CableDyn initialization completed.\n OpenFAST terminated normally.\n"
+    (two_dir / "A.log").write_text(clean, encoding="utf-8")
+    (two_dir / "B.log").write_text(clean, encoding="utf-8")
+    (two_dir / "A.CD.provenance.json").write_text(json.dumps(
+        {"status": "complete", "lines": [{"id": 1, "out_of_grid": None, "resolution_flags": []}]}), encoding="utf-8")
+    (two_dir / "B.CD.provenance.json").write_text(json.dumps(record), encoding="utf-8")
+    run = scan.scan(two_dir / "A.log")
+    check(run.get("record", "").endswith("A.CD.provenance.json") and "outside_nodes" not in run["lines"].get(1, {})
+          and 7 not in run["lines"], f"a log takes the record of its own run: {run}")
+    check(scan.main([str(two_dir / "A.log")]) == 0, "a clean run beside a stopped one exits 0")
+    # one record and a log named after another root: not taken; a line entry without an id is skipped
+    other_dir = out / "other_run"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    (other_dir / "A.log").write_text(clean, encoding="utf-8")
+    (other_dir / "B.log").write_text(clean, encoding="utf-8")
+    (other_dir / "B.CD.provenance.json").write_text(json.dumps(
+        {"status": "complete", "lines": [{"out_of_grid": None}, {"id": 2, "out_of_grid": None}]}), encoding="utf-8")
+    check("record" not in scan.scan(other_dir / "A.log"), "another run's record is not taken")
+    check(scan.scan(other_dir / "B.log").get("record_status") == "complete", "a line entry without an id is skipped")
 
     if failures:
         print("FAIL: " + "; ".join(failures))

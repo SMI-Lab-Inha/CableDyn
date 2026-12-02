@@ -340,9 +340,11 @@ memory at once.
 
 ``integration/openfast/cabledyn_logscan.py <logs or folders>`` reads OpenFAST logs (``*.log`` in
 a folder) and reports for each run its wave route, whether it ended normally or stopped, and per
-line the guard's findings; it reads the provenance record beside a log (:ref:`outputs-provenance`)
-when there is one, which under ``waveGridCheck warn`` covers the whole run where the log shows
-only the first warning. ``--csv`` writes one row per run and line.
+line the guard's findings; it reads the provenance record of the same run
+(:ref:`outputs-provenance`), which under ``waveGridCheck warn`` covers the whole run where the log
+shows only the first warning: the record named after the log (``run.log`` and
+``run.CD.provenance.json``), else the only record in the log's folder unless another log there is
+named after it. ``--csv`` writes one row per run and line.
 
 Run and confirm
 ---------------
