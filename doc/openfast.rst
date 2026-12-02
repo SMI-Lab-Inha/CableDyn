@@ -297,6 +297,44 @@ interpolation and the truncation are in :ref:`theory-nodewise-waves`.
   restarted run continues as the uninterrupted one. SeaState linearises only in still water, where
   the route has nothing to evaluate.
 
+Checking a case before it runs, and its logs after
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``integration/openfast/cabledyn_preflight.py <case.fst>`` (Python, standard library only) reads
+the ``.fst``, its SeaState and HydroDyn files and the CableDyn deck, and reports before the run:
+
+* whether the end points of every line and the hull's Morison joints lie inside the SeaState
+  grid, with a margin for the platform motion (``--margin``, 20 m by default);
+* whether the grid has ``NX`` or ``NY`` = 2 under a sea that varies along that axis (the
+  wave-grid guard stops such a run), and, for the shortest wavelength that matters (the highest
+  frequency up to ``WvHiCOff`` whose spectral density is at least 1 % of the peak), how much of
+  its amplitude the grid keeps midway between grid points along each axis;
+* the memory SeaState stores for its grid and its start-up peak;
+* whether ``SEASTATE_SPECTRAL`` can take the case, and, for that route, a hull-only grid: the
+  hull's Morison joints plus the margin, at a tenth of the shortest wavelength at the deepest
+  joint, with its memory. Without Morison members the hull reads no grid (the WAMIT excitation
+  with ``ExctnDisp = 0`` is built from the wave components) and the smallest grid serves.
+
+It exits with 1 when the run would stop. The check uses the line end points, so a line's sag
+between them is judged by its deeper end; the guard in the run tests every node at every step.
+
+**Memory.** SeaState stores, for each of the ``NStepWave + 1`` wave steps (``NStepWave`` is
+``WaveTMax/WaveDT`` rounded up to an even number), at each of the (2 ``NX`` − 1)(2 ``NY`` − 1)
+``NZ`` grid points, the velocity and acceleration (3 values each) and the dynamic pressure, three
+more values with MacCamy-Fuchs (``MCFD > 0``), and at each of the (2 ``NX`` − 1)(2 ``NY`` − 1)
+surface points the elevation, the seven extrapolation derivatives with ``WaveStMod = 2``, and the
+elevation spectrum (2 (``NStepWave``/2 + 1) values), all in single precision (4 bytes). Its peak
+while it builds the grid is about 3 times the stored arrays: the slope of the measured peak
+working set against the stored arrays of four grids of 21 MB to 270 MB is 2.95 (gfortran build of
+OpenFAST 2895884). Several runs started together can therefore need three times their steady
+memory at once.
+
+``integration/openfast/cabledyn_logscan.py <logs or folders>`` reads OpenFAST logs (``*.log`` in
+a folder) and reports for each run its wave route, whether it ended normally or stopped, and per
+line the guard's findings; it reads the provenance record beside a log (:ref:`outputs-provenance`)
+when there is one, which under ``waveGridCheck warn`` covers the whole run where the log shows
+only the first warning. ``--csv`` writes one row per run and line.
+
 Run and confirm
 ---------------
 

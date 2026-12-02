@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jae Hoon Seo, SMI Lab, Inha University
+"""Pre-flight check of a coupled CableDyn case (CompMooring = 5) before it runs.
+
+Reads the OpenFAST .fst, its SeaState and HydroDyn files and the CableDyn deck (standard library
+only), and reports, per line and for the hull:
+
+* coverage: whether the line end points, and the hull's Morison joints, lie inside the SeaState
+  grid in x, y and depth (with a margin for the platform motion, --margin);
+* resolution: NX or NY = 2 under waves that vary along that axis (the wave-grid guard stops such a
+  run), and the grid spacing against the shortest wavelength that matters, with the amplitude
+  SeaState's Catmull-Rom interpolation keeps midway between grid points,
+  9/8 cos(phi/2) - 1/8 cos(3 phi/2), phi = 2 pi spacing/wavelength;
+* memory: the arrays SeaState stores for its grid and the start-up peak (stored memory times the
+  measured peak ratio, --peak-ratio);
+* the wave route: the deck's WaterKin, and whether WaterKin SEASTATE_SPECTRAL can take the case
+  (what it refuses: second-order kinematics, WaveMod 6, WvCrntMod 1 or 2, CurrMod 2);
+* a hull-only grid for the spectral route: half-widths over the hull joints plus the margin, a
+  spacing of a tenth of the shortest wavelength, and its memory.
+
+The line positions are the end points of each line (its points in the deck; Coupled points at the
+platform's reference pose), so a line's sag between them is judged by its deepest end and the
+seabed. Run CableDyn for the exact check: the guard tests every node at every step.
+
+usage: cabledyn_preflight.py <case.fst> [--margin M] [--peak-ratio R] [--json out.json]
+exit code: 0 when nothing stops the run, 1 when the wave-grid guard would stop it, 2 on bad input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+G = 9.80665
+# start-up peak of SeaState over its stored grid arrays: the slope of the peak working set against
+# the stored arrays of four grids of 21 to 270 MB (2.95, gfortran build of OpenFAST 2895884; see
+# doc/openfast.rst), rounded up
+PEAK_RATIO = 3.0
+BYTES = 4  # SeaState stores its grid in single precision
+
+
+def values(path: Path) -> dict[str, str]:
+    """The `value key` rows of an OpenFAST input file (first token, second token)."""
+    out: dict[str, str] = {}
+    for line in path.read_text(encoding="latin-1").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and not line.lstrip().startswith(("!", "#", "-")):
+            out.setdefault(parts[1], parts[0].strip('"'))
+    return out
+
+
+def number(raw: str | None, default: float) -> float:
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Deck:
+    points: dict[int, tuple[str, float, float, float]] = field(default_factory=dict)
+    lines: dict[int, tuple[int, int]] = field(default_factory=dict)
+    options: dict[str, str] = field(default_factory=dict)
+
+
+def read_deck(path: Path) -> Deck:
+    """POINTS, LINES and OPTIONS of a CableDyn deck (the rows the check needs)."""
+    deck = Deck()
+    section = ""
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#")[0].split("!")[0].strip()
+        if not line:
+            continue
+        if line.startswith("---"):
+            title = line.strip("- ").upper()
+            section = "POINTS" if "POINT" in title else "LINES" if title.startswith("LINES") else (
+                "OPTIONS" if "OPTIONS" in title else title
+            )
+            continue
+        parts = line.split()
+        if section == "POINTS" and parts[0].isdigit() and len(parts) >= 5:
+            try:
+                deck.points[int(parts[0])] = (parts[1], float(parts[2]), float(parts[3]), float(parts[4]))
+            except ValueError:
+                continue
+        elif section == "LINES" and parts[0].isdigit() and len(parts) >= 3:
+            try:
+                deck.lines[int(parts[0])] = (int(parts[1]), int(parts[2]))
+            except ValueError:
+                continue
+        elif section == "OPTIONS" and len(parts) >= 2:
+            deck.options[parts[1].lower()] = parts[0].strip('"')
+    return deck
+
+
+def hull_joints(path: Path) -> list[tuple[float, float, float]]:
+    """The Morison member joints of a HydroDyn input file (the table after NJoints)."""
+    rows = path.read_text(encoding="latin-1").splitlines()
+    for i, row in enumerate(rows):
+        parts = row.split()
+        if len(parts) >= 2 and parts[1] == "NJoints":
+            n = int(float(parts[0]))
+            joints = []
+            for data in rows[i + 3 : i + 3 + n]:
+                cols = data.split()
+                joints.append((float(cols[1]), float(cols[2]), float(cols[3])))
+            return joints
+    return []
+
+
+def wavenumber(omega: float, depth: float) -> float:
+    k = omega * omega / G
+    for _ in range(60):
+        th = math.tanh(k * depth)
+        k -= (G * k * th - omega * omega) / (G * th + G * k * depth * (1.0 - th * th))
+    return k
+
+
+def jonswap(omega: float, hs: float, tp: float, gamma: float) -> float:
+    wp = 2.0 * math.pi / tp
+    sigma = 0.07 if omega <= wp else 0.09
+    shape = math.exp(-0.5 * ((omega - wp) / (sigma * wp)) ** 2)
+    return (5.0 / 16.0) * hs * hs * wp**4 / omega**5 * math.exp(-1.25 * (wp / omega) ** 4) * gamma**shape
+
+
+def shortest_wavelength(ss: dict[str, str], depth: float, z: float) -> float | None:
+    """The shortest wavelength that matters at depth z: the highest frequency (up to WvHiCOff)
+    whose spectral density there, S(omega) exp(2 k z), is at least 1 % of the peak density."""
+    mod = ss.get("WaveMod", "0")
+    if mod.startswith("0") or mod.startswith("6"):
+        return None
+    hs = number(ss.get("WaveHs"), 0.0)
+    tp = number(ss.get("WaveTp"), 0.0)
+    hi = number(ss.get("WvHiCOff"), 2.0 * math.pi)
+    if mod.startswith("1"):
+        return 2.0 * math.pi / wavenumber(2.0 * math.pi / tp, depth) if tp > 0.0 else None
+    if hs <= 0.0 or tp <= 0.0:
+        return None
+    gamma = number(ss.get("WavePkShp"), 3.3)
+    omegas = [0.05 + 0.005 * i for i in range(2000) if 0.05 + 0.005 * i <= hi]
+    dens = [jonswap(w, hs, tp, gamma) * math.exp(2.0 * wavenumber(w, depth) * min(z, 0.0)) for w in omegas]
+    peak = max(dens) if dens else 0.0
+    if peak <= 0.0:
+        return None
+    top = max(w for w, d in zip(omegas, dens) if d >= 0.01 * peak)
+    return 2.0 * math.pi / wavenumber(top, depth)
+
+
+def kept_amplitude(spacing: float, wavelength: float) -> float:
+    """Catmull-Rom midway between grid points spaced `spacing` on a sinusoid of `wavelength`."""
+    phi = 2.0 * math.pi * spacing / wavelength
+    return 9.0 / 8.0 * math.cos(phi / 2.0) - 1.0 / 8.0 * math.cos(1.5 * phi)
+
+
+def grid_memory(nx: int, ny: int, nz: int, nsteps: int, stmod: int, mcf: bool) -> float:
+    """Bytes SeaState stores for its grid: velocity and acceleration (3 each), dynamic pressure,
+    MacCamy-Fuchs acceleration (3) when used, the surface elevation and its spectrum, and the
+    surface derivatives of extrapolation stretching (7)."""
+    vol = (2 * nx - 1) * (2 * ny - 1) * nz
+    srf = (2 * nx - 1) * (2 * ny - 1)
+    per_step = vol * (7 + (3 if mcf else 0)) + srf * (1 + (7 if stmod == 2 else 0))
+    return float(BYTES) * (per_step * (nsteps + 1) + srf * 2 * (nsteps // 2 + 1))
+
+
+def along(direction: float, axis: int) -> bool:
+    d = direction % 180.0
+    return (d <= 1e-4 or d >= 180.0 - 1e-4) if axis == 1 else abs(d - 90.0) <= 1e-4
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("fst", type=Path)
+    parser.add_argument("--margin", type=float, default=20.0, help="platform motion margin (m)")
+    parser.add_argument("--peak-ratio", type=float, default=PEAK_RATIO)
+    parser.add_argument("--json", type=Path)
+    args = parser.parse_args(argv)
+    fst = args.fst
+    try:
+        f = values(fst)
+        ss_path = fst.parent / f["SeaStFile"]
+        hd_path = fst.parent / f["HydroFile"]
+        deck_path = fst.parent / f["MooringFile"]
+        ss = values(ss_path)
+        deck = read_deck(deck_path)
+    except (KeyError, OSError) as error:
+        print(f"cannot read the case: {error}")
+        return 2
+    depth = number(ss.get("WtrDpth"), number(f.get("WtrDpth"), 0.0))
+    msl = number(ss.get("MSL2SWL"), number(f.get("MSL2SWL"), 0.0))
+    eff = depth + msl
+    xhw = number(ss.get("X_HalfWidth"), 0.0)
+    yhw = number(ss.get("Y_HalfWidth"), 0.0)
+    zd = number(ss.get("Z_Depth"), eff)
+    nx = int(number(ss.get("NX"), 2))
+    ny = int(number(ss.get("NY"), 2))
+    nz = int(number(ss.get("NZ"), 2))
+    dt = number(ss.get("WaveDT"), 0.25)
+    tmax = number(ss.get("WaveTMax"), 0.0)
+    nsteps = max(2, math.ceil(tmax / dt) + (math.ceil(tmax / dt) % 2)) if dt > 0 else 0
+    stmod = int(number(ss.get("WaveStMod"), 0))
+    wave_mod = ss.get("WaveMod", "0")
+    waves = not wave_mod.startswith("0")
+    multi = number(ss.get("WaveDirMod"), 0) == 1 and number(ss.get("WaveDirRange"), 0) > 0
+    wave_dir = number(ss.get("WaveDir"), 0.0)
+    route = deck.options.get("waterkin", deck.options.get("wavekin", "0")).upper()
+    spectral = route == "SEASTATE_SPECTRAL"
+    warn_mode = deck.options.get("wavegridcheck", "error").lower() == "warn"
+    report: dict[str, object] = {"fst": str(fst), "route": "seastate_spectral" if spectral else "seastate_grid"}
+    stops: list[str] = []
+    notes: list[str] = []
+
+    # coverage of the lines (grid route) and of the hull
+    def outside(x: float, y: float, z: float, margin: float) -> list[str]:
+        out = []
+        if waves and abs(x) + margin > xhw:
+            out.append("x")
+        if waves and abs(y) + margin > yhw:
+            out.append("y")
+        if zd < eff - 1e-6 and z < -zd:
+            out.append("z")
+        return out
+
+    lines_out = []
+    for lid, (a, b) in sorted(deck.lines.items()):
+        ends = [deck.points[p] for p in (a, b) if p in deck.points]
+        problems = sorted({axis for kind, x, y, z in ends for axis in outside(
+            x, y, max(z, -eff), args.margin if kind.lower() in {"coupled", "vessel"} else 0.0)})
+        lines_out.append({"line": lid, "outside_axes": problems})
+        if problems and not spectral:
+            stops.append(f"line {lid} reaches outside the SeaState grid in {', '.join(problems)}")
+    report["lines"] = lines_out
+    joints = hull_joints(hd_path) if hd_path.exists() else []
+    hull_out = sorted({axis for x, y, z in joints for axis in outside(x, y, z, args.margin)})
+    report["hull_outside_axes"] = hull_out
+    if hull_out:
+        notes.append(f"hull joints reach outside the SeaState grid in {', '.join(hull_out)} (HydroDyn "
+                     "clamps them to the boundary)")
+
+    # resolution
+    if waves and not spectral:
+        coarse_x = nx <= 2 and (multi or not along(wave_dir, 2))
+        coarse_y = ny <= 2 and (multi or not along(wave_dir, 1))
+        if coarse_x or coarse_y:
+            which = " and ".join(a for a, c in (("NX", coarse_x), ("NY", coarse_y)) if c)
+            message = f"{which} = 2 under a sea that varies along that axis"
+            (notes if warn_mode else stops).append(message + (" (waveGridCheck warn)" if warn_mode else ""))
+    lam_hull = shortest_wavelength(ss, eff, min((z for _, _, z in joints), default=0.0)) if waves else None
+    lam_surface = shortest_wavelength(ss, eff, 0.0) if waves else None
+    spacing = (xhw / (nx - 1) if nx > 1 else xhw, yhw / (ny - 1) if ny > 1 else yhw)
+    if lam_surface:
+        report["shortest_wavelength_m"] = lam_surface
+        report["grid_spacing_m"] = list(spacing)
+        # along each axis a long-crested sea at direction beta has the wavelength lambda/|cos| (x)
+        # or lambda/|sin| (y); a short-crested one is taken at lambda on both
+        axis_lam = [lam_surface, lam_surface]
+        if not multi:
+            for k, trig in enumerate((math.cos, math.sin)):
+                c = abs(trig(math.radians(wave_dir)))
+                axis_lam[k] = lam_surface / c if c > 1e-6 else math.inf
+        report["mid_cell_amplitude_kept"] = [
+            1.0 if math.isinf(lam) else kept_amplitude(s, lam) for s, lam in zip(spacing, axis_lam)
+        ]
+    # memory
+    mcf = number(ss.get("MCFD"), 0.0) > 0.0
+    mem = grid_memory(nx, ny, nz, nsteps, stmod, mcf) if waves else 0.0
+    report["grid_memory_gb"] = mem / 1e9
+    report["startup_peak_gb"] = args.peak_ratio * mem / 1e9
+
+    # the spectral route
+    refusals = []
+    if ss.get("WvDiffQTF", "FALSE").upper().startswith("T") or ss.get("WvSumQTF", "FALSE").upper().startswith("T"):
+        refusals.append("second-order kinematics")
+    if wave_mod.startswith("6"):
+        refusals.append("WaveMod 6")
+    if number(ss.get("WvCrntMod"), 0) != 0:
+        refusals.append("WvCrntMod 1 or 2")
+    if number(ss.get("CurrMod"), 0) == 2:
+        refusals.append("CurrMod 2")
+    report["spectral_supported"] = not refusals
+    report["spectral_refusals"] = refusals
+    if spectral and refusals:
+        stops.append("WaterKin SEASTATE_SPECTRAL refuses " + ", ".join(refusals))
+    exctn_disp = number(values(hd_path).get("ExctnDisp"), 0.0) if hd_path.exists() else 0.0
+    if exctn_disp != 0.0 and waves:
+        notes.append(f"ExctnDisp {exctn_disp:g}: the WAMIT excitation reads the SeaState surface grid at the "
+                     "displaced platform, so keep the grid over the hull and its motion")
+    elif not joints and waves:
+        notes.append("no Morison members: the hull reads no grid (WAMIT excitation with ExctnDisp = 0 "
+                     "uses the components), so with SEASTATE_SPECTRAL the smallest grid (NX = NY = NZ = 2) "
+                     "serves")
+    if joints and lam_hull:
+        hx = max(abs(x) for x, _, _ in joints) + args.margin
+        hy = max(abs(y) for _, y, _ in joints) + args.margin
+        hz = min(eff, -min(z for _, _, z in joints) + args.margin)
+        step = lam_hull / 10.0
+        rnx, rny = math.ceil(hx / step) + 1, math.ceil(hy / step) + 1
+        rnz = max(2, math.ceil(hz / step) + 1)
+        report["hull_only_grid"] = {
+            "X_HalfWidth": hx, "Y_HalfWidth": hy, "Z_Depth": hz, "NX": rnx, "NY": rny, "NZ": rnz,
+            "memory_gb": grid_memory(rnx, rny, rnz, nsteps, stmod, mcf) / 1e9,
+            "startup_peak_gb": args.peak_ratio * grid_memory(rnx, rny, rnz, nsteps, stmod, mcf) / 1e9,
+        }
+    report["stops"] = stops
+    report["notes"] = notes
+
+    print(f"CableDyn pre-flight check of {fst}")
+    print(f"  wave route: {report['route']}; SeaState grid NX {nx}, NY {ny}, NZ {nz}, half-widths "
+          f"{xhw:g} x {yhw:g} m, depth {zd:g} m; stored {mem / 1e9:.2f} GB, start-up peak about "
+          f"{args.peak_ratio * mem / 1e9:.2f} GB")
+    if lam_surface:
+        kept = report["mid_cell_amplitude_kept"]
+        assert isinstance(kept, list)
+        shown = [f"{100 * k:.1f} %" if k > 0.0 else "nothing (over half a wavelength)" for k in kept]
+        print(f"  shortest wavelength that matters at the surface {lam_surface:.1f} m; midway between grid "
+              f"points the {spacing[0]:.1f} m spacing in x keeps {shown[0]} and the {spacing[1]:.1f} m spacing "
+              f"in y {shown[1]} of its amplitude")
+    for entry in lines_out:
+        state = "inside" if not entry["outside_axes"] else "outside in " + ", ".join(entry["outside_axes"])
+        print(f"  line {entry['line']}: end points {state}")
+    hull_state = "inside" if not hull_out else "outside in " + ", ".join(hull_out)
+    print(f"  hull joints: {hull_state if joints else 'none (no Morison members)'}")
+    print(f"  SEASTATE_SPECTRAL: {'supported' if not refusals else 'refuses ' + ', '.join(refusals)}")
+    if "hull_only_grid" in report:
+        hg = report["hull_only_grid"]
+        assert isinstance(hg, dict)
+        print(f"  hull-only grid for SEASTATE_SPECTRAL: X_HalfWidth {hg['X_HalfWidth']:.0f}, Y_HalfWidth "
+              f"{hg['Y_HalfWidth']:.0f}, Z_Depth {hg['Z_Depth']:.0f}, NX {hg['NX']}, NY {hg['NY']}, NZ "
+              f"{hg['NZ']}: {hg['memory_gb']:.2f} GB, peak {hg['startup_peak_gb']:.2f} GB")
+    for note in notes:
+        print(f"  note: {note}")
+    for stop in stops:
+        print(f"  STOP: {stop}")
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 1 if stops else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

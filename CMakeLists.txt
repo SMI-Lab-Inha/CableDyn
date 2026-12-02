@@ -2190,6 +2190,15 @@ if(Python3_Interpreter_FOUND)
     TIMEOUT 600
     ENVIRONMENT "${_cabledyn_python_test_environment}")
 
+  # The OpenFAST pre-flight checker and log scanner (integration/openfast) on synthetic cases.
+  add_test(NAME openfast_preflight_logscan
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openfast_preflight_logscan.py
+                   --output ${CMAKE_BINARY_DIR}/openfast_preflight_logscan)
+  set_tests_properties(openfast_preflight_logscan PROPERTIES
+    LABELS "python;openfast"
+    TIMEOUT 600
+    ENVIRONMENT "${_cabledyn_python_test_environment}")
+
   # Anchor uplift channels (AnchFz/AnchFH, TDP<L>Grd): the analytic laid and suspended elastic
   # catenaries, the Point<P>F identity on every standalone route, and a surge that lifts the
   # anchor of a catenary (needs numpy).

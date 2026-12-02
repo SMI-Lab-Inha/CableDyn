@@ -35,6 +35,13 @@ All notable changes to CableDyn are recorded in this file. The format follows
   `waveGridCheck warn` the coverage check now goes on silently after its one warning, for the record, and
   a restart no longer repeats the warning.
 
+- `integration/openfast/cabledyn_preflight.py` checks an OpenFAST case before it runs: line ends and hull
+  joints against the SeaState grid with a margin for the platform motion, `NX` or `NY` = 2 under a sea
+  that varies along that axis, the amplitude the grid keeps at the shortest wavelength that matters,
+  SeaState's stored memory and start-up peak (about 3 times the stored arrays), and whether
+  `SEASTATE_SPECTRAL` takes the case, with a hull-only grid for it. `integration/openfast/cabledyn_logscan.py`
+  reads the logs (and provenance records) of many runs and lists per line what the wave-grid guard found.
+
 ### Changed
 
 - In OpenFAST, a coupled run whose lines take their wave or current kinematics from the SeaState grid now

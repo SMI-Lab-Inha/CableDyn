@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jae Hoon Seo, SMI Lab, Inha University
+"""Scan OpenFAST logs of coupled CableDyn runs for the wave route and the wave-grid guard.
+
+For every log (files, or folders searched for *.log; standard library only) it reports the wave
+route the run took (SeaState grid or WaterKin SEASTATE_SPECTRAL), whether the run ended normally or
+stopped, and, per line, the guard's findings: nodes outside the SeaState grid (count, time, deepest
+and shallowest node) and the NX or NY = 2 resolution stop or warning. A provenance record
+(<root>.CD.provenance.json) beside a log is read too and preferred for the per-line findings: under
+waveGridCheck warn the log shows only the first warning, the record the whole run.
+
+usage: cabledyn_logscan.py <log or folder>... [--csv out.csv]
+exit code: 0 when no run has a guard finding, 1 when one has, 2 when no log was found.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+
+OUTSIDE = re.compile(
+    r"CableDyn mooring module: (\d+) of the (\d+) CableDyn sampling nodes in the water lie outside the "
+    r"SeaState wave-kinematics grid at t = ([0-9.Ee+-]+) s"
+)
+RESOLUTION = re.compile(r"the SeaState wave-kinematics grid has (N[XY] = 2 .*?) under (.*?), which vary")
+BY_LINE = re.compile(
+    r"line (\d+), (\d+) nodes?, (?:deepest at|at) \(x, y, z\) = \(([^)]*)\) m"
+    r"(?:, shallowest at \(x, y, z\) = \(([^)]*)\) m)?"
+)
+SECTION_END = re.compile(r"(?: Farthest:| A grid with| In the SeaState| To run on| \(OPTIONS)")
+
+
+def flat(text: str) -> str:
+    """The log as one line: OpenFAST wraps its messages at about 100 columns."""
+    return " ".join(text.split())
+
+
+def scan(path: Path) -> dict[str, object]:
+    text = flat(path.read_text(encoding="utf-8", errors="replace"))
+    run: dict[str, object] = {"log": str(path), "lines": {}}
+    if "SEASTATE_SPECTRAL, waveKinTol" in text:
+        run["route"] = "seastate_spectral"
+    elif "interpolated on the SeaState grid" in text:
+        run["route"] = "seastate_grid"
+    else:
+        run["route"] = "unknown"
+    run["ended"] = "normally" if "OpenFAST terminated normally" in text else (
+        "stopped" if "Aborting OpenFAST" in text else "unknown")
+    lines: dict[int, dict[str, object]] = {}
+    for kind, pattern in (("outside", OUTSIDE), ("resolution", RESOLUTION)):
+        for match in pattern.finditer(text):
+            tail = text[match.end():]
+            cut = SECTION_END.search(tail)
+            section = tail[: cut.start()] if cut else tail[:4000]
+            if kind == "outside":
+                run.setdefault("first_outside_time", float(match.group(3)))
+            else:
+                run["resolution"] = f"{match.group(1)} under {match.group(2)}"
+            for entry in BY_LINE.finditer(section):
+                line = lines.setdefault(int(entry.group(1)), {})
+                if kind == "outside":
+                    line.setdefault("outside_first_time", float(match.group(3)))
+                    line["outside_nodes"] = max(int(entry.group(2)), int(line.get("outside_nodes", 0)))
+                    line.setdefault("deepest", entry.group(3))
+                    line.setdefault("shallowest", entry.group(4) or entry.group(3))
+                else:
+                    line["resolution"] = "grid_coarse_across_waves"
+    # the provenance record, when the run left one beside its log
+    for record_path in sorted(path.parent.glob("*.CD.provenance.json")) + sorted(
+            path.parent.glob("*.FarmCD.provenance.json")):
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        run["record"] = str(record_path)
+        run["record_status"] = record.get("status")
+        for entry in record.get("lines", []):
+            line = lines.setdefault(int(entry["id"]), {})
+            oog = entry.get("out_of_grid")
+            if oog:
+                line["outside_nodes"] = oog.get("n_nodes_max")
+                line["outside_first_time"] = oog.get("first_time")
+                line["deepest"] = ", ".join(f"{v:g}" for v in oog.get("deepest_xyz") or [])
+                line["shallowest"] = ", ".join(f"{v:g}" for v in oog.get("shallowest_xyz") or [])
+            if entry.get("resolution_flags"):
+                line["resolution"] = ",".join(entry["resolution_flags"])
+            if entry.get("dropped_acceleration_variance_max") is not None:
+                line["dropped_vel_var"] = entry["dropped_velocity_variance_max"]
+                line["dropped_acc_var"] = entry["dropped_acceleration_variance_max"]
+        break
+    run["lines"] = lines
+    return run
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument("--csv", type=Path)
+    args = parser.parse_args(argv)
+    logs: list[Path] = []
+    for p in args.paths:
+        logs.extend(sorted(p.rglob("*.log")) if p.is_dir() else [p])
+    if not logs:
+        print("no log found")
+        return 2
+    runs = [scan(log) for log in logs]
+    flagged = 0
+    rows = []
+    for run in runs:
+        lines = run["lines"]
+        assert isinstance(lines, dict)
+        bad = any("outside_nodes" in v or "resolution" in v for v in lines.values())
+        flagged += bad
+        print(f"{run['log']}: route {run['route']}, ended {run['ended']}"
+              + (f", record {run.get('record_status')}" if "record" in run else "")
+              + (": guard findings" if bad else ": no guard finding"))
+        for lid in sorted(lines):
+            v = lines[lid]
+            parts = []
+            if "outside_nodes" in v:
+                parts.append(f"{v['outside_nodes']} nodes outside the grid from t = {v['outside_first_time']} s, "
+                             f"deepest ({v['deepest']}), shallowest ({v['shallowest']})")
+            if "resolution" in v:
+                parts.append(str(v["resolution"]))
+            if "dropped_acc_var" in v:
+                parts.append(f"drops at most {v['dropped_vel_var']:.2e} / {v['dropped_acc_var']:.2e} of the "
+                             "velocity / acceleration variance")
+            if parts:
+                print(f"  line {lid}: " + "; ".join(parts))
+            rows.append({"log": run["log"], "route": run["route"], "ended": run["ended"], "line": lid, **v})
+    if args.csv:
+        keys = ["log", "route", "ended", "line", "outside_nodes", "outside_first_time", "deepest", "shallowest",
+                "resolution", "dropped_vel_var", "dropped_acc_var"]
+        with args.csv.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=keys, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+    return 1 if flagged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

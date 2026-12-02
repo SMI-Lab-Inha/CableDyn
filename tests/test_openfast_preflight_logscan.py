@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jae Hoon Seo, SMI Lab, Inha University
+"""The OpenFAST pre-flight checker and log scanner (integration/openfast), on synthetic cases.
+
+* pre-flight: a grid that covers the lines with NY = 2 under waves along x passes; the same grid
+  under waves at 30 deg stops (NY = 2 across the sea) unless the deck sets waveGridCheck warn; a
+  grid of 100 m half-widths stops on the line ends outside it, but not on the node-wise route;
+  the node-wise route refuses WvCrntMod 1; the stored memory follows the documented formula and the
+  Catmull-Rom amplitude midway between grid points is 9/8 cos(phi/2) - 1/8 cos(3 phi/2);
+* log scanner: the guard messages of a stopped run (wrapped at 100 columns, as OpenFAST prints
+  them) give the per-line count, time and nodes, and a provenance record beside the log is read.
+
+usage: test_openfast_preflight_logscan.py --output <dir>
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import sys
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "integration" / "openfast" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_case(folder: Path, seastate: dict[str, str], deck_extra: str = "", waterkin: str = "0") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    base = {
+        "WtrDpth": "200", "MSL2SWL": "0", "X_HalfWidth": "900", "Y_HalfWidth": "900", "Z_Depth": '"default"',
+        "NX": "37", "NY": "2", "NZ": "11", "WaveMod": "2", "WaveStMod": "0", "WvCrntMod": "0",
+        "WaveTMax": "200", "WaveDT": "0.2", "WaveHs": "6", "WaveTp": "12", "WavePkShp": "DEFAULT",
+        "WvLowCOff": "0.3", "WvHiCOff": "1.57", "WaveDir": "0", "WaveDirMod": "0", "WaveDirRange": "0",
+        "WvDiffQTF": "FALSE", "WvSumQTF": "FALSE", "CurrMod": "0", "MCFD": "0",
+    }
+    base.update(seastate)
+    (folder / "SeaState.dat").write_text(
+        "SeaState\n" + "".join(f"{v:>12}   {k}   - x\n" for k, v in base.items()), encoding="ascii"
+    )
+    (folder / "HydroDyn.dat").write_text("HydroDyn\n             0   NJoints   - x\n", encoding="ascii")
+    (folder / "case.fst").write_text(
+        '"SeaState.dat"  SeaStFile - x\n"HydroDyn.dat"  HydroFile - x\n"deck.dat"  MooringFile - x\n'
+        "200  WtrDpth - x\n",
+        encoding="ascii",
+    )
+    deck = textwrap.dedent(
+        f"""\
+        --------------------- CableDyn Input File -----------------
+        title
+        --------------------- POINTS -------------------------------
+        ID Type X Y Z
+        (-) (-) (m) (m) (m)
+        1 Coupled -58 0 -14
+        2 Fixed -837.6 0 -200
+        3 Coupled 29 50.2 -14
+        4 Fixed 418.8 725.4 -200
+        --------------------- LINES --------------------------------
+        ID NodeA NodeB Outputs
+        (-) (-) (-) (-)
+        1 1 2 -
+        2 3 4 -
+        --------------------- OPTIONS ------------------------------
+        0.025 dtM
+        {waterkin} WaterKin
+        {deck_extra}
+        --------------------- OUTPUTS ------------------------------
+        END
+        """
+    )
+    (folder / "deck.dat").write_text(deck, encoding="ascii")
+    return folder / "case.fst"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    pre = load("cabledyn_preflight")
+    scan = load("cabledyn_logscan")
+    out = args.output
+    failures = []
+
+    def check(ok: bool, what: str) -> None:
+        if not ok:
+            failures.append(what)
+
+    check(pre.main([str(write_case(out / "aligned", {})), "--margin", "0"]) == 0, "aligned NY = 2 passes")
+    check(pre.main([str(write_case(out / "oblique", {"WaveDir": "30"})), "--margin", "0"]) == 1,
+          "NY = 2 under 30 deg stops")
+    check(pre.main([str(write_case(out / "oblique_warn", {"WaveDir": "30"}, "warn waveGridCheck")),
+                    "--margin", "0"]) == 0, "waveGridCheck warn turns it into a note")
+    small = {"X_HalfWidth": "100", "Y_HalfWidth": "100", "Z_Depth": "40", "NX": "2", "NZ": "2"}
+    check(pre.main([str(write_case(out / "small", small))]) == 1, "line ends outside a 100 m grid stop")
+    report = out / "small_spectral.json"
+    check(pre.main([str(write_case(out / "small_spectral", small, waterkin="SEASTATE_SPECTRAL")),
+                    "--json", str(report)]) == 0, "the node-wise route needs no grid over the lines")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    check(data["spectral_supported"] is True and data["route"] == "seastate_spectral", "spectral route reported")
+    check(pre.main([str(write_case(out / "doppler", {"WvCrntMod": "1"}, waterkin="SEASTATE_SPECTRAL"))]) == 1,
+          "the node-wise route refuses WvCrntMod 1")
+    # stored memory: 73 x 3 x 11 points, 1000 + 1 steps, 7 values, the surface and its spectrum
+    expected = 4 * ((73 * 3 * 11 * 7 + 73 * 3) * 1001 + 73 * 3 * 2 * 501)
+    check(abs(pre.grid_memory(37, 2, 11, 1000, 0, False) - expected) < 1.0, "the stored-memory formula")
+    phi = 2 * math.pi * 0.1
+    check(abs(pre.kept_amplitude(10.0, 100.0) - (9 / 8 * math.cos(phi / 2) - 1 / 8 * math.cos(1.5 * phi))) < 1e-12,
+          "the Catmull-Rom mid-cell amplitude")
+    check(abs(pre.kept_amplitude(10.0, 100.0) - 0.99647) < 1e-4, "0.35 % lost at a tenth of the wavelength")
+
+    # log scanner
+    log_dir = out / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    message = (
+        " FAST_Solution:CD_UpdateStates:sample_wavefield:check_wavefield_grid:CableDyn mooring module: 3 of the 31 "
+        "CableDyn sampling nodes in the water lie outside the SeaState wave-kinematics grid at t = 4.175 s, "
+        "where SeaState would give them the kinematics of the grid boundary, which are not physical there. "
+        "By line: line 7, 3 nodes, deepest at (x, y, z) = (60.1, 0, -20) m, shallowest at (x, y, z) = "
+        "(60.2, 0, -14.6) m. Farthest: x = 60.2 m (grid |x| <= X_HalfWidth = 60 m). Aborting OpenFAST."
+    )
+    (log_dir / "a.log").write_text("\n".join(textwrap.wrap(message, 100)) + "\n", encoding="utf-8")
+    run = scan.scan(log_dir / "a.log")
+    line = run["lines"].get(7, {})
+    check(run["ended"] == "stopped" and line.get("outside_nodes") == 3 and line.get("outside_first_time") == 4.175,
+          f"scanner reads the wrapped guard message: {run}")
+    check(line.get("deepest") == "60.1, 0, -20" and line.get("shallowest") == "60.2, 0, -14.6",
+          "scanner reads the deepest and shallowest node")
+    record = {"status": "stopped", "lines": [{"id": 7, "out_of_grid": {"n_nodes_max": 5, "first_time": 4.175,
+              "deepest_xyz": [60.1, 0.0, -25.0], "shallowest_xyz": [60.2, 0.0, -14.6]},
+              "resolution_flags": [], "dropped_velocity_variance_max": None,
+              "dropped_acceleration_variance_max": None}]}
+    (log_dir / "a.CD.provenance.json").write_text(json.dumps(record), encoding="utf-8")
+    run = scan.scan(log_dir / "a.log")
+    check(run["lines"][7]["outside_nodes"] == 5 and run.get("record_status") == "stopped",
+          "the provenance record beside the log is preferred")
+    check(scan.main([str(log_dir)]) == 1, "the scanner exits 1 on a guard finding")
+
+    if failures:
+        print("FAIL: " + "; ".join(failures))
+        return 1
+    print("PASS: pre-flight checker and log scanner")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
