@@ -9,9 +9,10 @@ only), and reports, per line and for the hull:
 * coverage: whether the line end points, and the hull's Morison joints, lie inside the SeaState
   grid in x, y and depth (with a margin for the platform motion, --margin);
 * resolution: NX or NY = 2 under waves that vary along that axis (the wave-grid guard stops such a
-  run), and the grid spacing against the shortest wavelength that matters, with the amplitude
-  SeaState's Catmull-Rom interpolation keeps midway between grid points,
-  9/8 cos(phi/2) - 1/8 cos(3 phi/2), phi = 2 pi spacing/wavelength;
+  run), and the grid spacing against the shortest wavelength that matters and the peak wavelength,
+  with the amplitude SeaState's Catmull-Rom interpolation keeps midway between grid points,
+  9/8 cos(phi/2) - 1/8 cos(3 phi/2), phi = 2 pi spacing/wavelength (nothing from half a
+  wavelength on, where the grid aliases the wave); the JONSWAP peak shape DEFAULT is SeaState's;
 * memory: the arrays SeaState stores for its grid and the start-up peak (stored memory times the
   measured peak ratio, --peak-ratio);
 * the wave route: the deck's WaterKin, and whether WaterKin SEASTATE_SPECTRAL can take the case
@@ -130,6 +131,27 @@ def jonswap(omega: float, hs: float, tp: float, gamma: float) -> float:
     return (5.0 / 16.0) * hs * hs * wp**4 / omega**5 * math.exp(-1.25 * (wp / omega) ** 4) * gamma**shape
 
 
+def peak_shape(ss: dict[str, str], hs: float, tp: float) -> float:
+    """WavePkShp, or for DEFAULT SeaState's (IEC 61400-3) value from Tp / sqrt(Hs)."""
+    raw = ss.get("WavePkShp", "DEFAULT")
+    if raw.strip('"').upper() != "DEFAULT":
+        return number(raw, 3.3)
+    ratio = tp / math.sqrt(hs) if hs > 0.0 else 5.0
+    if ratio <= 3.6:
+        return 5.0
+    if ratio >= 5.0:
+        return 1.0
+    return math.exp(5.75 - 1.15 * ratio)
+
+
+def peak_wavelength(ss: dict[str, str], depth: float) -> float | None:
+    """The wavelength at the peak period WaveTp (WaveMod 1 to 4), else None."""
+    tp = number(ss.get("WaveTp"), 0.0)
+    if tp <= 0.0 or ss.get("WaveMod", "0")[:1] not in {"1", "2", "3", "4"}:
+        return None
+    return 2.0 * math.pi / wavenumber(2.0 * math.pi / tp, depth)
+
+
 def shortest_wavelength(ss: dict[str, str], depth: float, z: float) -> float | None:
     """The shortest wavelength that matters at depth z: the highest frequency (up to WvHiCOff)
     whose spectral density there, S(omega) exp(2 k z), is at least 1 % of the peak density."""
@@ -143,7 +165,7 @@ def shortest_wavelength(ss: dict[str, str], depth: float, z: float) -> float | N
         return 2.0 * math.pi / wavenumber(2.0 * math.pi / tp, depth) if tp > 0.0 else None
     if hs <= 0.0 or tp <= 0.0:
         return None
-    gamma = number(ss.get("WavePkShp"), 3.3)
+    gamma = peak_shape(ss, hs, tp)
     omegas = [0.05 + 0.005 * i for i in range(2000) if 0.05 + 0.005 * i <= hi]
     dens = [jonswap(w, hs, tp, gamma) * math.exp(2.0 * wavenumber(w, depth) * min(z, 0.0)) for w in omegas]
     peak = max(dens) if dens else 0.0
@@ -154,9 +176,28 @@ def shortest_wavelength(ss: dict[str, str], depth: float, z: float) -> float | N
 
 
 def kept_amplitude(spacing: float, wavelength: float) -> float:
-    """Catmull-Rom midway between grid points spaced `spacing` on a sinusoid of `wavelength`."""
+    """Catmull-Rom midway between grid points spaced `spacing` on a sinusoid of `wavelength`: the
+    fraction of the amplitude kept, 0 from half a wavelength on, where the grid points alias the wave."""
     phi = 2.0 * math.pi * spacing / wavelength
-    return 9.0 / 8.0 * math.cos(phi / 2.0) - 1.0 / 8.0 * math.cos(1.5 * phi)
+    if phi >= math.pi:
+        return 0.0
+    return max(0.0, 9.0 / 8.0 * math.cos(phi / 2.0) - 1.0 / 8.0 * math.cos(1.5 * phi))
+
+
+def axis_kept(lam: float, spacing: tuple[float, float], wave_dir: float, multi: bool) -> list[float]:
+    """The amplitude kept midway between grid points along x and y for waves of wavelength lam:
+    along each axis a long-crested sea at direction beta has the wavelength lam/|cos| (x) or
+    lam/|sin| (y); a short-crested one is taken at lam on both."""
+    axis_lam = [lam, lam]
+    if not multi:
+        for k, trig in enumerate((math.cos, math.sin)):
+            c = abs(trig(math.radians(wave_dir)))
+            axis_lam[k] = lam / c if c > 1e-6 else math.inf
+    return [1.0 if math.isinf(a) else kept_amplitude(s, a) for s, a in zip(spacing, axis_lam)]
+
+
+def shown(values: list[float]) -> list[str]:
+    return [f"{100 * k:.1f} %" if k > 0.0 else "nothing (over half a wavelength)" for k in values]
 
 
 def grid_memory(nx: int, ny: int, nz: int, nsteps: int, stmod: int, mcf: bool) -> float:
@@ -257,16 +298,11 @@ def main(argv: list[str] | None = None) -> int:
     if lam_surface:
         report["shortest_wavelength_m"] = lam_surface
         report["grid_spacing_m"] = list(spacing)
-        # along each axis a long-crested sea at direction beta has the wavelength lambda/|cos| (x)
-        # or lambda/|sin| (y); a short-crested one is taken at lambda on both
-        axis_lam = [lam_surface, lam_surface]
-        if not multi:
-            for k, trig in enumerate((math.cos, math.sin)):
-                c = abs(trig(math.radians(wave_dir)))
-                axis_lam[k] = lam_surface / c if c > 1e-6 else math.inf
-        report["mid_cell_amplitude_kept"] = [
-            1.0 if math.isinf(lam) else kept_amplitude(s, lam) for s, lam in zip(spacing, axis_lam)
-        ]
+        report["mid_cell_amplitude_kept"] = axis_kept(lam_surface, spacing, wave_dir, multi)
+        lam_peak = peak_wavelength(ss, eff)
+        if lam_peak:
+            report["peak_wavelength_m"] = lam_peak
+            report["mid_cell_amplitude_kept_peak"] = axis_kept(lam_peak, spacing, wave_dir, multi)
     # memory
     mcf = number(ss.get("MCFD"), 0.0) > 0.0
     mem = grid_memory(nx, ny, nz, nsteps, stmod, mcf) if waves else 0.0
@@ -317,10 +353,14 @@ def main(argv: list[str] | None = None) -> int:
     if lam_surface:
         kept = report["mid_cell_amplitude_kept"]
         assert isinstance(kept, list)
-        shown = [f"{100 * k:.1f} %" if k > 0.0 else "nothing (over half a wavelength)" for k in kept]
+        s = shown(kept)
         print(f"  shortest wavelength that matters at the surface {lam_surface:.1f} m; midway between grid "
-              f"points the {spacing[0]:.1f} m spacing in x keeps {shown[0]} and the {spacing[1]:.1f} m spacing "
-              f"in y {shown[1]} of its amplitude")
+              f"points the {spacing[0]:.1f} m spacing in x keeps {s[0]} and the {spacing[1]:.1f} m spacing "
+              f"in y {s[1]} of its amplitude")
+        if "peak_wavelength_m" in report:
+            p = shown(report["mid_cell_amplitude_kept_peak"])  # type: ignore[arg-type]
+            print(f"  at the peak period (wavelength {report['peak_wavelength_m']:.1f} m) they keep {p[0]} in x "
+                  f"and {p[1]} in y")
     for entry in lines_out:
         state = "inside" if not entry["outside_axes"] else "outside in " + ", ".join(entry["outside_axes"])
         print(f"  line {entry['line']}: end points {state}")

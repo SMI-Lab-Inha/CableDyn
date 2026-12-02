@@ -315,7 +315,8 @@ the ``.fst``, its SeaState and HydroDyn files and the CableDyn deck, and reports
 * whether the grid has ``NX`` or ``NY`` = 2 under a sea that varies along that axis (the
   wave-grid guard stops such a run), and, for the shortest wavelength that matters (the highest
   frequency up to ``WvHiCOff`` whose spectral density is at least 1 % of the peak), how much of
-  its amplitude the grid keeps midway between grid points along each axis;
+  its amplitude the grid keeps midway between grid points along each axis, and the same at the
+  peak period, which shows what most of the wave energy keeps;
 * the memory SeaState stores for its grid and its start-up peak;
 * whether ``SEASTATE_SPECTRAL`` can take the case, and, for that route, a hull-only grid: the
   hull's Morison joints plus the margin, at a tenth of the shortest wavelength at the deepest

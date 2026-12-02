@@ -116,10 +116,12 @@ def main() -> int:
     check(abs(pre.kept_amplitude(10.0, 100.0) - (9 / 8 * math.cos(phi / 2) - 1 / 8 * math.cos(1.5 * phi))) < 1e-12,
           "the Catmull-Rom mid-cell amplitude")
     check(abs(pre.kept_amplitude(10.0, 100.0) - 0.99647) < 1e-4, "0.35 % lost at a tenth of the wavelength")
+    check(pre.kept_amplitude(100.0, 40.9) == 0.0, "nothing kept beyond half a wavelength (aliased)")
 
     # log scanner
     log_dir = out / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "a.CD.provenance.json").unlink(missing_ok=True)  # from an earlier run of this test
     message = (
         " FAST_Solution:CD_UpdateStates:sample_wavefield:check_wavefield_grid:CableDyn mooring module: 3 of the 31 "
         "CableDyn sampling nodes in the water lie outside the SeaState wave-kinematics grid at t = 4.175 s, "
