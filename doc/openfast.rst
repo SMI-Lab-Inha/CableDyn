@@ -161,7 +161,9 @@ only the platform. The r-test ``MD_Shared`` file used in :doc:`tutorial_openfast
   grid; and
 * ``NX``, ``NY`` and ``NZ`` raised with the extents to keep the grid spacing: a horizontal
   spacing of about a tenth of the peak wavelength or less. A long-crested sea (``WaveDirMod =
-  0``) that travels along x does not vary in y, so ``NY = 2`` is enough for it.
+  0``) that travels along x (``WaveDir`` 0° or 180°) does not vary in y, so ``NY = 2`` is enough
+  for it, and ``NX = 2`` for one along y (90° or 270°). Any other sea, a long-crested one at
+  another heading or a short-crested one, varies along both axes and needs both resolved.
 
 SeaState holds the whole time history of the grid in memory, so memory and initialisation time
 grow with (2 ``NX`` − 1)(2 ``NY`` − 1) ``NZ`` ``WaveTMax`` / ``WaveDT``. For the
@@ -172,18 +174,60 @@ or using ``NZ = 16`` changes the 10–70 s platform and fairlead-tension statist
 0.1 %. The ``MD_Shared`` grid gives a line-1 fairlead tension standard deviation 18 % too high
 (0.136 MN instead of 0.115 MN).
 
-CableDyn compares its nodes with the grid at the static equilibrium and at every CableDyn step.
-At the first node found outside it prints one warning and continues:
+CableDyn compares its nodes with the grid at the static equilibrium and at every CableDyn step,
+and by default (``OPTIONS waveGridCheck error``) stops the run at the first step that finds a
+node outside it, at initialisation for the ``MD_Shared`` grid:
 
 .. code-block:: text
 
-   WARNING: CableDyn mooring module: 147 of the 153 CableDyn sampling nodes in the water lie
-   outside the SeaState wave-kinematics grid at t = 0 s (warned once). SeaState clamps them to
-   the grid boundary, so their fluid kinematics and loads are not physical. Farthest: x = -837.6
-   m (grid |x| <= X_HalfWidth = 100 m); y = 725.38 m (grid |y| <= Y_HalfWidth = 100 m); z =
-   -200.01 m (grid z >= -Z_Depth = -40 m). In the SeaState input file enlarge X_HalfWidth,
-   Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth + MSL2SWL, its default) to cover the lines
-   with margin for their motion, and raise NX, NY and NZ to keep the grid spacing.
+   CableDyn mooring module: 147 of the 153 CableDyn sampling nodes in the water lie outside the
+   SeaState wave-kinematics grid at t = 0 s, where SeaState would give them the kinematics of the
+   grid boundary, which are not physical there. By line: line 1, 49 nodes, deepest at (x, y, z) =
+   (-735.56, 0, -200.01) m, shallowest at (x, y, z) = (-77.518, 0, -41.866) m; line 2, 49 nodes,
+   deepest at (x, y, z) = (367.78, 637.01, -200.01) m, shallowest at (x, y, z) = (38.759, 67.132,
+   -41.866) m; line 3, ... . Farthest: x = -837.6 m (grid |x| <= X_HalfWidth = 100 m); y = 725.38
+   m (grid |y| <= Y_HalfWidth = 100 m); z = -200.01 m (grid z >= -Z_Depth = -40 m). In the SeaState
+   input file enlarge X_HalfWidth, Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth + MSL2SWL, its
+   default) to cover the lines with margin for their motion, and raise NX, NY and NZ to keep the
+   grid spacing. To run on with those kinematics, set waveGridCheck warn in the OPTIONS of the
+   CableDyn deck.
+
+The message gives the time and, line by line, the number of nodes outside the grid with the
+deepest and the shallowest of them. A node that leaves the grid during the run, as a line swings
+out with the platform, stops the run at that step. With ``waveGridCheck warn`` the message is a
+warning, given once per run (also after a restart), and the run continues with the boundary
+kinematics at those nodes.
+
+At initialisation CableDyn also checks the grid against the directions of the sea. A grid with
+``NX = 2`` or ``NY = 2`` has three points along that axis, ``X_HalfWidth`` (or ``Y_HalfWidth``)
+apart, and SeaState interpolates the kinematics across the axis between them. That is exact only
+for waves that do not vary along the axis: ``NY = 2`` for a long-crested sea along x and
+``NX = 2`` for one along y, each within 1e-4°. Under any other sea, when the lines sample the grid
+in the water at all, the run stops by default:
+
+.. code-block:: text
+
+   CableDyn mooring module: the SeaState wave-kinematics grid has NY = 2 (3 points 900 m apart in y)
+   under long-crested waves at 30 deg, which vary along that axis: SeaState interpolates them
+   between the three grid points, over distances that are a large part of a wavelength or more,
+   for the hull members and for the lines, which sample the grid in the water at 153 CableDyn
+   nodes. By line: line 1, 51 nodes, deepest at (x, y, z) = (-735.56, 0, -200.01) m, shallowest at
+   (x, y, z) = (-58, 0, -14) m; line 2, ... ; line 3, ... . A grid with NY = 2 represents only
+   waves along x (0 or 180 deg) and one with NX = 2 only waves along y (90 or 270 deg), within
+   1e-4 deg; in the SeaState input file raise the count so that the spacing resolves the shortest
+   wavelength that matters at the lines (a tenth of it or finer). To run on with the interpolated
+   kinematics, set waveGridCheck warn in the OPTIONS of the CableDyn deck.
+
+The directions are those of SeaState's wave components (the spread of ``WaveDirMod = 1``, the
+component directions of ``WaveMod = 7``). Externally supplied kinematics (``WaveMod = 6``) have no
+components, and SeaState does not use ``WaveDir`` in that mode, so there the supplied ``WaveVel``
+and ``WaveAcc`` are compared across the three grid points of the coarse axis: the check stops the
+run when they differ by more than 1e-5 of their largest magnitude, and passes a field that is the
+same at every point along that axis (waves along the other axis). A line lying on a
+grid line across the coarse axis, such as one along ``y = 0``, is no exception: a node off it by a
+small part of the half-width is already wrong in phase, and the sea sways the line off it. The
+hull's Morison members read the same grid, so their kinematics are interpolated across the axis
+too. ``waveGridCheck warn`` turns this check into a warning.
 
 Only nodes in the water are checked: a node above the free surface carries no fluid load,
 whatever kinematics SeaState would give it, so a suspended cable or jumper above the water may

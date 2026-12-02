@@ -8,6 +8,24 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- In OpenFAST, a coupled run whose lines take their wave or current kinematics from the SeaState grid now
+  stops when the grid cannot give them those kinematics, where it warned once and ran on. It stops at the
+  static start or at the first CableDyn step at which a line node in the water lies outside the grid,
+  where SeaState gives it the kinematics of the grid boundary; the message gives the time and, line by
+  line, the number of such nodes and the deepest and shallowest of them. It also stops at the start when
+  the grid has `NX = 2` or `NY = 2` (three points across that axis) under waves that vary along the axis
+  (a long-crested sea not along the other axis, within 1e-4 deg, a short-crested sea, or supplied
+  `WaveMod 6` kinematics that differ across the axis, judged from the data) while the lines
+  sample the grid in the water: SeaState then interpolates across a large part of a wavelength for every
+  line node and hull member, also near a grid line, from which the sea sways the lines.
+  A grid with `NY = 2` under waves along x, or `NX = 2` under waves along y, still runs. The new
+  `OPTIONS waveGridCheck warn` turns both checks into the former warnings (`error`, the default, stops).
+  The r-test `MD_Shared` SeaState file of the OpenFAST tutorial, which covers only the platform, now stops
+  until its grid is enlarged as the tutorial describes. Runs that pass the checks give the same results,
+  bit for bit.
+
 ### Fixed
 
 - A Syrope rope at its running maximum had a band of slow strains, up to 9e-7 wide on the shipped table,

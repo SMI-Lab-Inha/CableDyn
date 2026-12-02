@@ -419,6 +419,7 @@ add_library(cabledyn_obj OBJECT
   src/CableDyn_FatalReport.f90
   src/CableDyn_Profile.f90
   src/CableDyn_LoadPredictor.f90
+  src/CableDyn_WaveGrid.f90
   src/CableDyn_PathIO.f90
   src/CableDyn_Banner.f90
   src/CableDyn_Linalg.f90
@@ -1293,6 +1294,16 @@ add_executable(test_load_predictor tests/test_load_predictor.f90)
 target_link_libraries(test_load_predictor PRIVATE cabledyn_core)
 add_test(NAME load_predictor COMMAND test_load_predictor)
 set_tests_properties(load_predictor PROPERTIES LABELS "fortran;unit;openfast")
+
+# The rules of the coupled wave-grid guard (OPTION waveGridCheck): which wave directions a
+# SeaState grid with NX or NY = 2 represents, and which nodes lie between its points; the option
+# reaches the coupled aggregate from the mixed example deck.
+add_executable(test_wave_grid tests/test_wave_grid.f90)
+target_link_libraries(test_wave_grid PRIVATE cabledyn_core)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/wave_grid)
+add_test(NAME wave_grid COMMAND test_wave_grid ${CMAKE_SOURCE_DIR}/examples/iea15mw_umaine_mixed_cabledyn.dat
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/wave_grid)
+set_tests_properties(wave_grid PROPERTIES LABELS "fortran;unit;openfast")
 
 # The same deck initialises without a static compression/mesh note: the touchdown
 # contact kink is element-local, the smoothed element-mean axial force is tensile.

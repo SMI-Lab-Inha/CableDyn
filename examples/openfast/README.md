@@ -49,7 +49,8 @@ The initial CableDyn fairlead tensions are then the ~2.4 MN chain pretension.
 The `MD_Shared` `SeaState.dat` computes the wave kinematics on a grid that covers only the
 platform (`X_HalfWidth = Y_HalfWidth = 100 m`, `Z_Depth = 40 m`), while the anchors lie 838 m
 away on the 200 m seabed. SeaState gives every line node outside the grid the kinematics of the
-grid boundary, and CableDyn warns about it. Enlarge the grid:
+grid boundary, and CableDyn stops at initialisation (`OPTIONS waveGridCheck warn` runs on with
+a warning instead). Enlarge the grid:
 
 ```powershell
 $ss = 'SeaState.dat'

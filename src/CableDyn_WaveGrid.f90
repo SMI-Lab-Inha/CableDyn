@@ -1,0 +1,143 @@
+! File: src/CableDyn_WaveGrid.f90
+! SPDX-License-Identifier: Apache-2.0
+! Copyright (c) 2026 Jae Hoon Seo, SMI Lab, Inha University
+MODULE CableDyn_WaveGrid
+  !! The rules by which the coupled route judges a gridded wave field (the OpenFAST SeaState
+  !! grid) against the sea it carries: the wave-grid guard of the
+  !! OpenFAST shell (check_wavefield_grid and check_wavefield_resolution in
+  !! src/openfast/CableDyn_OF.f90, OPTION waveGridCheck). Pure functions of plain numbers, so
+  !! the rules are tested without OpenFAST (tests/test_wave_grid.f90).
+  !!
+  !! SeaState's horizontal grid has NX points on each half of [-X_HalfWidth, X_HalfWidth] (its
+  !! input NX; 2 NX - 1 points in all, spaced X_HalfWidth/(NX - 1)), and likewise in y. With
+  !! NX = 2 there are three points, at -X_HalfWidth, 0 and X_HalfWidth, and a node between two of
+  !! them gets an interpolation of their kinematics across a whole half-width (SeaState's
+  !! GridInterp takes the quadratic through the three points). That is exact only for a field
+  !! constant along x: a long-crested sea travelling along y. A sea whose components travel in
+  !! any other direction varies along x, and the interpolation across the half-width, often a
+  !! large part of a wavelength, is wrong in amplitude and phase. The same holds for NY = 2
+  !! unless every component travels along x.
+  !!
+  !! A direction is along x when it is a multiple of 180 deg and along y when it is 90 deg plus
+  !! a multiple of 180 deg, each within CD_WAVEGRID_DIR_TOL. At 1e-4 deg, a direction that is
+  !! taken as aligned changes the phase across a half-width h by at most k h sin(1e-4 deg), less
+  !! than 2e-6 k h: 1e-5 rad over half a wavelength.
+  !!
+  !! Externally supplied kinematics (SeaState WaveMod 6) carry no component directions, and
+  !! SeaState does not use WaveDir in that mode: the grid data are the sea. A coarse axis is then
+  !! judged from the data themselves (CD_WaveGrid_Field_Varies): the field must be the same at
+  !! every grid point along that axis, within CD_WAVEGRID_FIELD_RTOL of its largest magnitude.
+  USE CableDyn_Precision, ONLY: wp
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
+  IMPLICIT NONE
+  PRIVATE
+
+  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies
+
+  !> the tolerance on a wave direction taken as along a grid axis (deg)
+  REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_DIR_TOL = 1.0E-4_wp
+  !> the tolerance, relative to the field's largest magnitude, within which supplied grid
+  !> kinematics count as the same along an axis (single-precision data written as text)
+  REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_FIELD_RTOL = 1.0E-5_wp
+  !> the largest SeaState NX or NY (points on each half of the axis) that the guard calls coarse
+  INTEGER, PARAMETER, PUBLIC :: CD_WAVEGRID_COARSE_HALF_NODES = 2
+
+CONTAINS
+
+  PURE LOGICAL FUNCTION CD_WaveGrid_Along_Axis(direction, axis) RESULT(along)
+    !! Whether a wave direction (deg, from +x toward +y, the direction of travel) is along the
+    !! grid axis `axis` (1: x, 2: y) within CD_WAVEGRID_DIR_TOL. Either sense counts: 0 and
+    !! 180 deg are along x, 90 and 270 deg along y. A non-finite direction is along neither.
+    REAL(wp), INTENT(IN) :: direction
+    INTEGER, INTENT(IN) :: axis
+    REAL(wp) :: d
+
+    along = .FALSE.
+    IF (.NOT. (ABS(direction) <= HUGE(direction))) RETURN
+    d = MODULO(direction, 180.0_wp)
+    IF (axis == 1) THEN
+      along = d <= CD_WAVEGRID_DIR_TOL .OR. d >= 180.0_wp - CD_WAVEGRID_DIR_TOL
+    ELSE IF (axis == 2) THEN
+      along = ABS(d - 90.0_wp) <= CD_WAVEGRID_DIR_TOL
+    END IF
+  END FUNCTION CD_WaveGrid_Along_Axis
+
+  PURE SUBROUTINE CD_WaveGrid_Coarse_Axes(half_nodes, directions, coarse)
+    !! The grid axes too coarse for the sea: coarse(1) when the grid has
+    !! CD_WAVEGRID_COARSE_HALF_NODES or fewer points on each half of x (SeaState NX) and a
+    !! component travels in a direction other than along y; coarse(2) likewise for y (NY) and
+    !! a direction other than along x. `directions` holds the direction (deg) of every component
+    !! the sea carries: one for a long-crested sea, the spread of a short-crested one. With no
+    !! direction (a still sea) no axis is coarse.
+    INTEGER, INTENT(IN) :: half_nodes(2)
+    REAL(wp), INTENT(IN) :: directions(:)
+    LOGICAL, INTENT(OUT) :: coarse(2)
+    INTEGER :: i
+
+    coarse = .FALSE.
+    DO i = 1, SIZE(directions)
+      IF (half_nodes(1) <= CD_WAVEGRID_COARSE_HALF_NODES .AND. .NOT. CD_WaveGrid_Along_Axis(directions(i), 2)) &
+        coarse(1) = .TRUE.
+      IF (half_nodes(2) <= CD_WAVEGRID_COARSE_HALF_NODES .AND. .NOT. CD_WaveGrid_Along_Axis(directions(i), 1)) &
+        coarse(2) = .TRUE.
+    END DO
+  END SUBROUTINE CD_WaveGrid_Coarse_Axes
+
+  PURE LOGICAL FUNCTION CD_WaveGrid_Field_Varies(f, axis, rtol) RESULT(varies)
+    !! Whether a gridded field f(time, x, y, z, component) -- SeaState's WaveVel or WaveAcc layout
+    !! -- differs along the grid axis `axis` (1: x, 2: y) by more than rtol times its largest
+    !! magnitude at any time, point or component. A field that is zero everywhere, or with a single
+    !! point along the axis, does not vary; nor does any field for an axis other than 1 or 2. A
+    !! non-finite value along the axis counts as varying.
+    REAL(REAL32), INTENT(IN) :: f(:, :, :, :, :)
+    INTEGER, INTENT(IN) :: axis
+    REAL(wp), INTENT(IN) :: rtol
+    INTEGER :: it, ix, iy, iz, ic
+    REAL(wp) :: tol, a, b
+
+    varies = .FALSE.
+    IF (axis /= 1 .AND. axis /= 2) RETURN
+    IF (SIZE(f, axis + 1) < 2) RETURN
+    tol = 0.0_wp
+    DO ic = 1, SIZE(f, 5)
+      DO iz = 1, SIZE(f, 4)
+        DO iy = 1, SIZE(f, 3)
+          DO ix = 1, SIZE(f, 2)
+            DO it = 1, SIZE(f, 1)
+              a = REAL(f(it, ix, iy, iz, ic), wp)
+              IF (.NOT. (ABS(a) <= HUGE(a))) THEN
+                varies = .TRUE.
+                RETURN
+              END IF
+              tol = MAX(tol, ABS(a))
+            END DO
+          END DO
+        END DO
+      END DO
+    END DO
+    tol = rtol*tol
+    DO ic = 1, SIZE(f, 5)
+      DO iz = 1, SIZE(f, 4)
+        DO iy = 1, SIZE(f, 3)
+          DO ix = 1, SIZE(f, 2)
+            IF (axis == 1 .AND. ix == 1) CYCLE
+            IF (axis == 2 .AND. iy == 1) CYCLE
+            DO it = 1, SIZE(f, 1)
+              a = REAL(f(it, ix, iy, iz, ic), wp)
+              IF (axis == 1) THEN
+                b = REAL(f(it, 1, iy, iz, ic), wp)
+              ELSE
+                b = REAL(f(it, ix, 1, iz, ic), wp)
+              END IF
+              IF (ABS(a - b) > tol) THEN
+                varies = .TRUE.
+                RETURN
+              END IF
+            END DO
+          END DO
+        END DO
+      END DO
+    END DO
+  END FUNCTION CD_WaveGrid_Field_Varies
+
+END MODULE CableDyn_WaveGrid
