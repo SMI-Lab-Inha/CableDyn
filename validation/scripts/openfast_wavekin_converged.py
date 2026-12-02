@@ -16,10 +16,13 @@ node at the static position).
            horizontal wave-velocity variance of the sea falls to --decay of its surface value, plus
            --margin; Z_Depth at z_cut (deeper nodes take the values of the grid bottom, whose
            variance is under --decay), with as many cosine depth levels as keep every interval
-           within the spacing; a long-crested sea along x (or y) keeps NY (or NX) = 2. It prints the
-           SeaState rows and the memory SeaState stores (and its start-up peak, 3 times that).
+           within the spacing. A long-crested sea at direction beta has the wavelength lambda/|cos beta|
+           along x and lambda/|sin beta| along y, so the spacing grows along each axis by that factor
+           (2 points across a sea along x or y). It prints the SeaState rows and the memory SeaState
+           stores (and its start-up peak, 3 times that), also for the halving check along --halve
+           (x by default); --wave-dir and --wave-tmax size for another heading or wave period.
   prepare  three copies of the case: reference (SEASTATE_GRID on that grid, waveGridCheck warn for
-           the deep nodes outside it), halved (the same at half the spacing in every refined axis)
+           the deep nodes outside it), halved (the same at half the spacing along the --halve axes)
            and spectral (SEASTATE_SPECTRAL on the same grid, so the hull sees the same waves in all
            three). Compare reference with halved (convergence) and spectral with reference
            (validation) with openfast_wavekin_compare.py.
@@ -118,45 +121,57 @@ def size(args: argparse.Namespace) -> int:
     z_cut = velocity_variance_depth(ss, depth, args.decay)
     if not lam_short or z_cut is None:
         raise SystemExit("the sea has no spectrum to size a grid for (WaveMod 2 with WaveHs and WaveTp)")
-    spacing = lam_short / args.fraction
     near = [(x, y) for x, y, z in nodes if z >= z_cut] + [(x, y) for x, y, _ in joints]
     x_half = max(abs(x) for x, _ in near) + args.margin
     y_half = max(abs(y) for _, y in near) + args.margin
-    wave_dir = pf.number(ss.get("WaveDir"), 0.0)
+    wave_dir = pf.number(ss.get("WaveDir"), 0.0) if args.wave_dir is None else args.wave_dir
     multi = ss.get("WaveDirMod", "0") != "0"
-    along_x = not multi and pf.along(wave_dir, 1)
-    along_y = not multi and pf.along(wave_dir, 2)
-    nx = 2 if along_y else math.ceil(x_half / spacing) + 1
-    ny = 2 if along_x else math.ceil(y_half / spacing) + 1
+    # along each axis a long-crested sea at direction beta has the wavelength lambda/|cos| (x) or
+    # lambda/|sin| (y); a short-crested one is taken at lambda on both, as is the vertical
+    spacing = lam_short / args.fraction
+    sx, sy = spacing, spacing
+    if not multi:
+        cx, cy = abs(math.cos(math.radians(wave_dir))), abs(math.sin(math.radians(wave_dir)))
+        sx = spacing / cx if cx > 1e-6 else math.inf
+        sy = spacing / cy if cy > 1e-6 else math.inf
+    nx = 2 if math.isinf(sx) else math.ceil(x_half / sx) + 1
+    ny = 2 if math.isinf(sy) else math.ceil(y_half / sy) + 1
     # the grid reaches z_cut: deeper nodes take its bottom values, whose variance is under decay
     z_depth = min(depth, math.ceil(-z_cut))
     nz = 2
     while max(a - b for a, b in zip(depth_levels(nz, z_depth), depth_levels(nz, z_depth)[1:])) > spacing:
         nz += 1
     dt = pf.number(ss.get("WaveDT"), 0.25)
-    tmax = pf.number(ss.get("WaveTMax"), 0.0)
+    tmax = pf.number(ss.get("WaveTMax"), 0.0) if args.wave_tmax is None else args.wave_tmax
     nsteps = pf.wave_steps(tmax, dt)
     stmod = int(pf.number(ss.get("WaveStMod"), 0))
     mcf = pf.number(ss.get("MCFD"), 0.0) > 0.0
     memory = pf.grid_memory(nx, ny, nz, nsteps, stmod, mcf)
-    halved = pf.grid_memory(nx if along_y else 2 * nx - 1, ny if along_x else 2 * ny - 1, 2 * nz - 1, nsteps,
-                            stmod, mcf)
+    # the halving check: half the spacing along the axes named in --halve
+    hx = 2 * nx - 1 if "x" in args.halve and nx > 2 else nx
+    hy = 2 * ny - 1 if "y" in args.halve and ny > 2 else ny
+    hz = 2 * nz - 1 if "z" in args.halve else nz
+    halved = pf.grid_memory(hx, hy, hz, nsteps, stmod, mcf)
     outside = sum(1 for x, y, z in nodes if abs(x) > x_half or abs(y) > y_half or z < -z_depth)
     grid = {"X_HalfWidth": f"{x_half:.1f}", "Y_HalfWidth": f"{y_half:.1f}",
             "Z_Depth": f"{z_depth:g}" if z_depth < depth else '"default"',
             "NX": str(nx), "NY": str(ny), "NZ": str(nz)}
+    if args.wave_dir is not None:
+        grid["WaveDir"] = f"{wave_dir:g}"
+    if args.wave_tmax is not None:
+        grid["WaveTMax"] = f"{tmax:g}"
     print(f"shortest wavelength that matters at z = {z_top:.1f} m: {lam_short:.1f} m; spacing {spacing:.2f} m "
-          f"(1/{args.fraction:g})")
+          f"(1/{args.fraction:g}) along the waves, {sx:.2f} m in x, {sy:.2f} m in y")
     print(f"the wave-velocity variance falls to {args.decay:g} of its surface value at z = {z_cut:.1f} m; "
           f"{outside} of {len(nodes)} nodes lie outside the grid, all below that depth")
     print("SeaState rows: " + ", ".join(f"{k} {v}" for k, v in grid.items()))
-    print(f"stored {memory / 1e9:.2f} GB (start-up peak about {pf.PEAK_RATIO * memory / 1e9:.2f} GB); halved "
-          f"{halved / 1e9:.2f} GB (peak about {pf.PEAK_RATIO * halved / 1e9:.2f} GB)")
+    print(f"NStepWave {nsteps}: stored {memory / 1e9:.2f} GB (start-up peak about {pf.PEAK_RATIO * memory / 1e9:.2f} "
+          f"GB); halved in {args.halve} (NX {hx}, NY {hy}, NZ {hz}) {halved / 1e9:.2f} GB (peak about "
+          f"{pf.PEAK_RATIO * halved / 1e9:.2f} GB)")
     if args.json:
-        args.json.write_text(json.dumps({"seastate": grid, "halved": {
-            "NX": str(nx if along_y else 2 * nx - 1), "NY": str(ny if along_x else 2 * ny - 1), "NZ": str(2 * nz - 1)},
-            "spacing_m": spacing, "z_cut_m": z_cut, "memory_gb": memory / 1e9, "halved_memory_gb": halved / 1e9},
-            indent=2), encoding="utf-8")
+        args.json.write_text(json.dumps({"seastate": grid, "halved": {"NX": str(hx), "NY": str(hy), "NZ": str(hz)},
+                                         "spacing_m": spacing, "z_cut_m": z_cut, "memory_gb": memory / 1e9,
+                                         "halved_memory_gb": halved / 1e9}, indent=2), encoding="utf-8")
     return 0
 
 
@@ -213,6 +228,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--fraction", type=float, default=20.0)
     s.add_argument("--margin", type=float, default=20.0)
     s.add_argument("--decay", type=float, default=1e-6)
+    s.add_argument("--halve", default="x", help="the axes the halving check refines (x, y, z or a mix)")
+    s.add_argument("--wave-dir", type=float, help="size for this wave direction instead of the file's (deg)")
+    s.add_argument("--wave-tmax", type=float, help="size for this WaveTMax instead of the file's (s)")
     s.add_argument("--json", type=Path)
     p = sub.add_parser("prepare")
     p.add_argument("--case-dir", type=Path, required=True)
