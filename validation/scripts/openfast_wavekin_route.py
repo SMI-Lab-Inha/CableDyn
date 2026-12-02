@@ -17,7 +17,9 @@ reset) with ``examples/openfast/CableDyn_UMaine.dat``, short runs on small SeaSt
                those of the uninterrupted run, byte for byte, and the provenance records
                (<root>.CD.provenance.json) are the same but for restarted_from;
   refused      second-order kinematics (WvDiffQTF) and wave-current interaction (WvCrntMod 1 with a
-               current) stop at initialisation with a message naming SEASTATE_GRID.
+               current) stop at initialisation with a message naming SEASTATE_GRID;
+  record       the grid route on the platform-only grid, which the wave-grid guard stops at
+               initialisation, leaves a provenance record "stopped" with every line out of the grid.
 
 usage: openfast_wavekin_route.py --exe <openfast.exe> --case-dir <MD_Shared files> --work <dir>
 """
@@ -218,6 +220,20 @@ def main() -> int:
         if not ok:
             failures.append(f"refused {tag}")
             print("    ..." + flat[-1500:])
+
+    # the provenance record of a run the guard stops at initialisation: the grid route on the
+    # platform-only grid (default waveGridCheck error)
+    folder = prepare(args.case_dir, args.work / "record_stopped", {**LIGHT, "WaveDir": "0"}, 1.0, "SEASTATE_GRID")
+    code, _ = run(args.exe, folder, [FST])
+    record_path = folder / "case.CD.provenance.json"
+    record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}
+    lines = record.get("lines") or []
+    ok = (code != 0 and record.get("status") == "stopped" and bool(lines)
+          and all(entry.get("out_of_grid") for entry in lines))
+    print(f"record of a run the guard stops: {'stopped, lines out of the grid' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("record stopped")
+        print(f"    exit {code}, record {record}")
 
     if failures:
         print("FAIL: " + ", ".join(failures))
