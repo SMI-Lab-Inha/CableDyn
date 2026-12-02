@@ -117,7 +117,9 @@ def size(args: argparse.Namespace) -> int:
     ss = pf.values(fst.parent / f["SeaStFile"])
     joints = pf.hull_joints(fst.parent / f["HydroFile"]) if (fst.parent / f["HydroFile"]).exists() else []
     nodes = read_nodes(args.wavekin)
-    depth = pf.number(ss.get("WtrDpth"), pf.number(f.get("WtrDpth"), 0.0)) + pf.number(ss.get("MSL2SWL"), 0.0)
+    depth = pf.setting(ss, "WtrDpth", f, 0.0) + pf.setting(ss, "MSL2SWL", f, 0.0)
+    if pf.wave_mod(ss) != 2:
+        raise SystemExit(f"WaveMod {pf.wave_mod(ss)}: the sizing needs a JONSWAP or Pierson-Moskowitz sea (WaveMod 2)")
     z_top = min(0.0, max(z for _, _, z in nodes))
     lam_short = pf.shortest_wavelength(ss, depth, z_top)
     z_cut = velocity_variance_depth(ss, depth, args.decay)
@@ -127,7 +129,7 @@ def size(args: argparse.Namespace) -> int:
     x_half = max(abs(x) for x, _ in near) + args.margin
     y_half = max(abs(y) for _, y in near) + args.margin
     wave_dir = pf.number(ss.get("WaveDir"), 0.0) if args.wave_dir is None else args.wave_dir
-    multi = ss.get("WaveDirMod", "0") != "0"
+    multi = pf.multi_directional(ss)   # SeaState's rule for a short-crested sea
     # along each axis a long-crested sea at direction beta has the wavelength lambda/|cos| (x) or
     # lambda/|sin| (y); a short-crested one is taken at lambda on both, as is the vertical
     spacing = lam_short / args.fraction
@@ -178,37 +180,87 @@ def size(args: argparse.Namespace) -> int:
 
 
 def set_value(path: Path, key: str, value: str) -> None:
+    """Set an OpenFAST input value: the row whose first two words (separated by spaces, tabs,
+    commas or semicolons) are the value and the name, in either order, the name without regard
+    to case (OpenFAST's GetWords and ChkParseData)."""
     lines = path.read_text(encoding="latin-1").splitlines()
-    pattern = re.compile(rf"^(\s*)(\S+)(\s+{re.escape(key)}\b)")
-    hits = [i for i, line in enumerate(lines) if pattern.match(line)]
+    name = re.escape(key)
+    value_first = re.compile(rf"^(\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)([\s,;]+{name})(?=[\s,;]|$)", re.I)
+    name_first = re.compile(rf"^(\s*{name}[\s,;]+)(\"[^\"]*\"|'[^']*'|[^\s,;]+)", re.I)
+    hits = []
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("!", "#")):
+            continue
+        if value_first.match(line):
+            hits.append((i, value_first, lambda m: f"{m.group(1)}{value}{m.group(3)}"))
+        elif name_first.match(line):
+            hits.append((i, name_first, lambda m: f"{m.group(1)}{value}"))
     if len(hits) != 1:
         raise SystemExit(f"{path.name}: expected one {key} row, found {len(hits)}")
-    lines[hits[0]] = pattern.sub(lambda m: f"{m.group(1)}{value}{m.group(3)}", lines[hits[0]])
+    i, pattern, repl = hits[0]
+    lines[i] = pattern.sub(repl, lines[i], count=1)
     path.write_text("\n".join(lines) + "\n", encoding="latin-1")
 
 
 def set_waterkin(deck: Path, value: str, extra: str = "") -> None:
-    """The deck's WaterKin row set to value (added after dtM when there is none), plus extra rows."""
-    text = deck.read_text(encoding="latin-1")
-    row = re.compile(r"(?mi)^(\s*)\S+(\s+(?:WaterKin|WaveKin)\b)")
-    if row.search(text):
-        text = row.sub(lambda m: f"{m.group(1)}{value}{m.group(2)}", text, count=1)
+    """The deck's WaterKin row set to value (added after dtM when there is none), plus extra rows,
+    in its OPTIONS section only and never in a comment (CableDyn's reader strips # and ! and the
+    -- that starts a word). An inserted guard setting replaces the deck's (WaterKin, WaveKin,
+    waveGridCheck and wave_grid_check are read under one name each, the last row winning)."""
+    lines = deck.read_text(encoding="latin-1").splitlines()
+    section = ""
+    waterkin_rows, guard_rows, dtm_row = [], [], None
+    for i, raw in enumerate(lines):
+        text = pf.strip_comment(raw)
+        if not text:
+            continue
+        name = pf.section_name(text)
+        if name is not None:
+            section = name
+            continue
+        if section != "OPTIONS":
+            continue
+        row = pf.value_key(text)
+        if not row:
+            continue
+        key = pf.OPTION_ALIASES.get(row[1].lower(), row[1].lower())
+        if key == "waterkin":
+            waterkin_rows.append(i)
+        elif key == "wavegridcheck":
+            guard_rows.append(i)
+        elif key == "dtm" and dtm_row is None:
+            dtm_row = i
+    add = []
+    if waterkin_rows:
+        # every WaterKin row says the same, so the last one (the one CableDyn keeps) does
+        for i in waterkin_rows:
+            lines[i] = re.sub(r"^(\s*)\S+", lambda m: f"{m.group(1)}{value}", lines[i], count=1)
     else:
-        extra = f"{value}      WaterKin\n" + extra
-    if re.search(r"(?i)\bwave_?grid_?check\b", extra):
-        # the inserted guard setting replaces any the deck has (a later row would win)
-        text = re.sub(r"(?mi)^[ \t]*\S+[ \t]+wave_?grid_?check\b.*\n?", "", text)
-    if extra:
-        text, n = re.subn(r"(?mi)^([ \t]*\S+[ \t]+dtM\b.*)$", lambda m: m.group(1) + "\n" + extra.rstrip("\n"),
-                          text, count=1)
-        if n != 1:
-            raise SystemExit(f"{deck.name}: no dtM row to add the options after ({extra.strip()!r})")
-    deck.write_text(text, encoding="latin-1")
+        add.append(f"{value}      WaterKin")
+    add += [row for row in extra.splitlines() if row.strip()]
+    if any(re.search(r"(?i)\bwave_?grid_?check\b", row) for row in add):
+        for i in sorted(guard_rows, reverse=True):
+            del lines[i]
+            if dtm_row is not None and i < dtm_row:
+                dtm_row -= 1
+    if add:
+        if dtm_row is None:
+            raise SystemExit(f"{deck.name}: no dtM row in OPTIONS to add the options after ({add!r})")
+        lines[dtm_row + 1 : dtm_row + 1] = add
+    deck.write_text("\n".join(lines) + "\n", encoding="latin-1")
+
+
+def inside(root: Path, base: Path, name: str, what: str) -> Path:
+    """A file the case names, resolved as OpenFAST resolves it (from the folder `base` of the file
+    that names it), refused when it lies outside the copy of the case (`root`)."""
+    path = (base / name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise SystemExit(f"{what} {name} lies outside the case folder {root}; the copy would not hold it")
+    return path
 
 
 def prepare(args: argparse.Namespace) -> int:
     grid = json.loads(args.grid.read_text(encoding="utf-8"))
-    f = pf.values(args.case_dir / args.fst)
     for tag, rows, waterkin, extra in (
         ("reference", grid["seastate"], "SEASTATE_GRID", "warn      waveGridCheck\n"),
         ("halved", {**grid["seastate"], **grid["halved"]}, "SEASTATE_GRID", "warn      waveGridCheck\n"),
@@ -218,11 +270,16 @@ def prepare(args: argparse.Namespace) -> int:
         if folder.exists():
             shutil.rmtree(folder)
         shutil.copytree(args.case_dir, folder)
+        fst = inside(folder, folder, args.fst, "the .fst")
+        f = pf.values(fst)
+        # OpenFAST resolves the module files from the folder of the .fst
+        seastate = inside(folder, fst.parent, f["SeaStFile"], "SeaStFile")
+        mooring = inside(folder, fst.parent, f["MooringFile"], "MooringFile")
         for key, value in rows.items():
-            set_value(folder / f["SeaStFile"], key, value)
+            set_value(seastate, key, value)
         if args.tmax is not None:
-            set_value(folder / args.fst, "TMax", str(args.tmax))
-        set_waterkin(folder / f["MooringFile"], waterkin, extra)
+            set_value(fst, "TMax", str(args.tmax))
+        set_waterkin(mooring, waterkin, extra)
         print(f"prepared {folder} ({waterkin}; " + ", ".join(f"{k} {v}" for k, v in rows.items()) + ")")
     return 0
 

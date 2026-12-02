@@ -13,7 +13,8 @@ log named after the run's root, else the only record in the log's folder unless 
 is named after its root.
 
 usage: cabledyn_logscan.py <log or folder>... [--csv out.csv]
-exit code: 0 when no run has a guard finding, 1 when one has, 2 when no log was found.
+exit code: 0 when no run has a guard finding, 1 when one has, 2 when no log could be read (a missing
+or unreadable path is reported and skipped).
 """
 
 from __future__ import annotations
@@ -91,25 +92,39 @@ def scan(path: Path) -> dict[str, object]:
         if run["route"] == "unknown" and waves.get("route"):
             # a restarted run does not repeat the route line of its initialisation
             run["route"] = waves["route"]
-        for entry in record.get("lines") or []:
+        entries = record.get("lines")
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
             try:
                 lid = int(entry["id"])
             except (KeyError, TypeError, ValueError):
                 continue  # a line entry without a usable id
             line = lines.setdefault(lid, {})
             oog = entry.get("out_of_grid")
-            if oog:
+            if isinstance(oog, dict):
                 line["outside_nodes"] = oog.get("n_nodes_max")
                 line["outside_first_time"] = oog.get("first_time")
-                line["deepest"] = ", ".join(f"{v:g}" for v in oog.get("deepest_xyz") or [])
-                line["shallowest"] = ", ".join(f"{v:g}" for v in oog.get("shallowest_xyz") or [])
-            if entry.get("resolution_flags"):
-                line["resolution"] = ",".join(entry["resolution_flags"])
-            if entry.get("dropped_acceleration_variance_max") is not None:
+                line["deepest"] = xyz_text(oog.get("deepest_xyz"))
+                line["shallowest"] = xyz_text(oog.get("shallowest_xyz"))
+                if isinstance(oog.get("weighted_velocity_ratio_max"), (int, float)):
+                    line["velocity_ratio"] = oog["weighted_velocity_ratio_max"]
+            flags = entry.get("resolution_flags")
+            if isinstance(flags, list) and flags:
+                line["resolution"] = ",".join(str(f) for f in flags)
+            if all(isinstance(entry.get(k), (int, float)) for k in (
+                    "dropped_velocity_variance_max", "dropped_acceleration_variance_max")):
                 line["dropped_vel_var"] = entry["dropped_velocity_variance_max"]
                 line["dropped_acc_var"] = entry["dropped_acceleration_variance_max"]
     run["lines"] = lines
     return run
+
+
+def xyz_text(values: object) -> str:
+    """A position of the record as text (a null coordinate, a non-finite one, as null)."""
+    if not isinstance(values, list):
+        return ""
+    return ", ".join(f"{v:g}" if isinstance(v, (int, float)) else "null" for v in values)
 
 
 RECORD_SUFFIXES = (".CD.provenance.json", ".FarmCD.provenance.json")
@@ -143,11 +158,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logs: list[Path] = []
     for p in args.paths:
-        logs.extend(sorted(p.rglob("*.log")) if p.is_dir() else [p])
-    if not logs:
-        print("no log found")
+        if p.is_dir():
+            logs.extend(sorted(p.rglob("*.log")))
+        elif p.is_file():
+            logs.append(p)
+        else:
+            print(f"{p}: no such log or folder")
+    runs = []
+    for log in logs:
+        try:
+            runs.append(scan(log))
+        except OSError as error:
+            print(f"{log}: cannot be read ({error})")
+    if not runs:
+        # exit 1 means a guard finding; nothing read is an input error
+        print("no log could be read")
         return 2
-    runs = [scan(log) for log in logs]
     flagged = 0
     rows = []
     for run in runs:
@@ -174,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
             parts = []
             if "outside_nodes" in v:
                 parts.append(f"{v['outside_nodes']} nodes outside the grid from t = {v['outside_first_time']} s, "
-                             f"deepest ({v['deepest']}), shallowest ({v['shallowest']})")
+                             f"deepest ({v['deepest']}), shallowest ({v['shallowest']})"
+                             + (f", weighted velocity ratio {v['velocity_ratio']:.3g}" if "velocity_ratio" in v else ""))
             if "resolution" in v:
                 parts.append(str(v["resolution"]))
             if "dropped_acc_var" in v:
@@ -185,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             rows.append({"log": run["log"], "route": run["route"], "ended": run["ended"], "line": lid, **v})
     if args.csv:
         keys = ["log", "route", "ended", "line", "outside_nodes", "outside_first_time", "deepest", "shallowest",
-                "resolution", "dropped_vel_var", "dropped_acc_var"]
+                "velocity_ratio", "resolution", "dropped_vel_var", "dropped_acc_var"]
         with args.csv.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=keys, extrasaction="ignore")
             writer.writeheader()

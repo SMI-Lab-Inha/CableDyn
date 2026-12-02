@@ -328,8 +328,19 @@ the ``.fst``, its SeaState and HydroDyn files and the CableDyn deck, and reports
   joint, with its memory. Without Morison members the hull reads no grid (the WAMIT excitation
   with ``ExctnDisp = 0`` is built from the wave components) and the smallest grid serves.
 
-It exits with 1 when the run would stop. The check uses the line end points, so a line's sag
-between them is judged by its deeper end; the guard in the run tests every node at every step.
+It reads the files as CableDyn and OpenFAST do: an OpenFAST value from either of the first two
+words of its row, without regard to case; the deck's sections under CableDyn's names, its
+options under either spelling with the last row winning, and a WaterKin file for what the lines
+take from SeaState (the guard checks only that); SeaState's rules for a short-crested sea and for
+``WvCrntMod`` without a current; the component directions of ``WaveMod = 7`` and, for
+``WaveMod = 6``, the supplied kinematics themselves (up to 256 MB; larger data are judged by
+CableDyn at initialisation). It also stops on what fails CableDyn's initialisation whatever the
+grid: a nonzero ``MSL2SWL`` or a SeaState ``WtrDpth`` other than the ``.fst``'s with SeaState
+waves or current. It exits with 1 when the run would stop, 2 when a file cannot be read or the
+case is not a CableDyn one. The check uses the line end points (a Body point at its body's
+position plus its offset; an end above the still-water level carries no fluid load and is left
+out), so a line's sag between them is judged by its deeper end; the guard in the run tests every
+node at every step.
 
 **Memory.** SeaState stores, for each of the ``NStepWave + 1`` wave steps (``NStepWave`` is
 ``WaveTMax/WaveDT`` rounded up to an even number), at each of the (2 ``NX`` − 1)(2 ``NY`` − 1)
@@ -348,7 +359,9 @@ line the guard's findings; it reads the provenance record of the same run
 (:ref:`outputs-provenance`), which under ``waveGridCheck warn`` covers the whole run where the log
 shows only the first warning: the record named after the log (``run.log`` and
 ``run.CD.provenance.json``), else the only record in the log's folder unless another log there is
-named after it. ``--csv`` writes one row per run and line.
+named after it. ``--csv`` writes one row per run and line, with the weighted velocity ratio of
+each line that left the grid. It exits with 1 on a guard finding and with 2 when no log could be
+read (a missing or unreadable path is reported and skipped).
 
 Run and confirm
 ---------------

@@ -114,8 +114,8 @@ def main() -> int:
                     "--json", str(report)]) == 0, "the node-wise route needs no grid over the lines")
     data = json.loads(report.read_text(encoding="utf-8"))
     check(data["spectral_supported"] is True and data["route"] == "seastate_spectral", "spectral route reported")
-    check(pre.main([str(write_case(out / "doppler", {"WvCrntMod": "1"}, waterkin="SEASTATE_SPECTRAL"))]) == 1,
-          "the node-wise route refuses WvCrntMod 1")
+    doppler = write_case(out / "doppler", {"WvCrntMod": "1", "CurrMod": "1"}, waterkin="SEASTATE_SPECTRAL")
+    check(pre.main([str(doppler)]) == 1, "the node-wise route refuses WvCrntMod 1 with a current")
     # stored memory: 73 x 3 x 11 points, 1000 + 1 steps, 7 values, the surface and its spectrum
     expected = 4 * ((73 * 3 * 11 * 7 + 73 * 3) * 1001 + 73 * 3 * 2 * 501)
     check(abs(pre.grid_memory(37, 2, 11, 1000, 0, False) - expected) < 1.0, "the stored-memory formula")
@@ -236,15 +236,15 @@ def main() -> int:
     # the converged-grid script's warn row replaces the deck's own guard setting
     conv = load_path(ROOT / "validation" / "scripts" / "openfast_wavekin_converged.py", "openfast_wavekin_converged")
     deck_path = out / "guard_deck.dat"
-    deck_path.write_text("x\n0.025 dtM\nSEASTATE WaterKin\nerror waveGridCheck\nerror  wave_grid_check\n",
-                         encoding="latin-1")
+    deck_path.write_text("x\n--- OPTIONS ---\n0.025 dtM\nSEASTATE WaterKin\nerror waveGridCheck\n"
+                         "error  wave_grid_check\n", encoding="latin-1")
     conv.set_waterkin(deck_path, "SEASTATE_GRID", "warn      waveGridCheck\n")
     guard_rows = [r for r in deck_path.read_text(encoding="latin-1").splitlines() if "grid_check" in r.lower()
                   or "gridcheck" in r.lower()]
     check(guard_rows == ["warn      waveGridCheck"], f"one guard row, warn: {guard_rows}")
 
     # an indented dtM row still takes the options, and a deck without one is a named error
-    deck_path.write_text("x\n   0.025   dtM\n", encoding="latin-1")
+    deck_path.write_text("x\n--- OPTIONS ---\n   0.025   dtM\n", encoding="latin-1")
     conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "")
     check("SEASTATE_SPECTRAL      WaterKin" in deck_path.read_text(encoding="latin-1"),
           "the WaterKin row is added after an indented dtM")
@@ -271,6 +271,174 @@ def main() -> int:
           "still water with a shallow grid passes")
     check(pre.main([str(write_case(out / "current_shallow", {"WaveMod": "0", "CurrMod": "1", **shallow})),
                     "--margin", "0"]) == 1, "a shallow grid under SeaState's current stops")
+
+    # --- the tools read cases as CableDyn and OpenFAST do (each check failed before its fix) ---
+    def runs(case: Path, *extra: str) -> tuple[int, dict]:
+        report = case.parent / "report.json"
+        report.unlink(missing_ok=True)
+        code = pre.main([str(case), "--json", str(report), *extra])
+        return code, json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
+
+    def waterkin_file(folder: Path, wavekinmod: str, currentmod: str) -> None:
+        rows = ["MoorDyn v2 water kinematics", "x", "--- waves ---", f"{wavekinmod}  WaveKinMod", '""  WaveKinFile',
+                "0.25  dtWave", "0  WaveDir", "- x", "1", "- y", "1", "- z", "1", "--- current ---",
+                f"{currentmod}  CurrentMod", "z ux uy", "(m) (m/s) (m/s)", "0 0.5 0", "-200 0 0"]
+        (folder / "kin.dat").write_text("\n".join(rows) + "\n", encoding="ascii")
+
+    def item_A() -> None:
+        # A: a WaterKin file decides what the lines take; neither waves nor current: the grid is not read
+        wk = write_case(out / "waterkin_file", small, waterkin="kin.dat")
+        waterkin_file(wk.parent, "0", "1")
+        code, data = runs(wk)
+        check(code == 0 and not data["line_waves"] and not data["line_current"],
+              f"a WaterKin file without SeaState waves or current: the lines read no grid ({code})")
+        waterkin_file(wk.parent, "SEASTATE", "1")
+        check(runs(wk)[0] == 1, "a WaterKin file taking SeaState's waves: the grid coverage counts")
+
+    def item_B() -> None:
+        # B: WaveMod 6 is judged from the supplied data, WaveMod 7 from its component directions
+        ext = write_case(out / "external", {"WaveMod": "6", "WaveDir": "30", "WvKinFile": "ext", "NX": "2", "NY": "2",
+                                            "X_HalfWidth": "900", "Y_HalfWidth": "900", "NZ": "2"})
+
+        def external_data(folder: Path, along_y: bool) -> None:
+            header = ["x"] * 13
+            for ext_name in (".Vxi", ".Vyi", ".Vzi", ".Axi", ".Ayi", ".Azi"):
+                rows = []
+                for step in range(3):
+                    for _ in range(2):          # z levels
+                        for j in range(3):      # y points
+                            base = math.cos(0.3 * step + (0.5 * j if along_y else 0.0))
+                            rows.append(" ".join(f"{base + (0.0 if along_y else 0.2 * i):.6e}" for i in range(3)))
+                (folder / f"ext{ext_name}").write_text("\n".join(header + rows) + "\n", encoding="ascii")
+
+        external_data(ext.parent, along_y=False)
+        code, data = runs(ext, "--margin", "0")
+        check(code == 1 and any("NX" in s and "NY" not in s for s in data["stops"]),
+              f"WaveMod 6 varying along x only: NX = 2 stops, NY = 2 does not, whatever WaveDir says ({data.get('stops')})")
+        comp = write_case(out / "components", {"WaveMod": "7", "WaveDir": "30", "WvKinFile": "comp.txt"})
+        (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n0.7 1.0 0.0 30.0\n", encoding="ascii")
+        check(runs(comp, "--margin", "0")[0] == 0, "WaveMod 7 components along x on NY = 2 pass, WaveDir ignored")
+        (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n0.7 1.0 45.0 30.0\n", encoding="ascii")
+        check(runs(comp, "--margin", "0")[0] == 1, "WaveMod 7 with a component at 45 deg on NY = 2 stops")
+
+    def item_1() -> None:
+        # 1: MSL2SWL with SeaState waves stops CableDyn's initialisation
+        check(runs(write_case(out / "msl", {"MSL2SWL": "1.5"}), "--margin", "0")[0] == 1, "MSL2SWL = 1.5 m stops")
+
+    def item_3() -> None:
+        # 3: spreading counts only for WaveMod 2, 3 or 4 and more than one direction
+        spread = {"WaveDirMod": "1", "WaveDirRange": "60", "WaveNDir": "5"}
+        check(runs(write_case(out / "spread_regular", {"WaveMod": "1", **spread}), "--margin", "0")[0] == 0,
+              "WaveDirMod 1 on a regular wave (WaveMod 1) is not short-crested")
+        check(runs(write_case(out / "spread_one", {**spread, "WaveNDir": "1"}), "--margin", "0")[0] == 0,
+              "WaveDirMod 1 with one direction is not short-crested")
+        check(runs(write_case(out / "spread", spread), "--margin", "0")[0] == 1, "a short-crested sea on NY = 2 stops")
+
+    def item_4() -> None:
+        # 4: WvCrntMod without a current is off in SeaState
+        code, data = runs(write_case(out / "wvcrnt_still", {"WvCrntMod": "1"}, waterkin="SEASTATE_SPECTRAL"))
+        check(code == 0 and data["spectral_supported"], "WvCrntMod 1 with CurrMod 0 is not refused")
+
+    def item_5() -> None:
+        # 5: Fortran spellings of a logical
+        for spelling in (".TRUE.", ".T.", "t", "True"):
+            code, data = runs(write_case(out / "qtf", {"WvDiffQTF": spelling}, waterkin="SEASTATE_SPECTRAL"))
+            check("second-order kinematics" in data.get("spectral_refusals", []), f"WvDiffQTF {spelling} is true")
+
+    def item_6() -> None:
+        # 6: OpenFAST takes the name from either word, without regard to case, commas and semicolons separating
+        for row in ("WaveDir 30", "30 wavedir", "30, WaveDir", "30;WAVEDIR"):
+            case = write_case(out / "words", {})
+            text = (case.parent / "SeaState.dat").read_text(encoding="ascii")
+            (case.parent / "SeaState.dat").write_text(text.replace("           0   WaveDir   - x", row), encoding="ascii")
+            check(runs(case, "--margin", "0")[0] == 1, f"'{row}' sets WaveDir 30 (NY = 2 stops)")
+
+    def item_7() -> None:
+        # 7: the two spellings of an option are one option, the last row winning
+        check(runs(write_case(out / "alias_last", {"WaveDir": "30"}, "warn waveGridCheck\nerror wave_grid_check"),
+                   "--margin", "0")[0] == 1, "error wave_grid_check after warn waveGridCheck: the guard stops")
+
+    def item_8() -> None:
+        # 8: CableDyn's section names and its header rule
+        named = write_case(out / "section_names", small)
+        text = (named.parent / "deck.dat").read_text(encoding="ascii")
+        text = text.replace("--------------------- POINTS -------------------------------",
+                            "------- CONNECTION PROPERTIES ------- # MoorDyn v1 name")
+        text = text.replace("--------------------- LINES --------------------------------", "- - --- LINE PROPERTIES")
+        (named.parent / "deck.dat").write_text(text, encoding="ascii")
+        code, data = runs(named)
+        check(code == 1 and len(data["lines"]) == 2 and all(e["outside_axes"] for e in data["lines"]),
+              f"CONNECTION PROPERTIES and LINE PROPERTIES sections are read ({data.get('lines')})")
+
+    def item_9() -> None:
+        # 9: a Body<N> point is an offset from its body
+        body = write_case(out / "body_point", {"X_HalfWidth": "300", "Y_HalfWidth": "300", "Z_Depth": "40",
+                                               "NX": "2", "NZ": "2"})
+        text = (body.parent / "deck.dat").read_text(encoding="ascii")
+        text = text.replace("--------------------- POINTS", "--------------------- BODIES ---\nID Type X Y Z r p y M V\n"
+                            "1 Coupled 500 0 0 0 0 0 1e6 0 0 0 0 0 0\n--------------------- POINTS")
+        text = text.replace("1 Coupled -58 0 -14\n2 Fixed -837.6 0 -200\n", "1 Body1 0 0 -10\n2 Fixed -100 0 -30\n")
+        text = text.replace("2 3 4 -\n", "")
+        (body.parent / "deck.dat").write_text(text, encoding="ascii")
+        code, data = runs(body, "--margin", "0")
+        check(data.get("lines", [{}])[0].get("outside_axes") == ["x"],
+              f"a Body1 point at 500 m lies outside a 300 m grid ({data.get('lines')})")
+
+    def item_11() -> None:
+        # 11: a missing log is reported, and no readable log is an input error
+        check(scan.main([str(out / "no_such.log")]) == 2, "a missing log exits 2")
+
+    def item_12() -> None:
+        # 12: the converged-grid script edits the OPTIONS rows only, never a comment
+        deck_path.write_text("--- OPTIONS ---\n# 0.1 dtM\n! SEASTATE WaterKin\n0.025 dtM\n--- OUTPUTS ---\n"
+                             "SEASTATE WaterKin\n", encoding="latin-1")
+        conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "warn waveGridCheck\n")
+        rows = deck_path.read_text(encoding="latin-1").splitlines()
+        check(rows[1:3] == ["# 0.1 dtM", "! SEASTATE WaterKin"] and rows[3:6] == ["0.025 dtM",
+              "SEASTATE_SPECTRAL      WaterKin", "warn waveGridCheck"] and rows[-1] == "SEASTATE WaterKin",
+              f"comments and other sections are left alone: {rows}")
+
+    def item_13() -> None:
+        # 13: the module files resolve from the .fst folder and stay inside the copy
+        nested = out / "nested_case"
+        inner = write_case(nested / "run", {})
+        (nested / "grid.json").write_text(json.dumps({"seastate": {"NX": "41"}, "halved": {"NX": "81"}}), encoding="utf-8")
+        conv.prepare(argparse.Namespace(grid=nested / "grid.json", case_dir=nested, fst="run/case.fst",
+                                        out=out / "nested_out", tmax=None))
+        check("41   NX" in (out / "nested_out" / "reference" / "run" / "SeaState.dat").read_text(encoding="ascii"),
+              "prepare edits the SeaState file next to the .fst")
+        text = inner.read_text(encoding="ascii").replace('"SeaState.dat"', '"../../outside.dat"')
+        inner.write_text(text, encoding="ascii")
+        try:
+            conv.prepare(argparse.Namespace(grid=nested / "grid.json", case_dir=nested, fst="run/case.fst",
+                                            out=out / "nested_out", tmax=None))
+            check(False, "a SeaState file outside the case is refused")
+        except SystemExit:
+            pass
+
+    def item_S() -> None:
+        # own sweep: another mooring module is not checked; without SeaState nothing reads a grid;
+        # an end above the still-water level carries no fluid load and the guard skips it
+        other = write_case(out / "moordyn", small)
+        other.write_text(other.read_text(encoding="ascii") + "3  CompMooring - x\n", encoding="ascii")
+        check(pre.main([str(other)]) == 2, "CompMooring 3 is not a CableDyn case")
+        still = write_case(out / "no_seastate", small)
+        still.write_text(still.read_text(encoding="ascii") + "0  CompSeaSt - x\n", encoding="ascii")
+        check(pre.main([str(still)]) == 0, "CompSeaSt 0: no grid is read")
+        dry = write_case(out / "dry_end", {"X_HalfWidth": "100", "Y_HalfWidth": "100"})
+        text = (dry.parent / "deck.dat").read_text(encoding="ascii")
+        text = text.replace("2 Fixed -837.6 0 -200\n", "2 Fixed -837.6 0 5\n").replace("2 3 4 -\n", "")
+        (dry.parent / "deck.dat").write_text(text, encoding="ascii")
+        check(runs(dry, "--margin", "0")[1].get("lines", [{}])[0].get("outside_axes") == [],
+              "a line end above the still-water level is not checked against the grid")
+
+    for tag, item in (("S", item_S), ("A", item_A), ("B", item_B), ("1", item_1), ("3", item_3), ("4", item_4), ("5", item_5),
+                      ("6", item_6), ("7", item_7), ("8", item_8), ("9", item_9), ("11", item_11), ("12", item_12),
+                      ("13", item_13)):
+        try:
+            item()
+        except Exception as error:  # an item that raises fails, the others still run
+            failures.append(f"item {tag} raised {type(error).__name__}: {error}")
 
     if failures:
         print("FAIL: " + "; ".join(failures))
