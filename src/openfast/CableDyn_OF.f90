@@ -1125,7 +1125,8 @@ CONTAINS
          ! (the node-wise route reads no grid for the lines)
          IF (.NOT. Inst(id)%nwk_on) THEN
             CALL check_wavefield_resolution( Inst(id), InitInp%WaveField, ErrStat2, ErrMsg2 )
-            IF (ErrStat2 /= ErrID_None) CALL prov_note( Inst(id), 'resolution', 0.0_DbKi, .TRUE. )
+            IF (ErrStat2 /= ErrID_None) CALL prov_note( Inst(id), 'resolution', 0.0_DbKi, .TRUE., &
+                                                        ErrStat2 >= AbortErrLev )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
             IF (ErrStat >= AbortErrLev) RETURN
             CALL note_seastate_deep_interval( Inst(id), InitInp%WaveField )
@@ -2408,7 +2409,8 @@ CONTAINS
       IF (check_grid) THEN
          inst_e%grid_flag_new = .FALSE.
          CALL check_wavefield_grid( inst_e, p%WaveField, t_sample, init_call, ErrStat2, ErrMsg2 )
-         IF (inst_e%grid_flag_new) CALL prov_note( inst_e, 'out_of_grid', t_sample, ErrStat2 /= ErrID_None )
+         IF (inst_e%grid_flag_new) CALL prov_note( inst_e, 'out_of_grid', t_sample, ErrStat2 /= ErrID_None, &
+                                                   ErrStat2 >= AbortErrLev )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
       END IF
@@ -3321,16 +3323,17 @@ CONTAINS
       IF (agg%line_is_cable(line_id)) b = agg%fl_nlines + b
    END FUNCTION prov_line_block
 
-   SUBROUTINE prov_note( inst_e, kind, t_event, write_now )
+   SUBROUTINE prov_note( inst_e, kind, t_event, write_now, stopping )
       !! Record in the provenance record the lines whose sampling nodes the wave-grid guard just
       !! flagged (inst_e%fx_flag): kind 'out_of_grid' (with the time, the count and the deepest and
       !! shallowest flagged node) or 'resolution' (the flag "grid_coarse_across_waves"). The record
-      !! is rewritten at once when write_now (the guard reported: a run it stops still leaves the
-      !! record), else at the end of the run.
+      !! is rewritten at once when write_now (the guard reported), else at the end of the run; when
+      !! the guard stops the run (stopping) it is written "stopped" at once, since a run stopped at
+      !! initialisation does not reach CD_End.
       TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
       CHARACTER(*),         INTENT(IN   ) :: kind
       REAL(DbKi),           INTENT(IN   ) :: t_event
-      LOGICAL,              INTENT(IN   ) :: write_now
+      LOGICAL,              INTENT(IN   ) :: write_now, stopping
       INTEGER(IntKi) :: k, b, i, n
       CHARACTER(64), ALLOCATABLE :: grown(:)
       IF (.NOT. ALLOCATED(inst_e%prov%lines) .OR. .NOT. ALLOCATED(inst_e%fx_flag)) RETURN
@@ -3364,7 +3367,11 @@ CONTAINS
             END IF
          END ASSOCIATE
       END DO
-      IF (write_now) CALL prov_write( inst_e, 'init' )
+      IF (stopping) THEN
+         CALL prov_write( inst_e, 'stopped' )
+      ELSE IF (write_now) THEN
+         CALL prov_write( inst_e, 'init' )
+      END IF
    END SUBROUTINE prov_note
 
    PURE INTEGER(IntKi) FUNCTION prov_mirror_size( inst_e ) RESULT(n)

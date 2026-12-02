@@ -1174,9 +1174,12 @@ named from the run's output root, beside its CableDyn result file:
 The C API writes no files and no record. The record is written when the run starts (``"status":
 "init"``) and again when it ends (``"complete"`` after a normal end, ``"stopped"`` when it ended on
 an error), each time to a temporary file that then replaces it, so a reader never sees half a
-file. A run the wave-grid guard stops writes the record at the stop. The JSON object, schema
-``"cabledyn.provenance/1"``, holds these keys; a value CableDyn does not know is ``null``, never a
-guess:
+file. A run the wave-grid guard stops writes it, ``"stopped"``, at the stop, also during the
+initialisation; a coupled run that stops on another error before its initialisation ends (a
+rejected input) writes none, and the standalone driver writes it once the deck is read. Under
+``waveGridCheck warn`` the record is also rewritten, still ``"init"``, when the guard gives its
+warning. The JSON object, schema ``"cabledyn.provenance/1"``, holds these keys; a value CableDyn
+does not know is ``null``, never a guess:
 
 .. list-table::
    :header-rows: 1
