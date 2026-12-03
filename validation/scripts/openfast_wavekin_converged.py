@@ -300,6 +300,14 @@ def inside(root: Path, base: Path, name: str, what: str) -> Path:
 
 def prepare(args: argparse.Namespace) -> int:
     grid = json.loads(args.grid.read_text(encoding="utf-8"))
+    # each copy replaces its folder: refuse, before anything is deleted, a folder that is the case,
+    # holds it, or lies inside it (the copy would then delete the case or copy into itself)
+    source = args.case_dir.resolve()
+    for tag in ("reference", "halved", "spectral"):
+        dest = (args.out / tag).resolve()
+        if dest == source or dest in source.parents or source in dest.parents:
+            raise SystemExit(f"the output folder {dest} overlaps the case folder {source}: choose an --out "
+                             "outside the case and not above it")
     for tag, rows, waterkin, extra in (
         ("reference", grid["seastate"], "SEASTATE_GRID", "warn      waveGridCheck\n"),
         ("halved", {**grid["seastate"], **grid["halved"]}, "SEASTATE_GRID", "warn      waveGridCheck\n"),

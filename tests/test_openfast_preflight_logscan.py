@@ -21,6 +21,7 @@ import argparse
 import importlib.util
 import json
 import math
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -523,6 +524,22 @@ def main() -> int:
             check(False, "a SeaState file outside the case is refused")
         except SystemExit:
             pass
+        inner.write_text(text.replace('"../../outside.dat"', '"SeaState.dat"'), encoding="ascii")
+        # an output folder that is the case, holds it or lies inside it is refused before anything is
+        # deleted: a case folder named "reference" under --out, and --out inside the case
+        named = out / "overlap" / "reference"
+        if named.exists():
+            shutil.rmtree(named)
+        shutil.copytree(nested, named)
+        for case_dir, out_dir, what in ((named, named.parent, "the case is an output folder"),
+                                        (named, named / "sub", "the output lies inside the case")):
+            try:
+                conv.prepare(argparse.Namespace(grid=nested / "grid.json", case_dir=case_dir, fst="run/case.fst",
+                                                out=out_dir, tmax=None))
+                check(False, f"overlapping folders are refused: {what}")
+            except SystemExit as stop:
+                check("overlaps" in str(stop), f"the refusal names the overlap ({what}): {stop}")
+            check((named / "run" / "case.fst").exists(), f"the case survives a refused prepare ({what})")
 
     def item_S() -> None:
         # own sweep: another mooring module is not checked; without SeaState nothing reads a grid;
