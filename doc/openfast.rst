@@ -126,7 +126,9 @@ Fluid source
 ~~~~~~~~~~~~
 
 With no WaterKin policy (``0 WaterKin``, the default), CableDyn samples the complete enabled
-SeaState wave and current field at its line nodes and refreshes it every CableDyn step. A
+SeaState wave and current field at its line nodes and refreshes it every CableDyn step, at the
+end of the step and at the nodes' positions then: their positions at the last committed step
+advanced by their velocity (from their last two committed positions). A
 WaterKin file can select file waves, a file depth-dependent current, host waves, or host
 current independently where the field is separable. Unsupported or double-counted combinations
 fail during initialisation. The selector matrix is in :doc:`options` and :doc:`driver_format`.

@@ -137,7 +137,8 @@ MODULE CableDyn
                               CD_Recompute_System_Acceleration, CD_SYSTEM_OK
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
-   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WAVEGRID_DIR_TOL, &
+   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
+                                CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
    USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
@@ -280,6 +281,12 @@ MODULE CableDyn
       ! as sampled at each node, and the nodes it flags
       REAL(wp), ALLOCATABLE   :: fx_zeta(:)
       LOGICAL, ALLOCATABLE    :: fx_flag(:)
+      ! the grid route samples SeaState at the nodes' positions advanced to the sample time (fx_smp):
+      ! the positions read (fx_xyz) are those of the last commit, the start of the mooring interval
+      ! whose end is sampled; the advance takes each node's velocity from its positions at the last
+      ! two distinct commit times (smp_x at smp_t, smp_xl at smp_tl), carried through a checkpoint
+      REAL(wp), ALLOCATABLE   :: fx_smp(:,:), smp_x(:,:), smp_xl(:,:)
+      REAL(DbKi)              :: smp_t = -1.0_DbKi, smp_tl = -1.0_DbKi
       ! TRUE once the warning that sampling nodes lie outside the SeaState wave-kinematics grid has
       ! been issued (OPTION waveGridCheck warn): one warning per run (check_wavefield_grid).
       LOGICAL                 :: grid_warned = .FALSE.
@@ -1077,7 +1084,8 @@ CONTAINS
          ALLOCATE (Inst(id)%fx_xyz(3, Inst(id)%nfluid), Inst(id)%fx_vel(3, Inst(id)%nfluid), &
                    Inst(id)%fx_acc(3, Inst(id)%nfluid), Inst(id)%fx_wl(Inst(id)%nfluid), &
                    Inst(id)%fx_pd(Inst(id)%nfluid), Inst(id)%fx_zeta(Inst(id)%nfluid), &
-                   Inst(id)%fx_flag(Inst(id)%nfluid), STAT=ErrStat2)
+                   Inst(id)%fx_flag(Inst(id)%nfluid), Inst(id)%fx_smp(3, Inst(id)%nfluid), &
+                   Inst(id)%smp_x(3, Inst(id)%nfluid), Inst(id)%smp_xl(3, Inst(id)%nfluid), STAT=ErrStat2)
          IF (ErrStat2 /= 0) THEN
             CALL SetErrStat( ErrID_Fatal, 'Could not allocate the ambient-fluid sampling workspace.', &
                              ErrStat, ErrMsg, RoutineName )
@@ -1796,7 +1804,8 @@ CONTAINS
          ALLOCATE (Inst(id)%fx_xyz(3, Inst(id)%nfluid), Inst(id)%fx_vel(3, Inst(id)%nfluid), &
                    Inst(id)%fx_acc(3, Inst(id)%nfluid), Inst(id)%fx_wl(Inst(id)%nfluid), &
                    Inst(id)%fx_pd(Inst(id)%nfluid), Inst(id)%fx_zeta(Inst(id)%nfluid), &
-                   Inst(id)%fx_flag(Inst(id)%nfluid), STAT=ErrStat2)
+                   Inst(id)%fx_flag(Inst(id)%nfluid), Inst(id)%fx_smp(3, Inst(id)%nfluid), &
+                   Inst(id)%smp_x(3, Inst(id)%nfluid), Inst(id)%smp_xl(3, Inst(id)%nfluid), STAT=ErrStat2)
          IF (ErrStat2 /= 0) THEN
             CALL SetErrStat( ErrID_Fatal, 'Could not allocate the ambient-fluid workspace (rebuild).', &
                              ErrStat, ErrMsg, RoutineName )
@@ -2136,19 +2145,19 @@ CONTAINS
                                 TRIM(em), ErrStat, ErrMsg, RoutineName )
                RETURN
             END IF
-            ! SeaState ambient fluid: sample the WaveField at the line nodes' committed
-            ! positions, at the END of this mooring interval (where the implicit step
-            ! prescribes the boundary), and hold the fields over the step. The advance
-            ! runs on the LAST glue substep of the interval, so the interval end is
+            ! SeaState ambient fluid: sample the WaveField at the line nodes' positions at the
+            ! END of this mooring interval (where the implicit step prescribes the boundary),
+            ! advanced there from their committed positions, and hold the fields over the step.
+            ! The advance runs on the LAST glue substep of the interval, so the interval end is
             ! t + p%dtCoupling -- the SAME time the coupled-kinematics interpolation
             ! above uses (t + dt_moor from here would sit almost a full mooring step in
             ! the future under supercycling, phase-shifting the wave kinematics).
             ! Runs AFTER the snapshot: a correction re-entry restores the step-start
-            ! state and re-samples at the same committed positions.
+            ! state and re-samples from the same committed positions.
             IF (Inst(id)%use_extfluid) THEN
                IF (Inst(id)%prof_enabled) CALL SYSTEM_CLOCK(prof_phase0)
-               ! (the positions are those of the interval start, the last commit; the node-wise route
-               ! advances them from there, the grid route samples them as they are)
+               ! (the positions read are those of the interval start, the last commit; both routes
+               ! advance them from there to the sample time)
                CALL sample_wavefield( Inst(id), p, m, t + p%dtCoupling, ErrStat2, ErrMsg2, &
                                       t_positions=Inst(id)%t_commit )
                IF (ErrStat2 < AbortErrLev) CALL save_held_fluid( Inst(id), other )
@@ -2236,7 +2245,8 @@ CONTAINS
 
 !----------------------------------------------------------------------------------------------------------------------------------
    SUBROUTINE sample_wavefield( inst_e, p, m, t_sample, ErrStat, ErrMsg, at_init, t_positions )
-      !! Sample the SeaState WaveField at every mooring line node's committed position --
+      !! Sample the SeaState WaveField at every mooring line node -- at its committed position
+      !! advanced to t_sample (advance_sample_positions) --
       !! fluid velocity (waves + current), fluid acceleration, and the local free-surface
       !! elevation -- and prescribe them to the aggregate for the coming advance. Nodes
       !! are forced in-water for kinematics (forceNodeInWater = .TRUE., the MoorDyn
@@ -2288,6 +2298,10 @@ CONTAINS
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(em), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
+      ! the positions the guard and the provenance record check and report (fx_smp): on the grid
+      ! route those SeaState is asked at, the positions read advanced to the sample time below; on
+      ! the node-wise route the positions read
+      inst_e%fx_smp = inst_e%fx_xyz
       ! SeaState measures its wave field and grid from the still-water level, and its node
       ! queries take SWL-relative positions; the mooring samples it at positions relative to the
       ! mean sea level, which coincide only for MSL2SWL = 0. Checked here, where the deck's
@@ -2332,6 +2346,10 @@ CONTAINS
             CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: '//TRIM(em), ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
+      ! the grid route samples at the positions advanced to the sample time (fx_smp)
+      t_pos = t_sample
+      IF (PRESENT(t_positions)) t_pos = t_positions
+      CALL advance_sample_positions( inst_e, t_sample, t_pos )
       check_grid = .TRUE.
       IF (timed) CALL SYSTEM_CLOCK(prof_c0, prof_rate)
       DO i = 1, inst_e%nfluid
@@ -2344,7 +2362,7 @@ CONTAINS
             nodeInWater = 0_IntKi
          ELSE
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_xyz(:, i), ReKi), .TRUE., &
+                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., &
                                            inst_e%agg%host_current_enabled, nodeInWater, &
                                            zeta1, zeta2, zeta, pdyn, fv, fa, famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -2362,7 +2380,7 @@ CONTAINS
             ! Below SWL and for Wheeler stretching, retain the same four
             ! vertical grid nodes and interpolation weights as the sampler.
             n_current_nodes = 4
-            IF (p%WaveField%WaveStMod < 3_IntKi .AND. inst_e%fx_xyz(3, i) > 0.0_wp) &
+            IF (p%WaveField%WaveStMod < 3_IntKi .AND. inst_e%fx_smp(3, i) > 0.0_wp) &
                n_current_nodes = 1
             DO l = 1, n_current_nodes
                IF (n_current_nodes == 1) THEN
@@ -2397,7 +2415,7 @@ CONTAINS
             ! subtract both, then restore the analytically reconstructed steady
             ! current. The remainder from the first sample is dynamic current.
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_xyz(:, i), ReKi), .TRUE., .FALSE., nodeInWater, &
+                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., .FALSE., nodeInWater, &
                                            wave_zeta1, wave_zeta2, wave_zeta, wave_pdyn, wave_fv, wave_fa, &
                                            wave_famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -2410,7 +2428,7 @@ CONTAINS
             fv = fv - steady_fv
          END IF
          IF (ALLOCATED(inst_e%agg%host_current_profile_z)) THEN
-            CALL CD_Current_Profile_Velocity(REAL(inst_e%fx_xyz(3, i), wp), &
+            CALL CD_Current_Profile_Velocity(REAL(inst_e%fx_smp(3, i), wp), &
                                              inst_e%agg%host_current_profile_z, &
                                              inst_e%agg%host_current_profile_velocity, &
                                              profile_fv, es, em)
@@ -2434,8 +2452,8 @@ CONTAINS
          inst_e%prof_t_wave_kin = inst_e%prof_t_wave_kin + REAL(prof_c1 - prof_c0, wp)/REAL(prof_rate, wp)
          prof_c0 = prof_c1
       END IF
-      ! Grid coverage: checked on the positions just sampled (with their free-surface
-      ! elevations), at Init (the static equilibrium) and then every mooring step: to the end of
+      ! Grid coverage: checked on the positions just sampled (fx_smp, with the free-surface
+      ! elevations sampled there), at Init (the static equilibrium) and then every mooring step: to the end of
       ! the run, which it stops at the first node outside (OPTION waveGridCheck error, the
       ! default), or warning once and then silently noting the nodes outside in the provenance
       ! record (waveGridCheck warn), which is written at once when the check reports.
@@ -2465,6 +2483,67 @@ CONTAINS
    END SUBROUTINE sample_wavefield
 
 !----------------------------------------------------------------------------------------------------------------------------------
+   SUBROUTINE advance_sample_positions( inst_e, t_sample, t_pos )
+      !! The grid route's sample positions (fx_smp): the committed positions just read (fx_xyz),
+      !! which belong to t_pos (the last commit, the start of the mooring interval), advanced to
+      !! t_sample (its end) by each node's velocity, the difference of its positions at the last
+      !! two distinct position times (smp_x at smp_t, smp_xl at smp_tl). Without that history (the
+      !! first sample, or positions of an earlier time: a retry or a rewind, which restart it) and
+      !! when t_sample is t_pos, the positions are sampled as read. The node-wise route advances its
+      !! evaluation points the same way (sample_nodewise).
+      TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
+      REAL(DbKi),           INTENT(IN   ) :: t_sample, t_pos
+      IF (t_pos > inst_e%smp_t) THEN
+         IF (inst_e%smp_t >= 0.0_DbKi) THEN
+            inst_e%smp_xl = inst_e%smp_x
+            inst_e%smp_tl = inst_e%smp_t
+         ELSE
+            inst_e%smp_xl = inst_e%fx_xyz
+            inst_e%smp_tl = t_pos
+         END IF
+         inst_e%smp_x = inst_e%fx_xyz
+         inst_e%smp_t = t_pos
+      ELSE IF (t_pos < inst_e%smp_t) THEN
+         inst_e%smp_x = inst_e%fx_xyz
+         inst_e%smp_xl = inst_e%fx_xyz
+         inst_e%smp_t = t_pos
+         inst_e%smp_tl = t_pos
+      END IF
+      ! smp_x holds the positions just read (fx_xyz) at smp_t = t_pos
+      inst_e%fx_smp = CD_WaveGrid_Advance( inst_e%smp_x, inst_e%smp_xl, REAL(inst_e%smp_t, wp), &
+                                           REAL(inst_e%smp_tl, wp), REAL(t_sample, wp) )
+   END SUBROUTINE advance_sample_positions
+
+   PURE INTEGER(IntKi) FUNCTION smp_mirror_size( inst_e ) RESULT(n)
+      !! The grid route's position history (advance_sample_positions) carried in the OtherState after
+      !! the node-wise cache: per node its last two positions, then the two times.
+      TYPE(CD_OF_Instance), INTENT(IN) :: inst_e
+      n = 0_IntKi
+      IF (ALLOCATED(inst_e%smp_x) .AND. .NOT. inst_e%nwk_on) n = 6_IntKi*inst_e%nfluid + 2_IntKi
+   END FUNCTION smp_mirror_size
+
+   SUBROUTINE smp_pack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(IN   ) :: inst_e
+      REAL(DbKi),           INTENT(INOUT) :: buf(:)
+      INTEGER(IntKi) :: nf
+      nf = inst_e%nfluid
+      buf(1:3*nf) = RESHAPE(REAL(inst_e%smp_x, DbKi), [3*nf])
+      buf(3*nf + 1:6*nf) = RESHAPE(REAL(inst_e%smp_xl, DbKi), [3*nf])
+      buf(6*nf + 1) = inst_e%smp_t
+      buf(6*nf + 2) = inst_e%smp_tl
+   END SUBROUTINE smp_pack
+
+   SUBROUTINE smp_unpack( inst_e, buf )
+      TYPE(CD_OF_Instance), INTENT(INOUT) :: inst_e
+      REAL(DbKi),           INTENT(IN   ) :: buf(:)
+      INTEGER(IntKi) :: nf
+      nf = inst_e%nfluid
+      inst_e%smp_x = RESHAPE(REAL(buf(1:3*nf), wp), [3, nf])
+      inst_e%smp_xl = RESHAPE(REAL(buf(3*nf + 1:6*nf), wp), [3, nf])
+      inst_e%smp_t = buf(6*nf + 1)
+      inst_e%smp_tl = buf(6*nf + 2)
+   END SUBROUTINE smp_unpack
+
    SUBROUTINE check_wavefield_grid( inst_e, wf, t_sample, at_init, ErrStat, ErrMsg )
       !! The wave-grid guard on coverage: sampling nodes in the water that lie outside the SeaState
       !! wave-kinematics grid. The volume grid spans X_HalfWidth and Y_HalfWidth about the origin
@@ -2543,17 +2622,17 @@ CONTAINS
          ! nodes above the free surface carry no fluid load (see above)
          surface = inst_e%fx_wl(i)
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > surface) CYCLE
+         IF (inst_e%fx_smp(3, i) > surface) CYCLE
          nwet = nwet + 1_IntKi
          outside = .FALSE.
          DO k = 1, 2
             IF (.NOT. check_xy(k)) CYCLE
-            ex = MAX(lo(k) - inst_e%fx_xyz(k, i), inst_e%fx_xyz(k, i) - hi(k))
+            ex = MAX(lo(k) - inst_e%fx_smp(k, i), inst_e%fx_smp(k, i) - hi(k))
             IF (ex > tol(k)) THEN
                outside = .TRUE.
                IF (ex > ex_max(k)) THEN
                   ex_max(k) = ex
-                  at_max(k) = inst_e%fx_xyz(k, i)
+                  at_max(k) = inst_e%fx_smp(k, i)
                END IF
             END IF
          END DO
@@ -2562,7 +2641,7 @@ CONTAINS
             ! the depth mapped linearly from [-EffWtrDpth, wave elevation] to [-EffWtrDpth, 0] with
             ! the elevation it sampled -- also for the current of a current-only host mode, whose
             ! fx_wl is the still-water level
-            zq = inst_e%fx_xyz(3, i)
+            zq = inst_e%fx_smp(3, i)
             IF (wf%WaveMod /= WaveMod_None .AND. wf%WaveStMod == 3_IntKi) THEN
                dep = REAL(wf%EffWtrDpth, wp)
                IF (dep + inst_e%fx_zeta(i) > 0.0_wp) &
@@ -2573,7 +2652,7 @@ CONTAINS
                outside = .TRUE.
                IF (ex > ex_max(3)) THEN
                   ex_max(3) = ex
-                  at_max(3) = inst_e%fx_xyz(3, i)
+                  at_max(3) = inst_e%fx_smp(3, i)
                END IF
             END IF
          END IF
@@ -2751,7 +2830,7 @@ CONTAINS
          inst_e%fx_flag(i) = .FALSE.
          surface = inst_e%fx_wl(i)
          IF (wf%WaveStMod == 0_IntKi) surface = MIN(surface, 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > surface) CYCLE
+         IF (inst_e%fx_smp(3, i) > surface) CYCLE
          nwet = nwet + 1_IntKi
          inst_e%fx_flag(i) = .TRUE.
       END DO
@@ -2833,8 +2912,8 @@ CONTAINS
                ideep = i
                ishal = i
             END IF
-            IF (inst_e%fx_xyz(3, i) < inst_e%fx_xyz(3, ideep)) ideep = i
-            IF (inst_e%fx_xyz(3, i) > inst_e%fx_xyz(3, ishal)) ishal = i
+            IF (inst_e%fx_smp(3, i) < inst_e%fx_smp(3, ideep)) ideep = i
+            IF (inst_e%fx_smp(3, i) > inst_e%fx_smp(3, ishal)) ishal = i
          END DO
          IF (n == 0_IntKi) CYCLE
          IF (n == 1_IntKi) THEN
@@ -2844,9 +2923,9 @@ CONTAINS
                     node_position(ideep)//', shallowest at '//node_position(ishal)
          END IF
          IF (PRESENT(with_ratio)) THEN
-            IF (with_ratio .AND. vel_ratio( inst_e, REAL(inst_e%fx_xyz(3, ishal), wp) ) >= 0.0_wp) &
+            IF (with_ratio .AND. vel_ratio( inst_e, REAL(inst_e%fx_smp(3, ishal), wp) ) >= 0.0_wp) &
                item = item//', weighted velocity ratio '//ratio_text( vel_ratio( inst_e, &
-                      REAL(inst_e%fx_xyz(3, ishal), wp) ) )// &
+                      REAL(inst_e%fx_smp(3, ishal), wp) ) )// &
                       TRIM(MERGE(' at the shallowest node', ' at the node           ', n > 1_IntKi))
          END IF
          IF (LEN(report) + LEN(item) + 2 > budget) THEN
@@ -2879,8 +2958,8 @@ CONTAINS
       FUNCTION node_position(i) RESULT(s)
          INTEGER(IntKi), INTENT(IN) :: i
          CHARACTER(:), ALLOCATABLE :: s
-         s = '(x, y, z) = ('//TRIM(Num2LStr(inst_e%fx_xyz(1, i)))//', '//TRIM(Num2LStr(inst_e%fx_xyz(2, i)))// &
-             ', '//TRIM(Num2LStr(inst_e%fx_xyz(3, i)))//') m'
+         s = '(x, y, z) = ('//TRIM(Num2LStr(inst_e%fx_smp(1, i)))//', '//TRIM(Num2LStr(inst_e%fx_smp(2, i)))// &
+             ', '//TRIM(Num2LStr(inst_e%fx_smp(3, i)))//') m'
       END FUNCTION node_position
 
    END SUBROUTINE flagged_nodes_by_line
@@ -3443,11 +3522,11 @@ CONTAINS
                   IF (.NOT. ln%has_oog) THEN
                      ln%has_oog = .TRUE.
                      ln%oog_first_time = REAL(t_event, wp)
-                     ln%oog_deepest = inst_e%fx_xyz(:, i)
-                     ln%oog_shallowest = inst_e%fx_xyz(:, i)
+                     ln%oog_deepest = inst_e%fx_smp(:, i)
+                     ln%oog_shallowest = inst_e%fx_smp(:, i)
                   END IF
-                  IF (inst_e%fx_xyz(3, i) < ln%oog_deepest(3)) ln%oog_deepest = inst_e%fx_xyz(:, i)
-                  IF (inst_e%fx_xyz(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_xyz(:, i)
+                  IF (inst_e%fx_smp(3, i) < ln%oog_deepest(3)) ln%oog_deepest = inst_e%fx_smp(:, i)
+                  IF (inst_e%fx_smp(3, i) > ln%oog_shallowest(3)) ln%oog_shallowest = inst_e%fx_smp(:, i)
                END IF
             END DO
             ! the weighted velocity ratio grows toward the surface: its largest value over the line's
@@ -3578,7 +3657,7 @@ CONTAINS
       interval = depth*SIN(REAL(wf%VolGridParams%delta(4), wp))
       IF (depth < REAL(wf%EffWtrDpth, wp) - 0.01_wp*interval) RETURN
       IF (interval <= SEASTATE_DEEP_INTERVAL*depth) RETURN
-      nodes = COUNT(inst_e%fx_xyz(3, 1:inst_e%nfluid) < interval - depth)
+      nodes = COUNT(inst_e%fx_smp(3, 1:inst_e%nfluid) < interval - depth)
       IF (nodes == 0_IntKi) RETURN
       CALL WrScr( '   Note: the deepest interval of the SeaState depth grid is '//TRIM(Num2LStr(interval))// &
                   ' m (NZ = '//TRIM(Num2LStr(nz))//', Z_Depth = '//TRIM(Num2LStr(depth))//' m), over '// &
@@ -3617,8 +3696,8 @@ CONTAINS
       ey = 0.0_wp
       DO i = 1, inst_e%nfluid
          surface = MIN(inst_e%fx_wl(i), 0.0_wp)
-         IF (inst_e%fx_xyz(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
-         pos = [inst_e%fx_xyz(1, i), inst_e%fx_xyz(2, i), inst_e%fx_xyz(3, i) + dep]
+         IF (inst_e%fx_smp(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
+         pos = [inst_e%fx_smp(1, i), inst_e%fx_smp(2, i), inst_e%fx_smp(3, i) + dep]
          IF (wf%CurrField%RotateWindBox) THEN
             rel = MATMUL(REAL(wf%CurrField%RotToWind, wp), pos - REAL(wf%CurrField%RefPosition, wp)) + &
                   REAL(wf%CurrField%RefPosition, wp)
@@ -3959,11 +4038,12 @@ CONTAINS
       !! restart serves its loads from the same fields (restore_held_fluid).
       TYPE(CD_OF_Instance),     INTENT(IN   ) :: inst_e
       TYPE(CD_OtherStateType),  INTENT(INOUT) :: other
-      INTEGER(IntKi) :: nf, nn, np
+      INTEGER(IntKi) :: nf, nn, np, ng
       nf = inst_e%nfluid
-      ! the node-wise route (WaterKin SEASTATE_SPECTRAL) appends its cache, then the provenance
-      ! record its run state
-      nn = nwk_mirror_size( inst_e )
+      ! the node-wise route (WaterKin SEASTATE_SPECTRAL) appends its cache, the grid route its
+      ! position history, then the provenance record its run state
+      ng = smp_mirror_size( inst_e )
+      nn = nwk_mirror_size( inst_e ) + ng
       np = prov_mirror_size( inst_e )
       IF (ALLOCATED(other%fluid_held)) THEN
          IF (SIZE(other%fluid_held) /= 8*nf + nn + np) DEALLOCATE (other%fluid_held)
@@ -3973,7 +4053,8 @@ CONTAINS
       other%fluid_held(3*nf + 1:6*nf) = RESHAPE(REAL(inst_e%fx_acc, DbKi), [3*nf])
       other%fluid_held(6*nf + 1:7*nf) = REAL(inst_e%fx_wl, DbKi)
       other%fluid_held(7*nf + 1:8*nf) = REAL(inst_e%fx_pd, DbKi)
-      IF (nn > 0_IntKi) CALL nwk_pack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
+      IF (nn > ng) CALL nwk_pack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn - ng) )
+      IF (ng > 0_IntKi) CALL smp_pack( inst_e, other%fluid_held(8*nf + nn - ng + 1:8*nf + nn) )
       CALL prov_pack( inst_e, other%fluid_held(8*nf + nn + 1:8*nf + nn + np) )
    END SUBROUTINE save_held_fluid
 
@@ -3986,17 +4067,19 @@ CONTAINS
       LOGICAL,                  INTENT(  OUT) :: restored
       INTEGER(IntKi),           INTENT(  OUT) :: ErrStat
       CHARACTER(*),             INTENT(  OUT) :: ErrMsg
-      INTEGER(IntKi) :: nf, es, nn, np
+      INTEGER(IntKi) :: nf, es, nn, np, ng
       CHARACTER(ErrMsgLen) :: em
       ErrStat = ErrID_None
       ErrMsg = ''
       restored = .FALSE.
       nf = inst_e%nfluid
-      nn = nwk_mirror_size( inst_e )
+      ng = smp_mirror_size( inst_e )
+      nn = nwk_mirror_size( inst_e ) + ng
       np = prov_mirror_size( inst_e )
       IF (.NOT. ALLOCATED(other%fluid_held)) RETURN
       IF (SIZE(other%fluid_held) /= 8*nf + nn + np) RETURN
-      IF (nn > 0_IntKi) CALL nwk_unpack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn) )
+      IF (nn > ng) CALL nwk_unpack( inst_e, other%fluid_held(8*nf + 1:8*nf + nn - ng) )
+      IF (ng > 0_IntKi) CALL smp_unpack( inst_e, other%fluid_held(8*nf + nn - ng + 1:8*nf + nn) )
       CALL prov_unpack( inst_e, other%fluid_held(8*nf + nn + 1:8*nf + nn + np) )
       inst_e%fx_vel = RESHAPE(REAL(other%fluid_held(1:3*nf), wp), [3, nf])
       inst_e%fx_acc = RESHAPE(REAL(other%fluid_held(3*nf + 1:6*nf), wp), [3, nf])
@@ -6588,7 +6671,10 @@ CONTAINS
          Inst(k)%u_interp_ready = .FALSE.
       END IF
       IF (ALLOCATED(Inst(k)%fx_xyz)) DEALLOCATE (Inst(k)%fx_xyz, Inst(k)%fx_vel, Inst(k)%fx_acc, &
-                                                 Inst(k)%fx_wl, Inst(k)%fx_pd, Inst(k)%fx_zeta, Inst(k)%fx_flag)
+                                                 Inst(k)%fx_wl, Inst(k)%fx_pd, Inst(k)%fx_zeta, Inst(k)%fx_flag, &
+                                                 Inst(k)%fx_smp, Inst(k)%smp_x, Inst(k)%smp_xl)
+      Inst(k)%smp_t = -1.0_DbKi
+      Inst(k)%smp_tl = -1.0_DbKi
       IF (ALLOCATED(Inst(k)%nwk_step)) DEALLOCATE (Inst(k)%nwk_step, Inst(k)%nwk_p, Inst(k)%nwk_val, &
                                                    Inst(k)%nwk_der, Inst(k)%nwk_x, Inst(k)%nwk_xl, Inst(k)%nwk_pos, &
                                                    Inst(k)%nwk_dcv, Inst(k)%nwk_dca)
