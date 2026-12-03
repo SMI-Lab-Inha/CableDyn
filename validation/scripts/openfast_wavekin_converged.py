@@ -21,9 +21,10 @@ node at the static position).
            along x and lambda/|sin beta| along y, so the spacing grows along each axis by that factor
            (2 points across a sea along x or y). It prints the SeaState rows and the memory SeaState
            stores (and its start-up peak, 3 times that), also for the halving check along --halve
-           (x by default, x and z with a current; an axis across a long-crested sea keeps its 2
-           points, any other is refined); --wave-dir and --wave-tmax size for another heading or
-           wave period.
+           (by default every horizontal axis the waves vary along, and z with a current; an axis
+           across a long-crested sea keeps its 2 points, any other is refined, and a choice that
+           refines nothing stops); --wave-dir and --wave-tmax size for another heading or wave
+           period.
   prepare  three copies of the case: reference (SEASTATE_GRID on that grid, waveGridCheck warn for
            the deep nodes outside it), halved (the same at half the spacing along the --halve axes)
            and spectral (SEASTATE_SPECTRAL on the same grid, so the hull sees the same waves in all
@@ -167,11 +168,19 @@ def size(args: argparse.Namespace) -> int:
     # the halving check: half the spacing along the axes named in --halve; only an axis across a
     # long-crested sea (the waves uniform along it) keeps its two points, a two-point axis the
     # waves vary along is refined too
-    # by default x, and z too with a current (its levels are what the halving must show converge)
-    halve = args.halve if args.halve is not None else ("xz" if current else "x")
+    # by default every horizontal axis the waves vary along, and z too with a current (its levels
+    # are what the halving must show converge)
+    if args.halve is not None:
+        halve = args.halve
+    else:
+        halve = ("x" if not math.isinf(sx) else "") + ("y" if not math.isinf(sy) else "") + ("z" if current else "")
     hx = 2 * nx - 1 if "x" in halve and not math.isinf(sx) else nx
     hy = 2 * ny - 1 if "y" in halve and not math.isinf(sy) else ny
     hz = 2 * nz - 1 if "z" in halve else nz
+    if (hx, hy, hz) == (nx, ny, nz):
+        raise SystemExit(f"--halve {halve or '(none)'} refines no axis the waves vary along (WaveDir {wave_dir:g}: "
+                         f"{'x' if not math.isinf(sx) else ''}{'y' if not math.isinf(sy) else ''}), so the halved "
+                         "grid would equal the reference")
     halved = pf.grid_memory(hx, hy, hz, nsteps, stmod, mcf)
     outside = sum(1 for x, y, z in nodes if abs(x) > x_half or abs(y) > y_half or z < -z_depth)
     grid = {"X_HalfWidth": f"{x_half:.1f}", "Y_HalfWidth": f"{y_half:.1f}",
@@ -316,7 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--margin", type=float, default=20.0)
     s.add_argument("--decay", type=float, default=1e-6)
     s.add_argument("--halve", default=None,
-                   help="the axes the halving check refines (x, y, z or a mix; default x, and xz with a current)")
+                   help="the axes the halving check refines (x, y, z or a mix; default the horizontal axes the "
+                        "waves vary along, and z with a current)")
     s.add_argument("--wave-dir", type=float, help="size for this wave direction instead of the file's (deg)")
     s.add_argument("--wave-tmax", type=float, help="size for this WaveTMax instead of the file's (s)")
     s.add_argument("--json", type=Path)

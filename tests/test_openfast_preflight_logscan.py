@@ -304,6 +304,19 @@ def main() -> int:
         spacings.append(json.loads(hull_json.read_text(encoding="utf-8"))["spacing_m"] if rc_hull == 0 else math.nan)
     check(spacings[1] < 0.5 * spacings[0],
           f"a joint at -5 m spaces the grid finer than nodes at -100 m alone: {spacings}")
+    # waves along y (WaveDir 90): by default the halving refines y, which they vary along, not the
+    # uniform x; a --halve that refines nothing stops rather than compare a grid with itself
+    rc_y = conv.main(["size", "--fst", str(hull_size), "--wavekin", str(hull_kin), "--wave-dir", "90",
+                      "--json", str(hull_json)])
+    y_out = json.loads(hull_json.read_text(encoding="utf-8")) if rc_y == 0 else {"seastate": {}, "halved": {}}
+    check(rc_y == 0 and y_out["seastate"].get("NX") == "2" and y_out["halved"].get("NX") == "2"
+          and int(y_out["halved"].get("NY", 0)) == 2 * int(y_out["seastate"].get("NY", 0)) - 1,
+          f"waves along y: the default halving refines y: {y_out}")
+    try:
+        conv.main(["size", "--fst", str(hull_size), "--wavekin", str(hull_kin), "--wave-dir", "90", "--halve", "x"])
+        check(False, "a halving along x alone under waves along y is refused")
+    except SystemExit as stop:
+        check("refines no axis" in str(stop), f"the refusal names the cause: {stop}")
 
     # an indented dtM row still takes the options, and a deck without one is a named error
     deck_path.write_text("x\n--- OPTIONS ---\n   0.025   dtM\n", encoding="latin-1")
