@@ -21,8 +21,9 @@ All notable changes to CableDyn are recorded in this file. The format follows
   every depth the node reaches, reported per node in `<root>.CD.wavekin.out`. Every SeaState stretching mode is reproduced;
   second-order kinematics, `WaveMod = 6`, `WvCrntMod` 1 or 2, `CurrMod = 2` and a `WaveTimeShift` stop
   the run with a message naming `SEASTATE_GRID`, which, like `SEASTATE` and a deck without a WaterKin
-  row, keeps the grid. `cabledyn_wavekin_check` (built in the OpenFAST tree) compares the two routes at
-  SeaState's grid vertices.
+  row, keeps the grid. A `CurrMod = 1` current is taken at each node's depth, in the static start as in
+  the steps, so neither depends on SeaState's vertical grid. `cabledyn_wavekin_check` (built in the
+  OpenFAST tree) compares the two routes at SeaState's grid vertices.
 
 - Every OpenFAST, FAST.Farm and standalone run writes a provenance record, `<RootName>.CD.provenance.json`
   (`<FarmRoot>.FarmCD.provenance.json`, `<out_root>.CD.provenance.json`): JSON of schema

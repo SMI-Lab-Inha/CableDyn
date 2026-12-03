@@ -8135,7 +8135,7 @@ CONTAINS
                                     n_turbines, turbine_ref_pos, farm_ptfm_init, forbid_deck_ambient, run_tmax, &
                                     range_files, host_orientation, static_current, prescribed_motion, &
                                     static_run, deck_current, deck_turbines, static_deck_current, &
-                                    range_discard_root)
+                                    range_discard_root, static_current_nodewise)
     !! Parse a MIXED deck ONCE and partition its lines into {EI=0 mooring} and
     !! {finite-EI cable}, returning the raw parts the OpenFAST aggregate facade wraps:
     !! the EI=0 mooring SYSTEM built from the mooring subset (over ALL deck points, the
@@ -8223,8 +8223,11 @@ CONTAINS
     ! EI = 0 lines, finite-EI cables) take it as a deck current profile, so the coupled start
     ! is the equilibrium in that current, as a standalone deck's is in its current OPTION. The
     ! dynamics take the host field alone: the profile goes into a copy of the options that
-    ! only the static builders see.
-    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :)
+    ! only the static builders see. static_current_nodewise: the same current sampled for a
+    ! deck on WaterKin SEASTATE_SPECTRAL, whose steps take it at each node's depth rather than
+    ! between SeaState's grid levels; such a deck's static solves take it in place of
+    ! static_current.
+    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :), static_current_nodewise(:, :)
     ! prescribed_motion: the caller marches the deck's own motionFile or vesselMotion table
     ! (the standalone driver on a mixed deck of lines between Fixed/Coupled/Vessel points):
     ! the table is read into agg%motion in the moving-set order instead of being refused.
@@ -8269,6 +8272,7 @@ CONTAINS
     TYPE(DeckOptions) :: opts_static
     ! the deck's steady current of static_deck_current, kept for the static builders
     LOGICAL :: keep_static_current, kept_has_current, kept_has_profile
+    REAL(wp), ALLOCATABLE :: host_static_current(:, :)
     REAL(wp) :: kept_velocity(3)
     REAL(wp), ALLOCATABLE :: kept_profile_z(:), kept_profile_velocity(:, :)
     CHARACTER(NAMELEN), ALLOCATABLE :: channels(:)
@@ -8466,7 +8470,8 @@ CONTAINS
                     'host fluid field (external_fluid) would double-count the current'); RETURN
         END IF
       END IF
-      IF (nturb > 0 .OR. PRESENT(ptfm_init) .OR. PRESENT(static_current)) THEN
+      IF (nturb > 0 .OR. PRESENT(ptfm_init) .OR. PRESENT(static_current) .OR. &
+          PRESENT(static_current_nodewise)) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: a deck-owned current (deck_current) takes no '// &
                   'platform placement, farm or host current'); RETURN
       END IF
@@ -8854,26 +8859,31 @@ CONTAINS
         opts_static%current_profile_velocity = kept_profile_velocity
       END IF
     END IF
-    IF (PRESENT(static_current)) THEN
+    ! the host's steady current as the deck's route takes it in its steps
+    IF (PRESENT(static_current)) host_static_current = static_current
+    IF (PRESENT(static_current_nodewise)) THEN
+      IF (opts%waterkin_nodewise) host_static_current = static_current_nodewise
+    END IF
+    IF (ALLOCATED(host_static_current)) THEN
       IF (.NOT. opts%external_fluid) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current needs the host fluid field '// &
                   '(external_fluid)'); RETURN
       END IF
-      IF (SIZE(static_current, 1) /= 4 .OR. SIZE(static_current, 2) < 2) THEN
+      IF (SIZE(host_static_current, 1) /= 4 .OR. SIZE(host_static_current, 2) < 2) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current must be shaped (4, n >= 2): '// &
                   'z, ux, uy, uz'); RETURN
       END IF
-      IF (.NOT. ALL(IEEE_IS_FINITE(static_current))) THEN
+      IF (.NOT. ALL(IEEE_IS_FINITE(host_static_current))) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current must be finite'); RETURN
       END IF
-      IF (ANY(static_current(1, 2:) <= static_current(1, :SIZE(static_current, 2) - 1))) THEN
+      IF (ANY(host_static_current(1, 2:) <= host_static_current(1, :SIZE(host_static_current, 2) - 1))) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current levels must ascend in z'); RETURN
       END IF
       IF (agg%host_current_enabled .AND. .NOT. (opts%has_current .OR. opts%has_current_profile)) THEN
         opts_static%has_current = .TRUE.
         opts_static%has_current_profile = .TRUE.
-        opts_static%current_profile_z = static_current(1, :)
-        opts_static%current_profile_velocity = static_current(2:4, :)
+        opts_static%current_profile_z = host_static_current(1, :)
+        opts_static%current_profile_velocity = host_static_current(2:4, :)
       END IF
     END IF
 

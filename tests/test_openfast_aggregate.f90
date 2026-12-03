@@ -5019,7 +5019,7 @@ CONTAINS
     TYPE(CD_AGG_ModuleType) :: agg_w, agg_c, agg_u
     REAL(wp), PARAMETER :: DT = 0.05_wp
     REAL(wp), PARAMETER :: UC(3) = [0.4_wp, 0.3_wp, 0.0_wp]
-    REAL(wp) :: prof(4, 2), r0(3, 3), vel(3, 3), acc(3, 3), lu(3, 3), lc3(3, 3), v3(3, 3), a3(3, 3)
+    REAL(wp) :: prof(4, 2), prof0(4, 2), r0(3, 3), vel(3, 3), acc(3, 3), lu(3, 3), lc3(3, 3), v3(3, 3), a3(3, 3)
     REAL(wp) :: drift(2)
     INTEGER :: es
     CHARACTER(1024) :: em
@@ -5077,6 +5077,43 @@ CONTAINS
       CALL require(drift(1) > 1.0e2_wp*drift(2), 'static-current:still-water-start-moves')
     END IF
     CALL CD_AGG_End(agg_w, es, em)
+    CALL CD_AGG_End(agg_c, es, em)
+
+    ! (2b) the route picks the profile: a deck on WaterKin SEASTATE_SPECTRAL starts in
+    ! static_current_nodewise, one on the grid route in static_current (the other profile is
+    ! still water here, so a start that took it would differ from the deck-current start)
+    prof0(:, 1) = [-300.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
+    prof0(:, 2) = [0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
+    CALL CD_AGG_Init_From_Deck(agg_u, 'agg_sc_deck.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'static-current:route-deck-current-init: '//TRIM(em))
+    IF (es == CD_AGG_OK) THEN
+      CALL CD_AGG_CalcOutput(agg_u, es, em)
+      CALL CD_AGG_GetMovingPointMesh(agg_u, r0, vel, acc, lu, es, em)
+    END IF
+    CALL CD_AGG_End(agg_u, es, em)
+    CALL write_volturnus_deck('agg_sc_spectral.dat', extra_option='SEASTATE_SPECTRAL WaterKin', &
+                              extra_option2='0.05 dtM', extra_option3='60.0 TMax')
+    CALL write_volturnus_deck('agg_sc_grid.dat', extra_option='SEASTATE_GRID WaterKin', &
+                              extra_option2='0.05 dtM', extra_option3='60.0 TMax')
+    CALL CD_AGG_Init_From_Deck(agg_c, 'agg_sc_spectral.dat', DT, es, em, external_fluid=.TRUE., &
+                               static_current=prof0, static_current_nodewise=prof)
+    CALL require(es == CD_AGG_OK, 'static-current:spectral-init: '//TRIM(em))
+    IF (es == CD_AGG_OK) THEN
+      CALL CD_AGG_CalcOutput(agg_c, es, em)
+      CALL CD_AGG_GetMovingPointMesh(agg_c, r0, v3, a3, lc3, es, em)
+      CALL require(nan_max_abs(lc3 - lu) <= 1.0e-9_wp*nan_max_abs(lu), &
+                   'static-current:spectral-route-starts-in-the-nodewise-profile')
+    END IF
+    CALL CD_AGG_End(agg_c, es, em)
+    CALL CD_AGG_Init_From_Deck(agg_c, 'agg_sc_grid.dat', DT, es, em, external_fluid=.TRUE., &
+                               static_current=prof, static_current_nodewise=prof0)
+    CALL require(es == CD_AGG_OK, 'static-current:grid-init: '//TRIM(em))
+    IF (es == CD_AGG_OK) THEN
+      CALL CD_AGG_CalcOutput(agg_c, es, em)
+      CALL CD_AGG_GetMovingPointMesh(agg_c, r0, v3, a3, lc3, es, em)
+      CALL require(nan_max_abs(lc3 - lu) <= 1.0e-9_wp*nan_max_abs(lu), &
+                   'static-current:grid-route-starts-in-the-grid-profile')
+    END IF
     CALL CD_AGG_End(agg_c, es, em)
 
     ! (3) contract

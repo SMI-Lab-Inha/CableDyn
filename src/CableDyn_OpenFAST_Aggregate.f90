@@ -313,7 +313,8 @@ CONTAINS
                                    ptfm_init, external_fluid, coupled_positions, &
                                    n_turbines, turbine_ref_pos, farm_ptfm_init, forbid_deck_ambient, run_tmax, &
                                    range_files, host_orientation, static_current, prescribed_motion, static_run, &
-                                   deck_current, deck_turbines, static_deck_current, range_discard_root)
+                                   deck_current, deck_turbines, static_deck_current, range_discard_root, &
+                                   static_current_nodewise)
     !! Build the aggregate from ONE mixed deck: partition its lines into {EI=0 mooring}
     !! and {finite-EI cable}, wrap the mooring subset into a CD_FMF, and own one CD_HFMF
     !! per cable. Same signature philosophy as CD_FMF_Init_From_Deck (host environment
@@ -355,8 +356,9 @@ CONTAINS
     ! which a finite-EI line restrained in torsion requires (see CD_Init_Deck_Aggregate)
     LOGICAL, INTENT(IN), OPTIONAL :: host_orientation
     ! static_current (4, n): the host's steady current (z, ux, uy, uz by ascending z) for the
-    ! static solves only (see CD_Init_Deck_Aggregate)
-    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :)
+    ! static solves only (see CD_Init_Deck_Aggregate); static_current_nodewise, the same
+    ! current for a deck on WaterKin SEASTATE_SPECTRAL
+    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :), static_current_nodewise(:, :)
     ! prescribed_motion: the caller marches the deck's own motionFile or vesselMotion table
     ! (CD_AGG_MotionKinematics; the standalone driver, see CD_Init_Deck_Aggregate)
     LOGICAL, INTENT(IN), OPTIONAL :: prescribed_motion
@@ -420,7 +422,8 @@ CONTAINS
                                 static_current=static_current, prescribed_motion=prescribed_motion, &
                                 static_run=static_run, deck_current=deck_current, &
                                 deck_turbines=deck_turbines, static_deck_current=static_deck_current, &
-                                range_discard_root=range_discard_root)
+                                range_discard_root=range_discard_root, &
+                                static_current_nodewise=static_current_nodewise)
     IF (PRESENT(external_fluid)) THEN
       candidate%built_extfluid = external_fluid
     END IF

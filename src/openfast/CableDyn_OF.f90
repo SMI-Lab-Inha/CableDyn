@@ -680,6 +680,7 @@ CONTAINS
       LOGICAL                   :: host_seastate, host_table
       CHARACTER(16)             :: host_kin
       REAL(wp), ALLOCATABLE     :: static_cur(:,:)   ! the host's steady current for the static start
+      REAL(wp), ALLOCATABLE     :: static_cur_nw(:,:)   ! the same for a deck on SEASTATE_SPECTRAL
       CHARACTER(ChanLen)        :: chan_hdr, chan_unt
       CHARACTER(1024)           :: native_root
       CHARACTER(CD_INIT_NOTE_LEN) :: init_note
@@ -931,6 +932,9 @@ CONTAINS
             CALL seastate_static_current( InitInp%WaveField, static_cur, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
             IF (ErrStat >= AbortErrLev) RETURN
+            CALL seastate_static_current( InitInp%WaveField, static_cur_nw, ErrStat2, ErrMsg2, nodewise=.TRUE. )
+            CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+            IF (ErrStat >= AbortErrLev) RETURN
             IF (InitInp%WaveField%Current_InitInput%CurrMod /= 0_IntKi .AND. &
                 InitInp%WaveField%Current_InitInput%CurrMod /= 1_IntKi .OR. InitInp%WaveField%hasCurrField) &
                CALL WrScr( '   Note: CableDyn starts from its still-water statics: of the SeaState currents only '// &
@@ -940,7 +944,8 @@ CONTAINS
                                      env_gravity=REAL(InitInp%g, wp), env_rho_water=REAL(InitInp%rhoW, wp), &
                                      env_wtrdpth=REAL(InitInp%WtrDepth, wp), ptfm_init=REAL(ptfm6, wp), &
                                      external_fluid=use_extf, run_tmax=REAL(InitInp%Tmax, wp), &
-                                     host_orientation=.TRUE., static_current=static_cur, range_files=.TRUE., &
+                                     host_orientation=.TRUE., static_current=static_cur, &
+                                     static_current_nodewise=static_cur_nw, range_files=.TRUE., &
                                      range_discard_root=TRIM(native_root) )
       END IF
       IF (es /= CD_AGG_OK) THEN
@@ -1661,6 +1666,7 @@ CONTAINS
       INTEGER(IntKi)            :: id, old_id, stale_id, i, es, ncp, nlines, il, ndofl, nin, k, ic, csz, koff
       LOGICAL                   :: use_extf, profile_requested, preserve_profile, same_run
       REAL(wp), ALLOCATABLE     :: static_cur(:,:)   ! the host's steady current for the static start
+      REAL(wp), ALLOCATABLE     :: static_cur_nw(:,:)   ! the same for a deck on SEASTATE_SPECTRAL
       LOGICAL                   :: restored   ! held fluid fields restored from the checkpoint
       CHARACTER(ErrMsgLen)            :: em
       INTEGER(IntKi)            :: ErrStat2
@@ -1726,12 +1732,16 @@ CONTAINS
          CALL seastate_static_current( p%WaveField, static_cur, ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          IF (ErrStat >= AbortErrLev) RETURN
+         CALL seastate_static_current( p%WaveField, static_cur_nw, ErrStat2, ErrMsg2, nodewise=.TRUE. )
+         CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
+         IF (ErrStat >= AbortErrLev) RETURN
       END IF
       CALL CD_AGG_Init_From_Deck( Inst(id)%agg, TRIM(rst_deck), REAL(p%dtM0, wp), es, em, &
                                   env_gravity=REAL(p%g, wp), env_rho_water=REAL(p%rhoW, wp), &
                                   env_wtrdpth=REAL(p%WtrDpth, wp), external_fluid=use_extf, &
                                   ptfm_init=REAL(p%PtfmInit, wp), run_tmax=REAL(p%Tmax, wp), &
-                                  host_orientation=.TRUE., static_current=static_cur, range_files=.TRUE. )
+                                  host_orientation=.TRUE., static_current=static_cur, &
+                                  static_current_nodewise=static_cur_nw, range_files=.TRUE. )
       CALL delete_file( rst_deck )
       IF (es /= CD_AGG_OK) THEN
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: checkpoint rebuild: '//TRIM(em), &
@@ -6619,27 +6629,64 @@ CONTAINS
    !> and very nearly between them. Left unallocated -- a still-water start -- without a
    !> nonzero CurrMod 1 current; a CurrMod 2 current or an InflowWind current field is known
    !> only through the run's samples (CD_Init notes it).
-   SUBROUTINE seastate_static_current( wf, prof, ErrStat, ErrMsg )
+   !> nodewise: the profile of a deck on WaterKin SEASTATE_SPECTRAL (static_current_nodewise),
+   !> whose steps evaluate the current at each node's depth (sample_nodewise), not on the grid:
+   !> levels at which linear interpolation follows the profile itself, whatever the grid. They
+   !> are uniform in ((z + h)/h)^(1/7), so the 1/7 power law grows by CurrSSV0/NPOW from one to
+   !> the next, and include the seabed, the still-water level and the near-surface knee at
+   !> -CurrNSRef, between which the other parts are linear in z.
+   SUBROUTINE seastate_static_current( wf, prof, ErrStat, ErrMsg, nodewise )
       TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
       REAL(wp), ALLOCATABLE,     INTENT(  OUT) :: prof(:,:)
       INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
+      LOGICAL, OPTIONAL,         INTENT(IN   ) :: nodewise
+      INTEGER(IntKi), PARAMETER :: NPOW = 200
       INTEGER(IntKi)  :: k, nz, m, es
-      REAL(wp)        :: zk, v(3)
+      REAL(wp)        :: zk, v(3), h, zn
+      REAL(wp), ALLOCATABLE :: zs(:)
+      LOGICAL         :: exact, knee
       CHARACTER(1024) :: em
       ErrStat = ErrID_None
       ErrMsg  = ''
       IF (wf%Current_InitInput%CurrMod /= 1_IntKi) RETURN
-      nz = wf%VolGridParams%n(4)
-      IF (nz < 2) RETURN
+      exact = .FALSE.
+      IF (PRESENT(nodewise)) exact = nodewise
+      h = REAL(wf%EffWtrDpth, wp)
+      IF (exact) THEN
+         IF (.NOT. h > 0.0_wp) RETURN
+         zn = -REAL(wf%Current_InitInput%CurrNSRef, wp)
+         knee = zn > -h .AND. zn < 0.0_wp
+         ALLOCATE (zs(NPOW + 2))
+         nz = 0
+         DO k = 0, NPOW
+            zk = -h + h*(REAL(k, wp)/REAL(NPOW, wp))**7
+            IF (k == NPOW) zk = 0.0_wp
+            IF (knee .AND. zn < zk) THEN
+               nz = nz + 1
+               zs(nz) = zn
+               knee = .FALSE.
+            END IF
+            nz = nz + 1
+            zs(nz) = zk
+         END DO
+      ELSE
+         nz = wf%VolGridParams%n(4)
+         IF (nz < 2) RETURN
+         ALLOCATE (zs(nz))
+         DO k = 0, nz - 1
+            zs(k + 1) = REAL(wf%GridDepth, wp)*(SIN(REAL(wf%VolGridParams%pZero(4) + k*wf%VolGridParams%delta(4), &
+                        wp)) - 1.0_wp)
+         END DO
+      END IF
       ALLOCATE (prof(4, nz))
       m = 0
-      DO k = 0, nz - 1
-         zk = REAL(wf%GridDepth, wp)*(SIN(REAL(wf%VolGridParams%pZero(4) + k*wf%VolGridParams%delta(4), wp)) - 1.0_wp)
+      DO k = 1, nz
+         zk = zs(k)
          IF (m > 0) THEN
             IF (.NOT. zk > prof(1, m)) CYCLE
          END IF
-         CALL CD_SeaState_Steady_Current(zk, REAL(wf%EffWtrDpth, wp), 1, &
+         CALL CD_SeaState_Steady_Current(zk, h, 1, &
               REAL(wf%Current_InitInput%CurrSSV0, wp), REAL(wf%Current_InitInput%CurrSSDir, wp), &
               REAL(wf%Current_InitInput%CurrNSRef, wp), REAL(wf%Current_InitInput%CurrNSV0, wp), &
               REAL(wf%Current_InitInput%CurrNSDir, wp), REAL(wf%Current_InitInput%CurrDIV, wp), &

@@ -12,10 +12,14 @@ reset) with ``examples/openfast/CableDyn_UMaine.dat``, short runs on small SeaSt
                standard deviation (reported; within 2 % required, a smoke check, not validation);
   oblique      waves at 30 deg on the platform-only MD_Shared grid: the spectral route runs (the
                grid route stops there, see openfast_wave_grid_guard.py);
-  restart      the spectral route, and the grid route under waveGridCheck warn on the platform-only
-               grid, checkpointed at 10 s and restarted: from 10 s to 20 s the output rows equal
-               those of the uninterrupted run, byte for byte, and the provenance records
-               (<root>.CD.provenance.json) are the same but for restarted_from;
+  restart      the spectral route (also in a CurrMod 1 current on two grid levels), and the grid
+               route under waveGridCheck warn on the platform-only grid, checkpointed at 10 s and
+               restarted: from 10 s to 20 s the output rows equal those of the uninterrupted run,
+               byte for byte, and the provenance records (<root>.CD.provenance.json) are the same
+               but for restarted_from;
+  current      in a 1 m/s CurrMod 1 current on a full-depth grid of two levels, the spectral route
+               starts in the current profile: its line tensions at t = 0 are within 0.25 % of the
+               grid route's on 81 levels, while the grid route on the two levels is 1 % or more off;
   refused      second-order kinematics (WvDiffQTF) and wave-current interaction (WvCrntMod 1 with a
                current) stop at initialisation with a message naming SEASTATE_GRID;
   record       the grid route on the platform-only grid, which the wave-grid guard stops at
@@ -43,6 +47,9 @@ FST = "case.fst"
 DECK = "CableDyn_UMaine.dat"
 LIGHT = {"WaveTMax": "200"}
 COVER = {"X_HalfWidth": "900", "Y_HalfWidth": "900", "Z_Depth": '"default"', "NX": "37", "NY": "2", "NZ": "11"}
+# a 1 m/s CurrMod 1 current (the 1/7 power law) under small waves, on a full-depth grid
+CURRENT = {**LIGHT, "Z_Depth": '"default"', "WaveHs": "0.1", "CurrMod": "1", "CurrSSV0": "1.0", "CurrSSDir": "0",
+           "CurrNSRef": "20", "CurrNSV0": "0", "CurrNSDir": "0", "CurrDIV": "0", "CurrDIDir": "0"}
 
 
 def set_value(path: Path, key: str, value: str) -> None:
@@ -161,6 +168,7 @@ def main() -> int:
     # grid (out-of-grid events before and after the checkpoint in the provenance record)
     for tag, seastate, waterkin, rows in (
         ("spectral", {**COVER, **LIGHT, "WaveDir": "0"}, "SEASTATE_SPECTRAL", ""),
+        ("spectral current", {**COVER, **CURRENT, "NZ": "2"}, "SEASTATE_SPECTRAL", ""),
         ("grid warn", {**LIGHT, "WaveDir": "0"}, "SEASTATE_GRID", "warn waveGridCheck"),
     ):
         name = tag.replace(" ", "_")
@@ -205,6 +213,32 @@ def main() -> int:
               f"{'the same' if same_record else 'FAIL'}")
         if not (ok and same_record):
             failures.append(f"restart {tag}")
+
+    # current start: in a CurrMod 1 current on a full-depth grid of two levels (the seabed and the
+    # surface), the spectral route starts in the current profile itself, as the grid route does on
+    # a fine grid (NZ 81), and not in the straight line the two levels give the grid route
+    starts = {}
+    for tag, route, nz in (("spectral NZ 2", "SEASTATE_SPECTRAL", "2"), ("grid NZ 2", "SEASTATE_GRID", "2"),
+                           ("grid NZ 81", "SEASTATE_GRID", "81")):
+        folder = prepare(args.case_dir, args.work / f"current_start_{tag.replace(' ', '_')}",
+                         {**CURRENT, "NZ": nz}, 0.1, route,
+                         deck_rows="warn waveGridCheck" if route == "SEASTATE_GRID" else "")
+        code, log = run(args.exe, folder, [FST])
+        if code != 0:
+            print(f"current start {tag}: FAIL exit {code}\n    ..." + " ".join(log.split())[-1500:])
+            continue
+        header, rows = table(folder / "case.CD.out")
+        starts[tag] = {name: rows[0][header.index(name)] for name in ("FairTen1", "AnchTen1", "FairTen2", "AnchTen2")}
+    ok = len(starts) == 3
+    if ok:
+        ref = starts["grid NZ 81"]
+        dev = {tag: max(abs(v - ref[k]) / ref[k] for k, v in starts[tag].items()) for tag in starts}
+        ok = dev["spectral NZ 2"] <= 0.0025 and dev["grid NZ 2"] >= 0.01
+        print(f"current start: the line tensions at t = 0 differ from those of the grid route on NZ 81 by at most "
+              f"{dev['spectral NZ 2']:.3%} on the spectral route with NZ 2 (grid route with NZ 2: "
+              f"{dev['grid NZ 2']:.3%}) {'ok' if ok else 'FAIL'}")
+    if not ok:
+        failures.append("current start")
 
     # refused
     for tag, edits in (

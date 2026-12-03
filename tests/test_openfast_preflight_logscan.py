@@ -277,6 +277,19 @@ def main() -> int:
     deep_halved = json.loads(grid_json.read_text(encoding="utf-8"))["halved"] if rc == 0 else {}
     check(deep_grid.get("NX") == "2" and deep_halved.get("NX") == "3" and deep_halved.get("NY") == deep_grid.get("NY"),
           f"a two-point axis along the waves is halved: {deep_grid} -> {deep_halved}")
+    # the same sea with a CurrMod 1 current: the current varies down to the seabed, so the grid
+    # keeps the whole depth (not z_cut) and the halving check refines its levels too
+    deep_cur = write_case(out / "deep_current", {"WtrDpth": "1000", "Z_Depth": '"default"', "CurrMod": "1",
+                                                  "CurrSSV0": "1", "CurrSSDir": "0", "CurrNSRef": "20",
+                                                  "CurrNSV0": "0", "CurrNSDir": "0", "CurrDIV": "0", "CurrDIDir": "0"})
+    (deep_cur.parent / "deep.CD.wavekin.out").write_text(wavekin.read_text(encoding="utf-8"), encoding="utf-8")
+    cur_json = deep_cur.parent / "deep_grid.json"
+    rc = conv.main(["size", "--fst", str(deep_cur), "--wavekin", str(deep_cur.parent / "deep.CD.wavekin.out"),
+                    "--margin", "20", "--json", str(cur_json)])
+    cur_out = json.loads(cur_json.read_text(encoding="utf-8")) if rc == 0 else {"seastate": {}, "halved": {}}
+    check(rc == 0 and cur_out["seastate"].get("Z_Depth") == '"default"'
+          and int(cur_out["halved"].get("NZ", 0)) == 2 * int(cur_out["seastate"].get("NZ", 0)) - 1,
+          f"with a current the grid keeps the whole depth and halves z: {cur_out}")
 
     # a hull joint shallower than every node sets the spacing: the grid serves the hull too
     hull_size = write_case(out / "hull_size", {})

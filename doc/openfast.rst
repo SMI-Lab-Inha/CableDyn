@@ -136,7 +136,11 @@ current in use, CableDyn evaluates that current at the levels of SeaState's vert
 and solves the equilibrium of every line, cable, point and body in it. A run therefore starts
 where a standalone deck with the same ``current`` starts, not from the still-water shape. The
 profile is linear in depth between the grid levels, so the start agrees with the first step's
-current at the levels and very nearly between them. The dynamics then take the SeaState field
+current at the levels and very nearly between them. A deck on ``SEASTATE_SPECTRAL``, whose steps
+take the current at each node's depth rather than between the grid levels, starts in the profile
+itself: CableDyn samples it at levels dense enough that the start does not depend on the grid
+(a hull-only grid with ``NZ = 2`` would otherwise give it a straight line from the seabed to the
+surface). The dynamics then take the SeaState field
 alone, and the current is not counted twice. Waves act from t = 0. A ``CurrMod = 2`` current or
 an InflowWind current field is known only through the run's samples: the start is then the
 still-water equilibrium, and the console says so.
