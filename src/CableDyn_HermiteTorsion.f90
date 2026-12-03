@@ -1641,15 +1641,21 @@ CONTAINS
     CALL element_stretch(qe, L, order, .FALSE., ls, g, h)
   END FUNCTION CD_HermiteTorsion_Element_Stretch
 
-  PURE SUBROUTINE CD_HermiteTorsion_Stretch_Derivatives(qe, L, ls, grad, hess, quadrature_order)
+  PURE SUBROUTINE CD_HermiteTorsion_Stretch_Derivatives(qe, L, ls, grad, hess, quadrature_order, want_hess)
     !! CD_HermiteTorsion_Element_Stretch with its gradient and Hessian over the 12 DOFs.
+    !! want_hess = .FALSE. leaves the Hessian zero (the residual needs the gradient alone); ls and
+    !! grad are the same either way.
     REAL(wp), INTENT(IN) :: qe(12), L
     REAL(wp), INTENT(OUT) :: ls, grad(12), hess(12, 12)
     INTEGER, INTENT(IN), OPTIONAL :: quadrature_order
+    LOGICAL, INTENT(IN), OPTIONAL :: want_hess
     INTEGER :: order
+    LOGICAL :: hs
     order = NG_DEFAULT
     IF (PRESENT(quadrature_order)) order = quadrature_order
-    CALL element_stretch(qe, L, order, .TRUE., ls, grad, hess)
+    hs = .TRUE.
+    IF (PRESENT(want_hess)) hs = want_hess
+    CALL element_stretch(qe, L, order, hs, ls, grad, hess)
   END SUBROUTINE CD_HermiteTorsion_Stretch_Derivatives
 
   PURE SUBROUTINE element_stretch(qe, L, order, want_hess, ls, grad, hess)

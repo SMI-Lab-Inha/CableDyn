@@ -195,6 +195,9 @@ MODULE CableDyn_HermiteCableDynamic
   INTEGER, PARAMETER :: KL_D = 11, KU_D = 11
   ! Half-bandwidth of the nodal-twist tangent in 7-DOF-per-node order ([r, m, phi] per node).
   INTEGER, PARAMETER :: KB7 = 13
+  ! Inputs of the twist_reference memo per element (tw_mk): 12 DOFs, 2 unit tangents, tw_beta,
+  ! l0 and the coupling.
+  INTEGER, PARAMETER :: TW_MEMO_KEY = 21
   INTEGER, PARAMETER :: LDAB_D = 2*KL_D + KU_D + 1
   ! First row of the stored band. Rows 1..KL_D are the factorization's fill-in space: every
   ! band array is allocated with them zero and only an LU factor (ws_Keffb) ever writes them,
@@ -652,6 +655,16 @@ MODULE CableDyn_HermiteCableDynamic
     ! and whose unit node tangents are the reference's, bit for bit, keeps its reference twist.
     REAL(wp), ALLOCATABLE :: tw_sq(:), tw_rq(:)
     LOGICAL :: tw_rq_ok = .FALSE.
+    ! A memo of twist_reference without the Hessian at an element away from a rigid end, for
+    ! assemble_twist: tw_mk(:, e) the inputs it reads there (the element's 12 DOFs, the reference
+    ! unit tangents of its two nodes, tw_beta, l0, the coupling), tw_mqo(e) the quadrature order,
+    ! tw_mv(:, e) the results (rho, beta, g). An assembly takes the results only when every input
+    ! is bitwise the memo's (tw_mo), so it can never be stale. A host's frame-only transfer
+    ! (CD_HermiteCable_Dyn_Set_Torsion_Frames, every OpenFAST output call) assembles every element
+    ! at the committed shape; all but the elements at the moved end nodes then hit.
+    REAL(wp), ALLOCATABLE :: tw_mk(:, :), tw_mv(:, :)
+    INTEGER, ALLOCATABLE :: tw_mqo(:)
+    LOGICAL, ALLOCATABLE :: tw_mo(:)
     ! tw_som(:, k): the angular velocity of end frame k over the running step, log(R_{n+1}
     ! R_n^T)/dt (R = [d n d x n]); tw_om: that of the committed step. A turning frame twists
     ! the element at a rigid end through rho, and the torsional damping takes that rate.
@@ -11115,7 +11128,8 @@ CONTAINS
     cpl = CD_ZERO
     IF (ALLOCATED(model%torsion%couple)) cpl = model%torsion%couple(e)
     IF (ABS(cpl) > CD_ZERO) THEN
-      CALL CD_HermiteTorsion_Stretch_Derivatives(qe, model%l0(e), ls, gs, hs, model%torsion%quadrature_order)
+      CALL CD_HermiteTorsion_Stretch_Derivatives(qe, model%l0(e), ls, gs, hs, model%torsion%quadrature_order, &
+                                                 want_hess=want_hess)
       rho = rho + cpl*(ls - model%l0(e))
       g = g + cpl*gs
       IF (want_hess) h = h + cpl*hs
@@ -11252,7 +11266,8 @@ CONTAINS
     ! length-rate share of the damping (active line control): l0_dot/l0, the element's tangent
     ! handles (m in the 12-DOF layout, the r slots zero) and the angle stiffness it leaves
     REAL(wp) :: rr, mv(12), gmv(12), kel_t, cpl
-    LOGICAL :: ctrl_rate, one_node
+    LOGICAL :: ctrl_rate, one_node, memo
+    REAL(wp) :: key(TW_MEMO_KEY)
     INTEGER :: e, iend, node, b, i, j, es, e_lo, e_hi
     CHARACTER(1024) :: em
 
@@ -11288,8 +11303,31 @@ CONTAINS
       ! an element at a rigid end twists through rho as its end frame turns: its damping rate
       ! takes d rho/dw . omega of the frames (the tangent keeps the rate's q-dependence through
       ! g only, as the frame's share of it is of order omega dt)
+      memo = .NOT. want_tangent .AND. ALLOCATED(model%tw_mo) .AND. &
+             .NOT. ((e == 1 .AND. model%tw_rigid(1)) .OR. (e == model%ne .AND. model%tw_rigid(2)))
       IF (turning .AND. kd > CD_ZERO .AND. (e == 1 .OR. e == model%ne)) THEN
         CALL twist_reference(model, e, q_cfg, ends, want_tangent, rho, beta, g, h, es, em, end_w=ew)
+      ELSE IF (memo) THEN
+        ! (twist_reference reads, away from a rigid end, exactly the inputs of the key)
+        CALL tw_memo_inputs(model, e, q_cfg, key)
+        IF (model%tw_mo(e) .AND. model%tw_mqo(e) == model%torsion%quadrature_order .AND. &
+            ALL(bits_equal(key, model%tw_mk(:, e)))) THEN
+          rho = model%tw_mv(1, e)
+          beta = model%tw_mv(2, e)
+          g = model%tw_mv(3:14, e)
+          es = CD_HCDYN_OK
+        ELSE
+          CALL twist_reference(model, e, q_cfg, ends, .FALSE., rho, beta, g, h, es, em)
+          model%tw_mo(e) = es == CD_HCDYN_OK
+          IF (model%tw_mo(e)) THEN
+            model%tw_mk(:, e) = key
+            model%tw_mqo(e) = model%torsion%quadrature_order
+            model%tw_mv(1, e) = rho
+            model%tw_mv(2, e) = beta
+            model%tw_mv(3:14, e) = g
+          END IF
+        END IF
+        ew = CD_ZERO
       ELSE
         CALL twist_reference(model, e, q_cfg, ends, want_tangent, rho, beta, g, h, es, em)
         ew = CD_ZERO
@@ -11573,8 +11611,10 @@ CONTAINS
       ALLOCATE (model%tw_eg(12, ne), model%tw_ehv(12, ne), model%tw_ek(ne), model%tw_ed(ne), model%tw_me(ne))
       ALLOCATE (model%tw_K7(3*KB7 + 1, 7*nn), model%tw_x7(7*nn), model%tw_ipiv(7*nn))
       ALLOCATE (model%tw_su(3, nn), model%tw_stn(3, nn), model%tw_sbeta(ne), model%tw_sq(6*nn), model%tw_rq(6*nn))
+      ALLOCATE (model%tw_mk(TW_MEMO_KEY, ne), model%tw_mv(14, ne), model%tw_mqo(ne), model%tw_mo(ne))
       ALLOCATE (model%ws_recovery_tw(tw_pack_size(model)))
     END IF
+    model%tw_mo = .FALSE.
     model%tw_pn = CD_ZERO; model%tw_wn = CD_ZERO; model%tw_an = CD_ZERO; model%tw_pk = CD_ZERO
     model%tw_wk = CD_ZERO; model%tw_ak = CD_ZERO; model%tw_ptrial = CD_ZERO; model%tw_dp = CD_ZERO
     model%tw_G = CD_ZERO; model%tw_Gt = CD_ZERO; model%tw_Rk = CD_ZERO; model%tw_Rt = CD_ZERO
@@ -11730,11 +11770,29 @@ CONTAINS
     IF (ALLOCATED(model%tw_K7)) DEALLOCATE (model%tw_K7, model%tw_x7, model%tw_ipiv)
     IF (ALLOCATED(model%tw_su)) DEALLOCATE (model%tw_su, model%tw_stn, model%tw_sbeta)
     IF (ALLOCATED(model%tw_sq)) DEALLOCATE (model%tw_sq, model%tw_rq)
+    IF (ALLOCATED(model%tw_mk)) DEALLOCATE (model%tw_mk, model%tw_mv, model%tw_mqo, model%tw_mo)
     model%tw_rq_ok = .FALSE.
     IF (ALLOCATED(model%ws_recovery_tw)) DEALLOCATE (model%ws_recovery_tw)
     IF (ALLOCATED(model%snap_tw)) DEALLOCATE (model%snap_tw)
     IF (ALLOCATED(model%snap_tw_fcR)) DEALLOCATE (model%snap_tw_fcR)
   END SUBROUTINE tw_release
+
+  PURE SUBROUTINE tw_memo_inputs(model, e, q_cfg, key)
+    !! The inputs twist_reference reads at an element e away from a rigid end (see tw_mk): the
+    !! element's 12 DOFs of q_cfg, the reference unit tangents of its nodes, tw_beta(e), l0(e)
+    !! and the coupling (zero when there is none, as twist_reference takes it).
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e
+    REAL(wp), INTENT(IN) :: q_cfg(:)
+    REAL(wp), INTENT(OUT) :: key(TW_MEMO_KEY)
+    key(1:12) = q_cfg(6*e - 5:6*e + 6)
+    key(13:15) = model%tw_tn(:, e)
+    key(16:18) = model%tw_tn(:, e + 1)
+    key(19) = model%tw_beta(e)
+    key(20) = model%l0(e)
+    key(21) = CD_ZERO
+    IF (ALLOCATED(model%torsion%couple)) key(21) = model%torsion%couple(e)
+  END SUBROUTINE tw_memo_inputs
 
   SUBROUTINE tw_advance_reference(model, q_new, ends_new, ErrStat, ErrMsg)
     !! The twist reference at q_new with the frames ends_new, into the commit scratch: the

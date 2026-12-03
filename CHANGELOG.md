@@ -71,6 +71,13 @@ All notable changes to CableDyn are recorded in this file. The format follows
   `DT_Out` = 0.05 s, the channels cost 12.6 s where they cost 53.1 s and the run 10 % less CPU time; the
   `.out` and `.CD.out` are the same as before, bit for bit, also with the mooring supercycled and after a
   restart from a checkpoint. This needs the OpenFAST integration patches of this release.
+- The nodal twist of a finite-EI line costs less. Its residual no longer forms the Hessian of the
+  torque-tension coupling term, which only the tangent uses. An element's reference twist is taken
+  from the last evaluation when every input it reads is the same, bit for bit; in OpenFAST every output
+  call moves only the fairlead end, so all elements but the end ones are taken over. On the IEA-15 MW
+  lazy-wave cable deck (237 elements, torsion, DT = 0.0125 s, 400 s, operating rotor) the run takes
+  9.00 min of CPU time where it took 9.79 min after the change above (11.23 min before both); the
+  `.out` and `.CD.out` are the same, bit for bit.
 
 - In OpenFAST, the lines on the SeaState grid route take the wave and current kinematics at their
   positions at the sample time (the end of the CableDyn step): their committed positions advanced by
