@@ -617,7 +617,10 @@ def main(argv: list[str] | None = None) -> int:
         lo = number(ss.get("WvLowCOff"), 0.0)
         hi = number(ss.get("WvHiCOff"), 2.0 * math.pi)
         directions = [d for w, a, d in components if a != 0.0 and lo <= w <= hi] or [wave_dir]
-        multi = multi or any(abs(d - directions[0]) > 1e-4 for d in directions)
+        # components along one line, either way (0 and 180 deg), vary along the same axes as one
+        # long-crested sea; only headings that differ modulo 180 deg make the sea vary along both
+        # (CD_WaveGrid_Coarse_Axes judges each direction modulo 180 deg too)
+        multi = multi or any(1e-4 < (d - directions[0]) % 180.0 < 180.0 - 1e-4 for d in directions)
         wave_dir = directions[0]
     else:
         directions = [wave_dir]

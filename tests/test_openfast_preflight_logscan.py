@@ -404,6 +404,14 @@ def main() -> int:
         # a component SeaState removes (above WvHiCOff = 1.57 rad/s) does not count
         (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n2.0 1.0 45.0 30.0\n", encoding="ascii")
         check(runs(comp, "--margin", "0")[0] == 0, "WaveMod 7: an oblique component above WvHiCOff does not stop NY = 2")
+        # components at 0 and 180 deg are uniform in y, as CableDyn's check judges them (modulo 180)
+        (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n0.7 1.0 180.0 30.0\n", encoding="ascii")
+        check(runs(comp, "--margin", "0")[0] == 0, "WaveMod 7: components at 0 and 180 deg pass NY = 2")
+        # at 90 and 270 deg they are uniform in x: NX = 2 passes there, NY = 2 (along the waves) stops
+        (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 90.0 0.0\n0.7 1.0 270.0 30.0\n", encoding="ascii")
+        code, data = runs(comp, "--margin", "0")
+        check(code == 1 and not any("NX" in s for s in data.get("stops", [])),
+              f"WaveMod 7: components at 90 and 270 deg stop NY = 2 only, not NX: {data.get('stops')}")
 
     def item_1() -> None:
         # 1: MSL2SWL with SeaState waves stops CableDyn's initialisation
