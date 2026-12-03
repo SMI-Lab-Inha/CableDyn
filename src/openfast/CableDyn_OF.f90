@@ -212,6 +212,9 @@ MODULE CableDyn
       ! change, so held loads/channels are recomputed only after a new solve commit.
       LOGICAL                 :: loads_cached = .FALSE.
       INTEGER(IntKi)          :: loads_at_n = -1
+      ! ws_chan holds the channels of the cached loads' state (a call that skipped them, or
+      ! loads served without them, leaves it .FALSE.; cleared with loads_cached)
+      LOGICAL                 :: chan_cached = .FALSE.
       REAL(wp), ALLOCATABLE   :: ws_chan(:)
       ! the committed-step row of the .CD.out when it evaluates its own channels (CD_CalcOutput)
       REAL(wp), ALLOCATABLE   :: ws_rowchan(:)
@@ -1997,6 +2000,7 @@ CONTAINS
       Inst(id)%last_n = -1_IntKi
       Inst(id)%last_solve_n = -1_IntKi
       Inst(id)%loads_cached = .FALSE.
+      Inst(id)%chan_cached = .FALSE.
       Inst(id)%restored_unserved = Inst(id)%nsuper > 1_IntKi
       ! the load predictor's previous commit (shift_predictor_loads)
       Inst(id)%pred_t = other%pred_t
@@ -2206,6 +2210,7 @@ CONTAINS
                ! cache is invalidated on every successful advance (bit-identical for the
                ! normal path -- last_solve_n moved anyway -- and correct for corrections).
                Inst(id)%loads_cached = .FALSE.
+               Inst(id)%chan_cached = .FALSE.
                ! (a row at every native_every-th glue step: OPTIONS CDOutDt)
                Inst(id)%native_pending = Inst(id)%native_un > 0_IntKi .AND. &
                                          MOD(n + 1_IntKi, Inst(id)%native_every) == 0_IntKi
@@ -3724,7 +3729,7 @@ CONTAINS
    END SUBROUTINE check_current_field_grid
 
 !----------------------------------------------------------------------------------------------------------------------------------
-   SUBROUTINE CD_CalcOutput( t, u, p, x, xd, z, other, y, m, ErrStat, ErrMsg )
+   SUBROUTINE CD_CalcOutput( t, u, p, x, xd, z, other, y, m, ErrStat, ErrMsg, CalcWriteOutput )
       REAL(DbKi)                     , INTENT(IN   ) :: t
       TYPE( CD_InputType )           , INTENT(IN   ) :: u
       TYPE( CD_ParameterType )       , INTENT(IN   ) :: p
@@ -3736,6 +3741,10 @@ CONTAINS
       TYPE(CD_MiscVarType)           , INTENT(INOUT) :: m
       INTEGER(IntKi)                 , INTENT(INOUT) :: ErrStat
       CHARACTER(*)                   , INTENT(INOUT) :: ErrMsg
+      !> .FALSE. when the caller will not write y%WriteOutput from this call (the OpenFAST glue passes
+      !! its WriteThisStep, as for AeroDyn and BeamDyn): the deck channels are then not evaluated and
+      !! y%WriteOutput keeps its last values. Absent: evaluated on every call. The loads are unaffected.
+      LOGICAL, OPTIONAL              , INTENT(IN   ) :: CalcWriteOutput
 
       character(*), parameter   :: RoutineName = 'CD_CalcOutput'
       INTEGER(IntKi)            :: ErrStat2, es, id, i, n_chan
@@ -3746,6 +3755,7 @@ CONTAINS
       LOGICAL                   :: fresh, state_overlaid
       ! the channels this call evaluated are those of the committed state as it stands
       LOGICAL                   :: chan_committed
+      LOGICAL                   :: want_chan   ! evaluate the deck channels in this call
 
       ! Report this call's OWN status: clear at entry (ErrStat is INTENT(INOUT) and
       ! every SetErrStat below only ACCUMULATES, so on the all-success path an
@@ -3773,6 +3783,8 @@ CONTAINS
       END IF
       state_overlaid = .FALSE.
       chan_committed = .FALSE.
+      want_chan = .TRUE.
+      IF (PRESENT(CalcWriteOutput)) want_chan = CalcWriteOutput
 
       ! Evaluate the loads the mooring exerts on the coupling points. At nsuper = 1 (the
       ! mooring stepping at the glue rate) the CURRENT coupled kinematics are transferred
@@ -3842,7 +3854,9 @@ CONTAINS
          ! Supercycled: the committed state changes only when a mooring step completes, so the
          ! held loads/channels are re-evaluated only then (serving the cache is bit-identical
          ! to re-evaluating the unchanged state, at 1/nsuper of the evaluations).
-         fresh = (.NOT. Inst(id)%loads_cached) .OR. (Inst(id)%loads_at_n /= Inst(id)%last_solve_n)
+         ! A call that wants the channels re-evaluates when the cached loads were taken without them.
+         fresh = (.NOT. Inst(id)%loads_cached) .OR. (Inst(id)%loads_at_n /= Inst(id)%last_solve_n) .OR. &
+                 (want_chan .AND. p%NumOuts > 0 .AND. .NOT. Inst(id)%chan_cached)
       END IF
 
       IF (fresh) THEN
@@ -3890,7 +3904,7 @@ CONTAINS
          ! one row: the line-wide values several of a cable's channels read (its element twists,
          ! node torques, ...) are evaluated once for the row (CD_AGG_EvalChannels).
          IF (Inst(id)%prof_enabled) CALL SYSTEM_CLOCK(prof_phase0)
-         IF (p%NumOuts > 0) THEN
+         IF (p%NumOuts > 0 .AND. want_chan) THEN
             CALL CD_AGG_EvalChannels( Inst(id)%agg, Inst(id)%ws_chan, n_chan, es, em )
             IF (es /= CD_AGG_OK) THEN
                CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: output channel evaluation failed: '// &
@@ -3902,14 +3916,16 @@ CONTAINS
                RETURN
             END IF
          END IF
-         ! supercycled, the state evaluated is the committed one itself (no overlay)
-         chan_committed = .NOT. state_overlaid
+         ! supercycled, the state evaluated is the committed one itself (no overlay); channels
+         ! skipped in this call leave ws_chan stale, so a row due now evaluates its own
+         chan_committed = .NOT. state_overlaid .AND. want_chan
          IF (Inst(id)%prof_enabled) THEN
             CALL SYSTEM_CLOCK(prof_c1)
             Inst(id)%prof_t_channels = Inst(id)%prof_t_channels + &
                REAL(prof_c1 - prof_phase0, wp)/REAL(prof_rate, wp)
          END IF
          Inst(id)%loads_cached = .TRUE.
+         Inst(id)%chan_cached = want_chan
          Inst(id)%loads_at_n = Inst(id)%last_solve_n
          Inst(id)%restored_unserved = .FALSE.
       END IF
@@ -4019,9 +4035,11 @@ CONTAINS
             END IF
          END IF
       END IF
-      DO i = 1, p%NumOuts
-         y%WriteOutput(i) = REAL(Inst(id)%ws_chan(i), ReKi)
-      END DO
+      IF (want_chan) THEN
+         DO i = 1, p%NumOuts
+            y%WriteOutput(i) = REAL(Inst(id)%ws_chan(i), ReKi)
+         END DO
+      END IF
 
       IF (Inst(id)%prof_enabled) THEN
          CALL SYSTEM_CLOCK(prof_c1)
@@ -4266,6 +4284,7 @@ CONTAINS
          RETURN
       END IF
       inst_e%loads_cached = .TRUE.
+      inst_e%chan_cached = .FALSE.   ! loads only (see above)
       inst_e%loads_at_n = inst_e%last_solve_n
       inst_e%restored_unserved = .FALSE.
    END SUBROUTINE serve_committed_loads
@@ -4672,6 +4691,7 @@ CONTAINS
          CALL reload_interiors_ary( Inst(id), m, Inst(id)%ws_lsave, t_clock, ErrStat2, ErrMsg2 )
          CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
          Inst(id)%loads_cached = .FALSE.
+         Inst(id)%chan_cached = .FALSE.
       END SUBROUTINE restore
    END SUBROUTINE lin_eval
 
