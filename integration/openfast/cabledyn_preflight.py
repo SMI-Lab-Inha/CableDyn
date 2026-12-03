@@ -641,8 +641,12 @@ def main(argv: list[str] | None = None) -> int:
         return out
 
     lines_out = []
+    # whether a line end lies in the water (at or below the still-water level, as outside() takes
+    # it): CableDyn checks the resolution only when a line node samples the water
+    wet_end = False
     for lid, (a, b) in sorted(deck.lines.items()):
         ends = [e for e in (point_position(deck, p, args.margin, notes, lid) for p in (a, b)) if e]
+        wet_end = wet_end or any(z <= 0.0 for _, _, z, _ in ends)
         problems = sorted({axis for x, y, z, m in ends
                            for axis in outside(x, y, max(z, -eff), m, line_waves, line_current)})
         lines_out.append({"line": lid, "outside_axes": problems})
@@ -677,7 +681,13 @@ def main(argv: list[str] | None = None) -> int:
         if coarse_x or coarse_y:
             which = " and ".join(a for a, c in (("NX", coarse_x), ("NY", coarse_y)) if c)
             message = f"{which} = 2 under a sea that varies along that axis"
-            (notes if warn_mode else stops).append(message + (" (waveGridCheck warn)" if warn_mode else ""))
+            if not wet_end:
+                # CableDyn's check returns when no line node samples the water; with every line
+                # end above it, only a line that sags into the water between its ends does
+                notes.append(message + ": every line end lies above the still-water level, so CableDyn "
+                             "stops only if a line node between its ends is in the water")
+            else:
+                (notes if warn_mode else stops).append(message + (" (waveGridCheck warn)" if warn_mode else ""))
     # the hull-only grid must resolve its shallowest wetted joint, where the short waves are
     hull_top = min(max((z for _, _, z in joints), default=0.0), 0.0)
     lam_hull = shortest_wavelength(ss, eff, hull_top, components) if sea_waves else None

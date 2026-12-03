@@ -43,7 +43,13 @@ def load_path(path: Path, name: str):
     return module
 
 
-def write_case(folder: Path, seastate: dict[str, str], deck_extra: str = "", waterkin: str = "0") -> Path:
+DEFAULT_POINTS = ("1 Coupled -58 0 -14", "2 Fixed -837.6 0 -200", "3 Coupled 29 50.2 -14", "4 Fixed 418.8 725.4 -200")
+# every line end above the still-water level
+DRY_POINTS = ("1 Coupled -58 0 14", "2 Fixed -837.6 0 5", "3 Coupled 29 50.2 14", "4 Fixed 418.8 725.4 5")
+
+
+def write_case(folder: Path, seastate: dict[str, str], deck_extra: str = "", waterkin: str = "0",
+               points: tuple[str, ...] = DEFAULT_POINTS) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     base = {
         "WtrDpth": "200", "MSL2SWL": "0", "X_HalfWidth": "900", "Y_HalfWidth": "900", "Z_Depth": '"default"',
@@ -69,10 +75,7 @@ def write_case(folder: Path, seastate: dict[str, str], deck_extra: str = "", wat
         --------------------- POINTS -------------------------------
         ID Type X Y Z
         (-) (-) (m) (m) (m)
-        1 Coupled -58 0 -14
-        2 Fixed -837.6 0 -200
-        3 Coupled 29 50.2 -14
-        4 Fixed 418.8 725.4 -200
+        POINT_ROWS
         --------------------- LINES --------------------------------
         ID NodeA NodeB Outputs
         (-) (-) (-) (-)
@@ -86,6 +89,7 @@ def write_case(folder: Path, seastate: dict[str, str], deck_extra: str = "", wat
         END
         """
     )
+    deck = deck.replace("POINT_ROWS", "\n".join(points))
     (folder / "deck.dat").write_text(deck, encoding="ascii")
     return folder / "case.fst"
 
@@ -108,6 +112,13 @@ def main() -> int:
           "NY = 2 under 30 deg stops")
     check(pre.main([str(write_case(out / "oblique_warn", {"WaveDir": "30"}, "warn waveGridCheck")),
                     "--margin", "0"]) == 0, "waveGridCheck warn turns it into a note")
+    # CableDyn checks the resolution only when a line node samples the water: with every line end
+    # above it the checker notes the coarse axis rather than stopping
+    dry = out / "oblique_dry.json"
+    check(pre.main([str(write_case(out / "oblique_dry", {"WaveDir": "30"}, points=DRY_POINTS)), "--margin", "0",
+                    "--json", str(dry)]) == 0, "NY = 2 under 30 deg with every line end dry is a note")
+    check(any("above the still-water level" in n for n in json.loads(dry.read_text(encoding="utf-8"))["notes"]),
+          "the dry-ends note is reported")
     small = {"X_HalfWidth": "100", "Y_HalfWidth": "100", "Z_Depth": "40", "NX": "2", "NZ": "2"}
     check(pre.main([str(write_case(out / "small", small))]) == 1, "line ends outside a 100 m grid stop")
     report = out / "small_spectral.json"
