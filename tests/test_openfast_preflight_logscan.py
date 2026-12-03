@@ -310,6 +310,12 @@ def main() -> int:
     conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "")
     check("SEASTATE_SPECTRAL      WaterKin" in deck_path.read_text(encoding="latin-1"),
           "the WaterKin row is added after an indented dtM")
+    # a quoted WaterKin file name with a space is replaced whole
+    deck_path.write_text('x\n--- OPTIONS ---\n0.025 dtM\n"water kin.dat"   WaterKin\n', encoding="latin-1")
+    conv.set_waterkin(deck_path, "SEASTATE_GRID", "")
+    rows = [pre.value_key(r) for r in deck_path.read_text(encoding="latin-1").splitlines()]
+    check(("SEASTATE_GRID", "WaterKin") in rows and not any(r and "kin.dat" in r[0] for r in rows),
+          f"a quoted WaterKin file name is replaced whole: {rows}")
     deck_path.write_text("x\n", encoding="latin-1")
     try:
         conv.set_waterkin(deck_path, "SEASTATE_SPECTRAL", "")

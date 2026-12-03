@@ -252,9 +252,11 @@ def set_waterkin(deck: Path, value: str, extra: str = "") -> None:
             dtm_row = i
     add = []
     if waterkin_rows:
-        # every WaterKin row says the same, so the last one (the one CableDyn keeps) does
+        # every WaterKin row says the same, so the last one (the one CableDyn keeps) does; a quoted
+        # value (a file name with spaces) is replaced whole
         for i in waterkin_rows:
-            lines[i] = re.sub(r"^(\s*)\S+", lambda m: f"{m.group(1)}{value}", lines[i], count=1)
+            lines[i] = re.sub(r"""^(\s*)("[^"]*"|'[^']*'|\S+)""", lambda m: f"{m.group(1)}{value}", lines[i],
+                              count=1)
     else:
         add.append(f"{value}      WaterKin")
     add += [row for row in extra.splitlines() if row.strip()]
