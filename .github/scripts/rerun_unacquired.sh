@@ -10,10 +10,13 @@
 #
 # usage: rerun_unacquired.sh <owner/repo> <run id> <run attempt> [--dry-run]
 #
-# When every failed job of the attempt went unacquired, the run's failed jobs are rerun
-# together. When some job also failed on its own, the run stays failed whatever happens, and
-# only the first unacquired job is rerun (alone) so that its own result is known. Reruns stop
-# at the fourth attempt.
+# The jobs are judged by their latest execution over all the run's attempts (the run's job list,
+# filter=latest), not by the last attempt alone, which lists only the jobs it reran. When every
+# job whose latest execution failed went unacquired, the run's failed jobs are rerun together
+# (GitHub reruns every job whose latest execution failed, so these alone). When some job failed
+# on its own, the run stays failed whatever happens, and only the first unacquired job is rerun,
+# alone, so that its own result is known; the next completion of the run reruns the next one.
+# Reruns stop at the fourth attempt.
 set -euo pipefail
 
 repo=$1
@@ -29,7 +32,7 @@ fi
 
 unacquired=()
 ran=0
-jobs=$(gh api "repos/$repo/actions/runs/$run/attempts/$attempt/jobs" --paginate \
+jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?filter=latest&per_page=100" --paginate \
   --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
         | [.id, .conclusion, .name] | @tsv')
 while IFS=$'\t' read -r id conclusion name; do
@@ -44,7 +47,7 @@ while IFS=$'\t' read -r id conclusion name; do
 done <<< "$jobs"
 
 if [ "${#unacquired[@]}" -eq 0 ]; then
-  echo "run $run attempt $attempt: no unacquired job"
+  echo "run $run (latest executions, attempt $attempt): no unacquired job"
   exit 0
 fi
 
