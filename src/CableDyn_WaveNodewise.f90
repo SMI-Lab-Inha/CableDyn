@@ -42,6 +42,19 @@ MODULE CableDyn_WaveNodewise
   !! shallowest depth it can reach, and both bounds hold at every depth it reaches. tol = 0 keeps
   !! every component.
   !!
+  !! Under Wheeler stretching the elevation sets the mapped depth, z' = h (h + z)/(h + eta) - h, of
+  !! the kept components, and a short wave too short to reach the node still moves the surface.
+  !! The elevation there is summed over its own prefix, at least the kept one: an elevation error
+  !! d eta moves z' by (h + z')/(h + eta) d eta and the kept velocity by its vertical gradient
+  !! times that, so the prefix is the shortest one for which the variance of that velocity error,
+  !! sum k^2 (D1^2 + D2^2) |A|^2 omega^2 / 2 over the kept components times ((h + z')/(h + eta_min))^2
+  !! times the dropped elevation variance, is at most tol times the velocity variance at z', and
+  !! the same for the acceleration (weights omega^4, and the dropped elevation rate through the
+  !! moving depth). Both factors fall with depth, so the prefix of the node's shallowest mapped
+  !! depth serves every depth it reaches. It is tabulated with the kept prefix (pe_of_p). Without
+  !! Wheeler stretching the elevation only decides the wetting, of a node near the surface that
+  !! keeps nearly every component, and takes the kept prefix.
+  !!
   !! Cost per node and wave step: one block sine/cosine of the position phase over the retained
   !! components (CD_Wave_SinCos), and one or two block exponentials (two under Wheeler
   !! stretching, at each end's mapped depth), then the sums, each in CD_WAVE_LANES interleaved
@@ -78,6 +91,8 @@ MODULE CableDyn_WaveNodewise
     INTEGER, ALLOCATABLE :: src(:)                    !< SeaState index of each component
     ! the truncation table: prefix per depth level, uniform from -h (level 1) to 0 (level NLEV)
     INTEGER, ALLOCATABLE :: plev(:)
+    ! the elevation prefix of a node that keeps p components (Wheeler stretching; else p)
+    INTEGER, ALLOCATABLE :: pe_of_p(:)
     ! the wave step the time phasors hold, and the phasors exp(j omega t) at its two ends
     INTEGER :: step = -HUGE(1)
     REAL(wp) :: ta = 0.0_wp
@@ -101,7 +116,9 @@ CONTAINS
     INTEGER :: n2, i, j, m, lev, p
     INTEGER, ALLOCATABLE :: idx(:)
     REAL(wp) :: wgt, d2r, a2, z, tail_v, tail_a, e, loc_v, loc_a
-    REAL(wp), ALLOCATABLE :: kv(:), wv(:), wa(:), ez(:)
+    REAL(wp) :: lo, c2, gv, ga, e1, e2, gk, tail_e, tail_r
+    INTEGER :: pe
+    REAL(wp), ALLOCATABLE :: kv(:), wv(:), wa(:), ez(:), we(:), wr(:)
 
     ErrStat = CD_NWK_OK
     ErrMsg = ''
@@ -207,6 +224,53 @@ CONTAINS
     DO lev = 2, NLEV
       f%plev(lev) = MAX(f%plev(lev), f%plev(lev - 1))
     END DO
+    ! the elevation prefix under Wheeler stretching (see the module header): at each level, of the
+    ! components beyond the kept prefix those whose elevation moves the mapped depth too little to
+    ! matter; per kept prefix the largest over the levels that give it
+    ALLOCATE (f%pe_of_p(0:m))
+    f%pe_of_p = -1
+    lo = depth + f%eta0 - f%zeta_bound              ! h + eta at its lowest
+    IF (stmod == 3 .AND. tol > 0.0_wp .AND. m > 0 .AND. lo > 0.0_wp) THEN
+      ALLOCATE (we(m), wr(m))
+      DO j = 1, m
+        we(j) = 0.5_wp*(f%ar(j)**2 + f%ai(j)**2)
+        wr(j) = we(j)*f%om(j)**2
+      END DO
+      DO lev = 1, NLEV
+        z = -depth + depth*REAL(lev - 1, wp)/REAL(NLEV - 1, wp)
+        p = f%plev(lev)
+        loc_v = 0.0_wp
+        loc_a = 0.0_wp
+        gv = 0.0_wp
+        ga = 0.0_wp
+        DO j = 1, m
+          e1 = (EXP(f%kk(j)*z) + EXP(-f%kk(j)*(z + 2.0_wp*depth)))*f%dsh(j)
+          loc_v = loc_v + wv(j)*e1*e1
+          loc_a = loc_a + wa(j)*e1*e1
+          IF (j > p) CYCLE
+          e2 = (EXP(f%kk(j)*z) - EXP(-f%kk(j)*(z + 2.0_wp*depth)))*f%dsh(j)
+          gk = f%kk(j)**2*(e1*e1 + e2*e2)
+          gv = gv + wv(j)*gk
+          ga = ga + wa(j)*gk
+        END DO
+        c2 = ((depth + z)/lo)**2
+        pe = m
+        tail_e = 0.0_wp
+        tail_r = 0.0_wp
+        DO j = m, p + 1, -1
+          IF (c2*gv*(tail_e + we(j)) > tol*loc_v .OR. &
+              c2*(ga*(tail_e + we(j)) + gv*(tail_r + wr(j))) > tol*loc_a) EXIT
+          tail_e = tail_e + we(j)
+          tail_r = tail_r + wr(j)
+          pe = j - 1
+        END DO
+        f%pe_of_p(p) = MAX(f%pe_of_p(p), pe)
+      END DO
+    END IF
+    ! a prefix no level gives keeps every elevation component under Wheeler stretching
+    DO j = 0, m
+      IF (f%pe_of_p(j) < 0) f%pe_of_p(j) = MERGE(m, j, stmod == 3)
+    END DO
   END SUBROUTINE CD_NWK_Init
 
   SUBROUTINE CD_NWK_End(f)
@@ -214,6 +278,7 @@ CONTAINS
     IF (ALLOCATED(f%ar)) DEALLOCATE (f%ar, f%ai, f%om, f%kk, f%cb, f%sb, f%dsh, f%dch, f%e2h, f%src, f%ca, f%sa, &
                                      f%cbe, f%sbe, f%th, f%cs, f%sn, f%ex, f%ee, f%rr, f%ii, f%d1, f%d2, f%d3, &
                                      f%d4, f%plev)
+    IF (ALLOCATED(f%pe_of_p)) DEALLOCATE (f%pe_of_p)
     f%m = 0
     f%step = -HUGE(1)
   END SUBROUTINE CD_NWK_End
@@ -328,7 +393,8 @@ CONTAINS
   SUBROUTINE CD_NWK_Eval(f, x, y, z, p, val, der)
     !! The quantities (CD_NWK_NQ) and their time derivatives at the two ends of the held wave
     !! step (val(:, e), der(:, e), e = 1 at t_n, 2 at t_n+1) at the point (x, y, z), from the first
-    !! p components. Stretching per f%stmod (see the module header); a node above the still-water
+    !! p components (the elevation under Wheeler stretching from its own prefix, pe_of_p(p), at
+    !! least p). Stretching per f%stmod (see the module header); a node above the still-water
     !! level is not zeroed here (WaveStMod 0 evaluates at the surface; the caller decides).
     TYPE(CD_NWK_Field), INTENT(INOUT) :: f
     REAL(wp), INTENT(IN) :: x, y, z
@@ -336,7 +402,7 @@ CONTAINS
     REAL(wp), INTENT(OUT) :: val(CD_NWK_NQ, 2), der(CD_NWK_NQ, 2)
     REAL(wp) :: zb, ze(2), zeta(2), dzeta(2), dzdt(2), s(CD_NWK_NQ), sd(CD_NWK_NQ), sz(CD_NWK_NQ), szt(CD_NWK_NQ)
     REAL(wp) :: h
-    INTEGER :: j, e, np
+    INTEGER :: j, e, np, ne
     LOGICAL :: shared, extrap
 
     val = 0.0_wp
@@ -346,20 +412,21 @@ CONTAINS
     np = MIN(MAX(p, 0), f%m)
     IF (np == 0) RETURN
     h = f%h
+    ne = MAX(np, MIN(f%pe_of_p(np), f%m))
     ! the position phase and the complex amplitude at both ends
-    DO j = 1, np
+    DO j = 1, ne
       f%th(j) = -f%kk(j)*(x*f%cb(j) + y*f%sb(j))
     END DO
-    CALL CD_Wave_SinCos(np, f%th, f%sn, f%cs)
-    DO j = 1, np
+    CALL CD_Wave_SinCos(ne, f%th, f%sn, f%cs)
+    DO j = 1, ne
       ! e^{j(theta_x + omega t)} = (cs + j sn)(ca + j sa), times A = ar + j ai
       CALL cmul3(f%ar(j), f%ai(j), f%cs(j), f%sn(j), f%ca(j), f%sa(j), f%rr(j, 1), f%ii(j, 1))
       CALL cmul3(f%ar(j), f%ai(j), f%cs(j), f%sn(j), f%cbe(j), f%sbe(j), f%rr(j, 2), f%ii(j, 2))
     END DO
     ! the free-surface elevation and its rate at both ends
     DO e = 1, 2
-      zeta(e) = f%eta0 + lane_sum(np, f%rr(:, e))
-      dzeta(e) = -lane_dot(np, f%om, f%ii(:, e))
+      zeta(e) = f%eta0 + lane_sum(ne, f%rr(:, e))
+      dzeta(e) = -lane_dot(ne, f%om, f%ii(:, e))
     END DO
     ! the evaluation depths
     zb = MAX(z, -h)

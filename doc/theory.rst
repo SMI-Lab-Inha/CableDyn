@@ -2137,12 +2137,23 @@ on 1024 depth levels. A dropped component has a larger wavenumber than every kep
 faster with depth (:math:`\cosh k_j(z+h)/\cosh k_i(z+h)` falls with depth for :math:`k_j > k_i`),
 so the dropped share of a prefix only falls with depth; a node takes the prefix of the level at
 or above the shallowest depth it can reach within the step (under Wheeler stretching, under the
-lowest elevation the sea can reach), and both bounds hold at every depth it reaches. The
-free-surface elevation a node takes (for its wetting and, under Wheeler stretching, for its mapped
-depth) is summed over the same kept components: a node near the surface keeps nearly all of them,
-while a deep node's elevation lacks the short waves it drops, which move its Wheeler depth by a
-fraction :math:`(h+z)/h` of their height at most and change its kinematics by the vertical
-gradient of the long waves it keeps over that distance.
+lowest elevation the sea can reach), and both bounds hold at every depth it reaches.
+
+Under Wheeler stretching the elevation sets the depth :math:`z'` at which the kept components are
+evaluated, and a short wave too short to reach a node still moves the surface above it. The
+elevation is therefore summed over its own prefix, at least the kept one. An elevation error
+:math:`\delta\eta` moves :math:`z'` by :math:`(h+z')/(h+\eta)\,\delta\eta` and the kept velocity
+by its vertical gradient times that. The elevation prefix is the shortest one for which the
+variance of that velocity error, :math:`\sum_\text{kept} \tfrac12 k_i^2(D_{1,i}^2 + D_{2,i}^2)
+\omega_i^2|A_i|^2 \cdot \bigl((h+z')/(h+\eta_\text{min})\bigr)^2 \cdot \sum_\text{dropped}
+\tfrac12|A_j|^2`, is at most ``waveKinTol`` times the velocity variance at :math:`z'`, and the
+same for the acceleration (weight :math:`\omega_i^4`, with the dropped elevation rate through the
+moving depth). Both factors fall with depth, so the prefix of a node's shallowest mapped depth
+serves every depth it reaches. A node at :math:`-30` m in 200 m of water under unit waves of 0.3
+and 3 rad/s drops the short wave from its kinematics but keeps it in its elevation; its velocity at
+the crest then equals the full sum, where the kept wave's elevation alone put it 0.75 % off.
+Without Wheeler stretching the elevation only decides the wetting, of nodes near the surface that
+keep nearly every component, and takes the kept prefix.
 
 **Grid interpolation, for comparison.** SeaState interpolates its grid with Catmull-Rom cubics
 in time (periodic) and in space, quadratically at the edges of the grid and between the three

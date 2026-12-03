@@ -291,7 +291,10 @@ interpolation and the truncation are in :ref:`theory-nodewise-waves`.
   velocity and the acceleration variance each node drops, each relative to its own total at the
   node's depth, at every depth the node reaches. Deep nodes keep the few long waves that reach
   them. The initialisation prints the range of components kept
-  and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``.
+  and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``. Under
+  Wheeler stretching (``WaveStMod = 3``) the elevation, which sets the depth a node's kinematics
+  are evaluated at, keeps the short waves a node drops from its kinematics whenever they move that
+  depth enough to matter, by the same tolerance (:ref:`theory-nodewise-waves`).
 * **Cost.** A node sums its kept components at both ends of each wave step. For a one-hour sea of
   2407 components (``WaveDT = 0.2 s``, Tp 7.65 s) at 600 nodes on three catenaries and a cable in
   200 m of water, the nodes keep 420 components on average at the default ``waveKinTol`` (360 at

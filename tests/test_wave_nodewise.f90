@@ -36,6 +36,7 @@ PROGRAM test_wave_nodewise
   CALL stretching()
   CALL hermite()
   CALL truncation()
+  CALL wheeler_truncation()
   CALL limits()
   CALL velocity_ratio()
 
@@ -311,6 +312,37 @@ CONTAINS
     CALL require(CD_NWK_Prefix(f, -h) == f%m, 'tol = 0 keeps every component')
     CALL CD_NWK_End(f)
   END SUBROUTINE truncation
+
+  SUBROUTINE wheeler_truncation()
+    !! Under Wheeler stretching a short wave that does not reach the node still moves the surface,
+    !! and so the depth its long waves are evaluated at: 200 m of water, unit amplitudes at 0.30
+    !! and 3.0 rad/s with coincident crests, a node at -30 m. The node drops the short wave from its
+    !! kinematics, but not from its elevation: at the crest the truncated velocity equals the full
+    !! sum within the tolerance (it was 0.75 % off with the elevation of the kept wave alone).
+    REAL(wp), PARAMETER :: H = 200.0_wp, ZN = -30.0_wp
+    REAL(wp) :: vf(CD_NWK_NQ, 2), vt(CD_NWK_NQ, 2), dd(CD_NWK_NQ, 2), zs, lo
+    INTEGER :: p
+    CALL clear()
+    CALL put(24, 1.0_wp, 0.0_wp, 0.0_wp, H)
+    CALL put(239, 1.0_wp, 0.0_wp, 0.0_wp, H)
+    CALL CD_NWK_Init(f, cre, cim, dir, kv, N, DT, H, RHO, G, 3, 1.0e-6_wp, es, em)
+    CALL require(es == CD_NWK_OK, 'Wheeler truncation: init')
+    ! the shallowest mapped depth of the node, under the lowest elevation the sea can reach
+    lo = H + f%eta0 - f%zeta_bound
+    zs = H*(H + ZN)/lo - H
+    p = CD_NWK_Prefix(f, zs)
+    CALL require(p == 1, 'Wheeler truncation: the node drops the short wave from its kinematics')
+    CALL CD_NWK_Set_Times(f, 0.0_wp, 0.0_wp)
+    CALL CD_NWK_Eval(f, 0.0_wp, 0.0_wp, ZN, f%m, vf, dd)
+    CALL CD_NWK_Eval(f, 0.0_wp, 0.0_wp, ZN, p, vt, dd)
+    CALL require(ABS(vt(7, 1) - vf(7, 1)) <= 1.0e-12_wp, 'Wheeler truncation: the elevation keeps the short wave')
+    CALL require(ABS(vt(1, 1) - vf(1, 1)) <= 1.0e-3_wp*ABS(vf(1, 1)), &
+                 'Wheeler truncation: the velocity at the crest equals the full sum within the tolerance')
+    ! without stretching the elevation decides only the wetting and takes the kept prefix
+    CALL CD_NWK_Init(f, cre, cim, dir, kv, N, DT, H, RHO, G, 0, 1.0e-6_wp, es, em)
+    CALL require(f%pe_of_p(1) == 1, 'WaveStMod 0: the elevation takes the kept prefix')
+    CALL CD_NWK_End(f)
+  END SUBROUTINE wheeler_truncation
 
   SUBROUTINE limits()
     !! more components than CD_NWK_MAX_COMPONENTS stop with a named error; in very deep water a

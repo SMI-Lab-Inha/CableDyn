@@ -18,7 +18,9 @@ All notable changes to CableDyn are recorded in this file. The format follows
   step at its position advanced to the middle of the step and interpolates by cubic Hermite polynomials
   with the exact time derivatives; `OPTIONS waveKinTol` (default `1e-6`) lets each node drop the
   components whose velocity and acceleration variances stay within that fraction of the totals at
-  every depth the node reaches, reported per node in `<root>.CD.wavekin.out`. Every SeaState stretching mode is reproduced;
+  every depth the node reaches, reported per node in `<root>.CD.wavekin.out`; under Wheeler stretching
+  the elevation that maps a node's depth keeps, by the same bound, the short waves its kinematics
+  drop. Every SeaState stretching mode is reproduced;
   second-order kinematics, `WaveMod = 6`, `WvCrntMod` 1 or 2, `CurrMod = 2` and a `WaveTimeShift` stop
   the run with a message naming `SEASTATE_GRID`, which, like `SEASTATE` and a deck without a WaterKin
   row, keeps the grid. A `CurrMod = 1` current is taken at each node's depth, in the static start as in
