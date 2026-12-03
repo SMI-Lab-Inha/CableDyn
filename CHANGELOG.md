@@ -64,6 +64,13 @@ All notable changes to CableDyn are recorded in this file. The format follows
   The r-test `MD_Shared` SeaState file of the OpenFAST tutorial, which covers only the platform, now stops
   until its grid is enlarged as the tutorial describes. Runs that pass the checks give the same results,
   bit for bit.
+- In OpenFAST, CableDyn evaluates its output channels only at the steps OpenFAST writes (`DT_Out`, from
+  `TStart`) and when it linearizes, as AeroDyn and BeamDyn can, where it evaluated them at every output
+  call of every step (two to four per step in the tightly coupled solver). The loads are evaluated as
+  before. On the IEA-15 MW lazy-wave cable deck with 17 stations and torsion channels at DT = 0.025 s,
+  `DT_Out` = 0.05 s, the channels cost 12.6 s where they cost 53.1 s and the run 10 % less CPU time; the
+  `.out` and `.CD.out` are the same as before, bit for bit, also with the mooring supercycled and after a
+  restart from a checkpoint. This needs the OpenFAST integration patches of this release.
 
 - In OpenFAST, the lines on the SeaState grid route take the wave and current kinematics at their
   positions at the sample time (the end of the CableDyn step): their committed positions advanced by
