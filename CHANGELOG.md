@@ -8,6 +8,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-04
+
 ### Added
 
 - `OPTIONS SEASTATE_SPECTRAL WaterKin` (OpenFAST): the lines take SeaState's first-order waves from its
@@ -1522,7 +1524,8 @@ Corrections made during the pre-release review.
   values of the shipped example decks and states which tension (end element or
   `FairTen` end force) each comparison uses.
 
-[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.0
 [0.4.3]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.4.3
 [0.4.2]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.4.2
 [0.4.1]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.4.1

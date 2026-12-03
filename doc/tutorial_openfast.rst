@@ -175,7 +175,7 @@ The CableDyn part of the console (other modules' lines trimmed):
 
 .. code-block:: text
 
-    Running CableDyn (v0.4.3, 2026-11-20).
+    Running CableDyn (v0.5.0, 2026-12-04).
       CableDyn: geometrically exact finite-element statics and dynamics of mooring lines and dynamic power cables.
       ...
       CableDyn time step dtM = 2.50000E-02 s (1 x glue DT; deck dtM)
