@@ -369,6 +369,9 @@ def main() -> int:
         check(runs(comp, "--margin", "0")[0] == 0, "WaveMod 7 components along x on NY = 2 pass, WaveDir ignored")
         (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n0.7 1.0 45.0 30.0\n", encoding="ascii")
         check(runs(comp, "--margin", "0")[0] == 1, "WaveMod 7 with a component at 45 deg on NY = 2 stops")
+        # a component SeaState removes (above WvHiCOff = 1.57 rad/s) does not count
+        (comp.parent / "comp.txt").write_text("omega H dir phase\n0.5 2.0 0.0 0.0\n2.0 1.0 45.0 30.0\n", encoding="ascii")
+        check(runs(comp, "--margin", "0")[0] == 0, "WaveMod 7: an oblique component above WvHiCOff does not stop NY = 2")
 
     def item_1() -> None:
         # 1: MSL2SWL with SeaState waves stops CableDyn's initialisation

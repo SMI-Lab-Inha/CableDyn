@@ -612,7 +612,11 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as error:
             print(f"cannot read the case: the WaveMod 7 components: {error}")
             return 2
-        directions = [d for _, a, d in components if a != 0.0] or [wave_dir]
+        # SeaState zeroes the components outside WvLowCOff to WvHiCOff, and CableDyn's check sees
+        # only the components left
+        lo = number(ss.get("WvLowCOff"), 0.0)
+        hi = number(ss.get("WvHiCOff"), 2.0 * math.pi)
+        directions = [d for w, a, d in components if a != 0.0 and lo <= w <= hi] or [wave_dir]
         multi = multi or any(abs(d - directions[0]) > 1e-4 for d in directions)
         wave_dir = directions[0]
     else:
