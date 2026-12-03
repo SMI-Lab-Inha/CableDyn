@@ -8,6 +8,45 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `OPTIONS SEASTATE_SPECTRAL WaterKin` (OpenFAST): the lines take SeaState's first-order waves from its
+  own wave components, evaluated at the line nodes, instead of interpolating its grid. At a grid vertex
+  and a wave step the values equal SeaState's grid to the round-off of its single-precision FFT; between
+  the vertices they are the sums of the components, not an interpolation, so a sea at any heading, long- or short-crested, needs no grid over the
+  lines and SeaState's grid can shrink to the hull. Each node evaluates the components once per wave
+  step at its position advanced to the middle of the step and interpolates by cubic Hermite polynomials
+  with the exact time derivatives; `OPTIONS waveKinTol` (default `1e-6`) lets each node drop the
+  components whose velocity and acceleration variances stay within that fraction of the totals at
+  every depth the node reaches, reported per node in `<root>.CD.wavekin.out`; under Wheeler stretching
+  the elevation that maps a node's depth keeps, by the same bound, the short waves its kinematics
+  drop. Every SeaState stretching mode is reproduced;
+  second-order kinematics, `WaveMod = 6`, `WvCrntMod` 1 or 2, `CurrMod = 2` and a `WaveTimeShift` stop
+  the run with a message naming `SEASTATE_GRID`, which, like `SEASTATE` and a deck without a WaterKin
+  row, keeps the grid. A `CurrMod = 1` current is taken at each node's depth, in the static start as in
+  the steps, so neither depends on SeaState's vertical grid. `cabledyn_wavekin_check` (built in the
+  OpenFAST tree) compares the two routes at SeaState's grid vertices.
+
+- Every OpenFAST, FAST.Farm and standalone run writes a provenance record, `<RootName>.CD.provenance.json`
+  (`<FarmRoot>.FarmCD.provenance.json`, `<out_root>.CD.provenance.json`): JSON of schema
+  `cabledyn.provenance/1` with the host, the wave route, the sea (SeaState's `WaveMod`, direction,
+  wave step and period, depth, and a fingerprint of its components that identifies the sea exactly),
+  the SeaState grid and `waveGridCheck` mode on the grid route, and per deck line the wave-grid guard's
+  findings (with the weighted velocity ratio: the rms wave velocity at the line's shallowest node
+  outside the grid over that at the surface, from SeaState's components, also given in the guard's
+  message) and the variances the node-wise route drops. It is written at the start and replaced, in one
+  step, at the end (`complete`, or `stopped` after an error); a checkpoint carries its findings, so a
+  restarted run writes the same record but for `restarted_from`. Unknown values are `null`. Under
+  `waveGridCheck warn` the coverage check now goes on silently after its one warning, for the record, and
+  a restart no longer repeats the warning.
+
+- `integration/openfast/cabledyn_preflight.py` checks an OpenFAST case before it runs: line ends and hull
+  joints against the SeaState grid with a margin for the platform motion, `NX` or `NY` = 2 under a sea
+  that varies along that axis, the amplitude the grid keeps at the shortest wavelength that matters,
+  SeaState's stored memory and start-up peak (about 3 times the stored arrays), and whether
+  `SEASTATE_SPECTRAL` takes the case, with a hull-only grid for it. `integration/openfast/cabledyn_logscan.py`
+  reads the logs (and provenance records) of many runs and lists per line what the wave-grid guard found.
+
 ### Changed
 
 - In OpenFAST, a coupled run whose lines take their wave or current kinematics from the SeaState grid now

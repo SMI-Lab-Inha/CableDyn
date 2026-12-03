@@ -47,7 +47,7 @@ dynamic_solver 1.0e-8 1.0e-14 30 12 - Relative tolerance, absolute tolerance, ma
 0.025     dtM              - CableDyn internal time step (s); set equal to the example glue DT [default: the glue DT]
 none      current           - Current model and velocity (m/s) {none; uniform; profile} [default: SeaState host field]
 none      waves             - Wave model, height, period, and direction (m, s, deg) {none; airy; jonswap} [default: SeaState host field]
-0         WaterKin          - Water-kinematics source {0/none; file; SEASTATE coupled only} [default: no policy/full host field]
+0         WaterKin          - Water-kinematics source {0/none; file; SEASTATE(_GRID) or SEASTATE_SPECTRAL coupled only} [default: no policy/full host field]
 -- Complete option/default reference: ../cabledyn_options_reference.dat and doc/options.rst.
 --------------------------- OUTPUTS -------------------------------------------
 "FairTen1"

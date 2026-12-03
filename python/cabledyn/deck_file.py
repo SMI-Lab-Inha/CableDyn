@@ -264,6 +264,8 @@ _OPTION_ALIASES = {
     "viv_phase_seed": "viv_phase_seed",
     "wavegridcheck": "wave_grid_check",
     "wave_grid_check": "wave_grid_check",
+    "wavekintol": "wave_kin_tol",
+    "wave_kin_tol": "wave_kin_tol",
     "rangestart": "range_start",
     "range_start": "range_start",
     "waveseed": "wave_seed",
@@ -418,6 +420,9 @@ _MAX_STATIC_TWIST_DEG = 360000.0
 # Native TORS_NX_PARALLEL_TOL: smallest |Nx x Ez| of unit vectors (about 0.06 degrees off Ez).
 _TORSION_NORMAL_PARALLEL_TOL = 1.0e-3
 _WATERKIN_FILENAME_LETTERS = frozenset("abcdfghijklmnopqrstuvwxyzABCDFGHIJKLMNOPQRSTUVWXYZ")
+# WaterKin values that take the host SeaState field: on its grid (SEASTATE, SEASTATE_GRID) or
+# evaluated at the nodes from its wave components (SEASTATE_SPECTRAL, the OpenFAST module)
+_SEASTATE_WATERKIN = frozenset({"seastate", "seastate_grid", "seastate_spectral"})
 # MoorDyn-C kinematics files the native reader opens by fixed name in the deck folder
 # (read_moordyn_c_kinematics): WaveKin 3, WaveKin 7 and Currents 1, 2 and 5.
 _MOORDYN_C_WAVE_FILES = {3: "wave_elevation.txt", 7: "wave_frequencies.txt"}
@@ -433,7 +438,7 @@ def _moordyn_c_wave_kin(value: str | None) -> int:
     if value is None:
         return 0
     value = _strip_quotes(value)
-    if value.lower() in {"none", "seastate"} or any(
+    if value.lower() in {"none", *_SEASTATE_WATERKIN} or any(
         character in _WATERKIN_FILENAME_LETTERS for character in value
     ):
         return 0
@@ -1416,6 +1421,12 @@ def _scalar_option_value_error(keyword: str, value: str) -> str | None:
         )
     if key == "viv_phase_seed":
         return None if value.lower() in {"spread", "zero"} else "must be spread or zero"
+    if key == "wave_kin_tol":
+        try:
+            tol = _native_float(value)
+        except ValueError:
+            return "must be a number at least 0 and below 1"
+        return None if 0.0 <= tol < 1.0 else "must be at least 0 and below 1"
     if key == "wave_grid_check":
         return None if value.lower() in {"error", "warn"} else "must be error or warn"
     if key == "cable_statics":
@@ -1520,14 +1531,14 @@ def _scalar_option_value_error(keyword: str, value: str) -> str | None:
         return None if round(numeric) in {0, 1, 2, 5} else "supports only mode 0, 1, 2 or 5"
     if key == "waterkin":
         lowered = value.lower()
-        if lowered in {"none", "seastate"} or any(
+        if lowered in {"none", *_SEASTATE_WATERKIN} or any(
             character in _WATERKIN_FILENAME_LETTERS for character in value
         ):
             return None
         try:
             numeric = _native_float(value)
         except ValueError:
-            return "requires 0/none, SEASTATE, or a filename"
+            return "requires 0/none, SEASTATE, SEASTATE_GRID, SEASTATE_SPECTRAL, or a filename"
         if (
             math.isfinite(numeric)
             and abs(numeric - round(numeric)) < 1.0e-9
@@ -4099,9 +4110,11 @@ class DeckFile:
             waterkin_option = option_by_key.get("waterkin")
             waterkin_value = "" if waterkin_option is None else waterkin_option.values[0]
             # A WaterKin file may carry the waves (its WaveKinMod is read at run time).
-            has_waterkin_file = waterkin_value.lower() not in {"", "none", "seastate"} and any(
-                character in _WATERKIN_FILENAME_LETTERS for character in waterkin_value
-            )
+            has_waterkin_file = waterkin_value.lower() not in {
+                "",
+                "none",
+                *_SEASTATE_WATERKIN,
+            } and any(character in _WATERKIN_FILENAME_LETTERS for character in waterkin_value)
             if has_waterkin_file and motion_source == "vesselrao":
                 has_waterkin_file = self._waterkin_wave_mode(waterkin_value) in {None, 1}
             has_trains = any(o.keyword.lower() in _WAVETRAIN_KEYWORDS for o in options)
@@ -4215,7 +4228,7 @@ class DeckFile:
             waterkin_ref = option_by_key.get("waterkin")
             waterkin_text = "" if waterkin_ref is None else waterkin_ref.values[0]
             has_record = bool(mdc_wave_kin) or (
-                waterkin_text.lower() not in {"", "none", "seastate"}
+                waterkin_text.lower() not in {"", "none", *_SEASTATE_WATERKIN}
                 and any(character in _WATERKIN_FILENAME_LETTERS for character in waterkin_text)
                 and self._waterkin_wave_mode(waterkin_text) in {None, 1}
             )
@@ -6126,7 +6139,7 @@ class DeckFile:
         waterkin_row = option_by_key.get("waterkin")
         if waterkin_row is not None and not mdc_wave_kin:
             value = waterkin_row.values[0]
-            if value.lower() not in {"", "none", "seastate"} and any(
+            if value.lower() not in {"", "none", *_SEASTATE_WATERKIN} and any(
                 character in _WATERKIN_FILENAME_LETTERS for character in value
             ):
                 record_dir = self._check_waterkin_file(
@@ -7333,7 +7346,7 @@ class DeckFile:
                 continue
             is_waterkin = path_group == "waterkin"
             if is_waterkin:
-                if value.lower() in {"none", "seastate"}:
+                if value.lower() in {"none", *_SEASTATE_WATERKIN}:
                     continue
                 try:
                     _native_float(value)

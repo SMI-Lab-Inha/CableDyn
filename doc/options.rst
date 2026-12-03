@@ -584,6 +584,15 @@ Finite-EI cable controls
        and runs on with SeaState's kinematics there (see :ref:`openfast:SeaState grid`)
      - OpenFAST (a run that samples SeaState); accepted and unused elsewhere
      - ``warn waveGridCheck``
+   * - ``waveKinTol`` / ``wave_kin_tol``
+     - real, –
+     - ``1e-6``
+     - finite, at least 0 and below 1. With ``WaterKin SEASTATE_SPECTRAL``: each node keeps the
+       fewest wave components (in order of wavenumber) whose dropped velocity variance and dropped
+       acceleration variance are each at most this fraction of their totals at the node's depth;
+       ``0`` keeps every component (:ref:`theory-nodewise-waves`)
+     - OpenFAST with ``SEASTATE_SPECTRAL``; accepted and unused elsewhere
+     - ``1e-6 waveKinTol``
    * - ``CDOutDt`` / ``cd_out_dt``
      - real, s
      - ``0``
@@ -788,13 +797,15 @@ Ambient fluid and prescribed motion
      - ``vesselMotion``, ``vesselRAO``
      - ``90.0|0.0|-14.0 vesselRef``
    * - ``WaterKin`` / ``WaveKin``
-     - ``0``/``none``, ``3``, ``7``, path, or ``SEASTATE``
+     - ``0``/``none``, ``3``, ``7``, path, ``SEASTATE``, ``SEASTATE_GRID`` or ``SEASTATE_SPECTRAL``
      - ``0`` (no WaterKin policy)
      - ``0`` or ``none`` means still water from this record; ``3`` and ``7`` are the MoorDyn-C
        modes that read ``wave_elevation.txt`` and ``wave_frequencies.txt`` in the deck folder; a
        value containing a letter (other than an exponent ``e``) is a MoorDyn-F WaterKin
-       filename; ``SEASTATE`` selects the host field. The other MoorDyn-C modes fail closed by
-       name. Mode rules are in :ref:`moordyn-c-wavekin` and :ref:`waterkin-file-modes`
+       filename; ``SEASTATE`` (or ``SEASTATE_GRID``) selects the host field on its grid,
+       ``SEASTATE_SPECTRAL`` the host's wave components evaluated at the nodes (OpenFAST only; see
+       :ref:`openfast:Wave kinematics at the nodes (SEASTATE_SPECTRAL)`). The other MoorDyn-C modes
+       fail closed by name. Mode rules are in :ref:`moordyn-c-wavekin` and :ref:`waterkin-file-modes`
      - ``3``/``7`` and file ``WaveKinMod 1``: standalone decks only; ``SEASTATE``,
        ``WaveKinMod 2``, and ``CurrentMod 2``: OpenFAST and C API hosts with a host fluid field
      - ``waterkin.dat WaterKin``

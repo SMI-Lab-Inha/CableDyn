@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000..be1a9133b
 --- /dev/null
 +++ b/modules/cabledyn/CMakeLists.txt
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,199 @@
 +#
 +# Copyright (C) 2026 Jae Hoon Seo, SMI Lab, Inha University
 +#
@@ -178,6 +178,11 @@ index 000000000..be1a9133b
 +install(TARGETS cabledyn_of_driver
 +  RUNTIME DESTINATION bin
 +)
++
++# Vertex check of the node-wise wave kinematics (WaterKin SEASTATE_SPECTRAL) against SeaState's own
++# grid, with no coupled run: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]
++add_executable(cabledyn_wavekin_check ${CABLEDYN_ROOT}/src/openfast/CableDyn_WaveKin_Check.f90)
++target_link_libraries(cabledyn_wavekin_check cabledynlib versioninfolib)
 +
 +# Module regression cases (self-contained text inputs, copied to the build tree so the
 +# runs never write into the source tree): the driver fails loud -- nonzero exit -- on

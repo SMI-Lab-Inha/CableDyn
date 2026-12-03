@@ -136,7 +136,11 @@ current in use, CableDyn evaluates that current at the levels of SeaState's vert
 and solves the equilibrium of every line, cable, point and body in it. A run therefore starts
 where a standalone deck with the same ``current`` starts, not from the still-water shape. The
 profile is linear in depth between the grid levels, so the start agrees with the first step's
-current at the levels and very nearly between them. The dynamics then take the SeaState field
+current at the levels and very nearly between them. A deck on ``SEASTATE_SPECTRAL``, whose steps
+take the current at each node's depth rather than between the grid levels, starts in the profile
+itself: CableDyn samples it at levels dense enough that the start does not depend on the grid
+(a hull-only grid with ``NZ = 2`` would otherwise give it a straight line from the seabed to the
+surface). The dynamics then take the SeaState field
 alone, and the current is not counted twice. Waves act from t = 0. A ``CurrMod = 2`` current or
 an InflowWind current field is known only through the run's samples: the start is then the
 still-water equilibrium, and the console says so.
@@ -183,20 +187,24 @@ node outside it, at initialisation for the ``MD_Shared`` grid:
    CableDyn mooring module: 147 of the 153 CableDyn sampling nodes in the water lie outside the
    SeaState wave-kinematics grid at t = 0 s, where SeaState would give them the kinematics of the
    grid boundary, which are not physical there. By line: line 1, 49 nodes, deepest at (x, y, z) =
-   (-735.56, 0, -200.01) m, shallowest at (x, y, z) = (-77.518, 0, -41.866) m; line 2, 49 nodes,
-   deepest at (x, y, z) = (367.78, 637.01, -200.01) m, shallowest at (x, y, z) = (38.759, 67.132,
-   -41.866) m; line 3, ... . Farthest: x = -837.6 m (grid |x| <= X_HalfWidth = 100 m); y = 725.38
-   m (grid |y| <= Y_HalfWidth = 100 m); z = -200.01 m (grid z >= -Z_Depth = -40 m). In the SeaState
-   input file enlarge X_HalfWidth, Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth + MSL2SWL, its
-   default) to cover the lines with margin for their motion, and raise NX, NY and NZ to keep the
-   grid spacing. To run on with those kinematics, set waveGridCheck warn in the OPTIONS of the
-   CableDyn deck.
+   (-735.56, 0, -200.01) m, shallowest at (x, y, z) = (-77.518, 0, -41.866) m, weighted velocity
+   ratio 0.19 at the shallowest node; line 2, 49 nodes, deepest at (x, y, z) = (367.78, 637.01,
+   -200.01) m, shallowest at (x, y, z) = (38.759, 67.132, -41.866) m, weighted velocity ratio 0.19 at
+   the shallowest node; line 3, ... . Farthest: x = -837.6 m (grid |x| <= X_HalfWidth = 100 m);
+   y = 725.38 m (grid |y| <= Y_HalfWidth = 100 m); z = -200.01 m (grid z >= -Z_Depth = -40 m). In the
+   SeaState input file enlarge X_HalfWidth, Y_HalfWidth and Z_Depth (Z_Depth at most WtrDpth +
+   MSL2SWL, its default) to cover the lines with margin for their motion, and raise NX, NY and NZ to
+   keep the grid spacing. To run on with those kinematics, set waveGridCheck warn in the OPTIONS of
+   the CableDyn deck.
 
 The message gives the time and, line by line, the number of nodes outside the grid with the
-deepest and the shallowest of them. A node that leaves the grid during the run, as a line swings
+deepest and the shallowest of them, and the weighted velocity ratio at the shallowest: the rms wave
+velocity there over that at the surface (:ref:`outputs-provenance`), which says how much the wrong
+kinematics of those nodes can matter. A node that leaves the grid during the run, as a line swings
 out with the platform, stops the run at that step. With ``waveGridCheck warn`` the message is a
-warning, given once per run (also after a restart), and the run continues with the boundary
-kinematics at those nodes.
+warning, given once per run (a restart from a checkpoint does not repeat it), and the run
+continues with the boundary kinematics at those nodes; the check goes on at every step for the
+provenance record (:ref:`outputs-provenance`).
 
 At initialisation CableDyn also checks the grid against the directions of the sea. A grid with
 ``NX = 2`` or ``NY = 2`` has three points along that axis, ``X_HalfWidth`` (or ``Y_HalfWidth``)
@@ -256,6 +264,112 @@ SeaState's cosine depth grid is coarsest at the bottom: its deepest interval is
 linearly across it to the seabed, so near the seabed it differs from a deck depth table; when that
 interval exceeds 5 % of the depth (``NZ`` below 33) and a line lies in it, an initialisation note
 states the interval and the ``NZ`` that would bring it under 5 %.
+
+Wave kinematics at the nodes (SEASTATE_SPECTRAL)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``SEASTATE_SPECTRAL WaterKin`` in the deck's OPTIONS takes SeaState's own first-order wave
+components and evaluates them at the line nodes, so the lines need no grid at all: no grid has
+to reach the anchors, and a sea at any heading, long- or short-crested, costs the same. At a grid
+vertex and a wave step the values equal SeaState's grid to the round-off of its single-precision
+FFT; between the vertices they are the sums of the components themselves, where the grid
+interpolates, less the components each node may drop under ``waveKinTol``. ``SEASTATE`` (or
+``SEASTATE_GRID``) and a deck without a WaterKin row keep the grid. The formulas, the time
+interpolation and the truncation are in :ref:`theory-nodewise-waves`.
+
+* **Grid for the hull.** HydroDyn's Morison members still read SeaState's grid, which SeaState
+  allocates as its input file asks. Shrink it to the hull: half-widths covering the members with
+  margin for the platform motion, and a spacing of a tenth of the shortest wavelength that matters
+  at the members or finer (SeaState's cubic interpolation keeps 99.6 % of the amplitude there).
+  With a coarse hull grid the lines are exact while the hull is interpolated, so the two can
+  disagree for reasons that are not errors. The wave-grid checks (``waveGridCheck``) apply to the
+  lines on the grid route only.
+* **Time.** Each node evaluates the components at the two wave steps (SeaState's ``WaveDT``)
+  around the sample time, once per wave step, at its position advanced to the middle of the step,
+  and interpolates by cubic Hermite polynomials with the exact time derivatives in between.
+* **Truncation.** ``waveKinTol`` (default ``1e-6``; ``0`` keeps every component) bounds the
+  velocity and the acceleration variance each node drops, each relative to its own total at the
+  node's depth, at every depth the node reaches. Deep nodes keep the few long waves that reach
+  them. The initialisation prints the range of components kept
+  and the largest dropped variances, and writes them per node to ``<root>.CD.wavekin.out``. Under
+  Wheeler stretching (``WaveStMod = 3``) the elevation, which sets the depth a node's kinematics
+  are evaluated at, keeps the short waves a node drops from its kinematics whenever they move that
+  depth enough to matter, by the same tolerance (:ref:`theory-nodewise-waves`).
+* **Cost.** A node sums its kept components at both ends of each wave step. For a one-hour sea of
+  2407 components (``WaveDT = 0.2 s``, Tp 7.65 s) at 600 nodes on three catenaries and a cable in
+  200 m of water, the nodes keep 420 components on average at the default ``waveKinTol`` (360 at
+  ``1e-4``: a deep node keeps the long waves that reach it, a node near the surface nearly all) and
+  the sums take about 80 s on one core (gfortran, baseline x86-64 build), some 6 % of a one-hour
+  coupled run of 20 to 25 minutes; the time interpolation between the wave steps adds 2 % to that. Keeping
+  every component (``waveKinTol = 0``) takes about 510 s.
+* **Current.** SeaState's steady current (``CurrMod = 1``) is evaluated at the node from its
+  profile where SeaState's sampler would read it (the Wheeler depth under Wheeler stretching, the
+  still-water level above it under vertical or extrapolation stretching); a dynamic current field
+  is read as SeaState reads it. A WaterKin ``CurrentMod 1`` table is added as on the grid route.
+* **Not supported** (the run stops at initialisation and names ``SEASTATE_GRID``): second-order
+  wave kinematics (``WvDiffQTF``, ``WvSumQTF``), ``WaveMod = 6`` (kinematics read from files),
+  wave-current interaction (``WvCrntMod`` 1 or 2), SeaState's user current (``CurrMod = 2``), a
+  ``WaveTimeShift``, and the C API, whose host supplies the kinematics itself. FAST.Farm's
+  ``Mod_WaveField = 2`` needs nothing further: SeaState shifts the phases of its components for
+  each turbine before the grid and the node-wise sums use them.
+* **Restart and linearisation.** A checkpoint carries each node's values for its wave step, so a
+  restarted run continues as the uninterrupted one. SeaState linearises only in still water, where
+  the route has nothing to evaluate.
+
+Checking a case before it runs, and its logs after
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``integration/openfast/cabledyn_preflight.py <case.fst>`` (Python, standard library only) reads
+the ``.fst``, its SeaState and HydroDyn files and the CableDyn deck, and reports before the run:
+
+* whether the end points of every line and the hull's Morison joints lie inside the SeaState
+  grid, with a margin for the platform motion (``--margin``, 20 m by default);
+* whether the grid has ``NX`` or ``NY`` = 2 under a sea that varies along that axis (the
+  wave-grid guard stops such a run), and, for the shortest wavelength that matters (the highest
+  frequency from ``WvLowCOff`` to ``WvHiCOff``, the band SeaState keeps, whose spectral density is at
+  least 1 % of the peak in that band), how much of its amplitude the grid keeps midway between grid
+  points along each axis, and the same at the peak period, which shows what most of the wave energy
+  keeps;
+* the memory SeaState stores for its grid and its start-up peak;
+* whether ``SEASTATE_SPECTRAL`` can take the case, and, for that route, a hull-only grid: the
+  hull's Morison joints plus the margin, at a tenth of the shortest wavelength at the deepest
+  joint, with its memory. Without Morison members the hull reads no grid (the WAMIT excitation
+  with ``ExctnDisp = 0`` is built from the wave components) and the smallest grid serves.
+
+It reads the files as CableDyn and OpenFAST do: an OpenFAST value from either of the first two
+words of its row, without regard to case; the deck's sections under CableDyn's names, its
+options under either spelling with the last row winning, and a WaterKin file for what the lines
+take from SeaState (the guard checks only that); SeaState's rules for a short-crested sea and for
+``WvCrntMod`` without a current; the component directions of ``WaveMod = 7`` and, for
+``WaveMod = 6``, the supplied kinematics themselves (up to 256 MB; larger data are judged by
+CableDyn at initialisation). It also stops on what fails CableDyn's initialisation whatever the
+grid: a nonzero ``MSL2SWL`` or a SeaState ``WtrDpth`` other than the ``.fst``'s with SeaState
+waves or current. It exits with 1 when the run would stop, 2 when a file cannot be read or the
+case is not a CableDyn one. The check uses the line end points (a Body point at its body's
+position plus its offset; an end above the still-water level carries no fluid load and is left
+out), so a line's sag between them is judged by its deeper end; the guard in the run tests every
+node at every step.
+
+**Memory.** SeaState stores, for each of the ``NStepWave + 1`` wave steps (``NStepWave`` is
+``WaveTMax/WaveDT`` rounded up to an even number), at each of the (2 ``NX`` − 1)(2 ``NY`` − 1)
+``NZ`` grid points, the velocity and acceleration (3 values each) and the dynamic pressure, three
+more values with MacCamy-Fuchs (``MCFD > 0``), and at each of the (2 ``NX`` − 1)(2 ``NY`` − 1)
+surface points the elevation, the seven extrapolation derivatives with ``WaveStMod = 2``, and the
+elevation spectrum (2 (``NStepWave``/2 + 1) values), all in single precision (4 bytes). Its peak
+while it builds the grid is about 3 times the stored arrays: the slope of the measured peak
+working set against the stored arrays of four grids of 21 MB to 270 MB is 2.95 (gfortran build of
+OpenFAST 2895884). Several runs started together can therefore need three times their steady
+memory at once.
+
+``integration/openfast/cabledyn_logscan.py <logs or folders>`` reads OpenFAST logs (``*.log`` in
+a folder) and reports for each run its wave route, whether it ended normally or stopped, and per
+line the guard's findings; it reads the provenance record of the same run
+(:ref:`outputs-provenance`), which under ``waveGridCheck warn`` covers the whole run where the log
+shows only the first warning: the record named after the log (``run.log`` and
+``run.CD.provenance.json``), else the only record in the log's folder unless another log there is
+named after it. ``--csv`` writes one row per run and line, with the weighted velocity ratio of
+each line that left the grid. It exits with 1 on a guard finding and with 2 when no log could be
+read (a missing or unreadable path is reported and skipped).
 
 Run and confirm
 ---------------

@@ -64,6 +64,11 @@ $ss = 'SeaState.dat'
 SeaState then needs about 4.6 GB of memory. The values in this file are for the enlarged grid.
 Grid sizing is described in the manual's OpenFAST page (SeaState grid).
 
+Alternatively, keep the platform grid and change the deck's `0 WaterKin` row to
+`SEASTATE_SPECTRAL WaterKin`: the lines then take SeaState's wave components at their nodes and
+need no grid; the hull's Morison members still read the 100 m grid. `integration/openfast/cabledyn_preflight.py`
+checks the `.fst` and reports the memory of either choice before the run.
+
 ## Run
 
 ```powershell

@@ -75,6 +75,9 @@ The driver names every file from the ``<out_root>`` argument. Which files appear
      - rejected (fail-closed)
      - --
 
+Every route also writes the provenance record ``<out_root>.CD.provenance.json``
+(:ref:`outputs-provenance`).
+
 The ``EI = 0`` dynamic routes never write ``<out_root>.static.out``: use a separate static-only
 run of the same deck (remove ``dtM`` and ``TMax``) when the static range table is needed. A
 line or rod file is written only when the corresponding ``Outputs`` flag is set. The range graph
@@ -1119,6 +1122,9 @@ output root:
        selected
    * - ``<FarmRoot>.FarmCD.static.out`` / ``<FarmRoot>.FarmCD.out``
      - the same two files for a FAST.Farm run, named from the FAST.Farm output root
+   * - ``<RootName>.CD.provenance.json`` (``<FarmRoot>.FarmCD.provenance.json``)
+     - the provenance record of the run (:ref:`outputs-provenance`); ``<RootName>.CD.wavekin.out``
+       lists, with ``WaterKin SEASTATE_SPECTRAL``, the wave components each node keeps
    * - ``<RootName>.CD.rst.dat``
      - temporary copy of the CableDyn deck, written in the ``MooringFile`` folder when a run
        restarts from a checkpoint; the module rebuilds its model from it and removes it after use
@@ -1151,6 +1157,100 @@ shared-mooring deck with that flag is rejected. For
 a single-turbine run the module also prints
 every selected channel's static value to the screen after initialisation. A deck with no
 ``OUTPUTS`` section is valid but publishes no channels.
+
+.. _outputs-provenance:
+
+Provenance record
+-----------------
+
+Every run writes a machine-readable record of how it was made, for a tool that reads its results
+(a cross-section analysis, a fatigue post-processor) to judge whether they are fit for use. It is
+named from the run's output root, beside its CableDyn result file:
+
+* OpenFAST: ``<RootName>.CD.provenance.json`` beside ``<RootName>.CD.out``;
+* FAST.Farm: ``<FarmRoot>.FarmCD.provenance.json`` beside ``<FarmRoot>.FarmCD.out``;
+* standalone driver: ``<out_root>.CD.provenance.json`` beside ``<out_root>.out``.
+
+The C API writes no files and no record. The record is written when the run starts (``"status":
+"init"``) and again when it ends (``"complete"`` after a normal end, ``"stopped"`` when it ended on
+an error), each time to a temporary file that then replaces it, so a reader never sees half a
+file. A run the wave-grid guard stops writes it, ``"stopped"``, at the stop, also during the
+initialisation; a coupled run that stops on another error before its initialisation ends (a
+rejected input) writes none, and the standalone driver writes it once the deck is read. Under
+``waveGridCheck warn`` the record is also rewritten, still ``"init"``, when the guard gives its
+warning. The JSON object, schema ``"cabledyn.provenance/1"``, holds these keys; a value CableDyn
+does not know is ``null``, never a guess:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Key
+     - Value
+   * - ``schema``, ``cabledyn_version``
+     - ``"cabledyn.provenance/1"``; the CableDyn version, as ``"0.4.3"``
+   * - ``host``, ``host_version``
+     - ``"openfast"``, ``"fast.farm"`` or ``"standalone"``; ``null`` (not known to CableDyn)
+   * - ``waves.route``
+     - ``"seastate_grid"`` (the SeaState grid), ``"seastate_spectral"`` (``WaterKin
+       SEASTATE_SPECTRAL``), ``"deck"`` (the deck's own sea) or ``"none"`` (still water)
+   * - ``waves.wave_mod``, ``wave_dir_deg``, ``wave_dir_mod``
+     - SeaState's ``WaveMod``, ``WaveDir`` and 1 for a short-crested sea (0 otherwise); on the
+       standalone route ``wave_mod`` is ``null`` and ``wave_dir_mod`` is 1 under ``WaveSpreading``
+   * - ``waves.wave_seed``, ``wave_hs``, ``wave_tp``, ``source_file``
+     - standalone: the ``WaveSeed`` (``[seed, null]``, for a ``jonswap`` row) and the ``waves`` row's
+       height and period; in OpenFAST ``null``, because SeaState keeps neither its seeds, nor
+       ``WaveHs`` and ``WaveTp``, nor the name of its input file where CableDyn can read them
+   * - ``waves.n_components``, ``component_fingerprint``
+     - SeaState's first-order components with a nonzero amplitude, and a fingerprint that
+       identifies the sea exactly (spectrum, seed and directions together): the FNV-1a 64-bit hash,
+       as 16 lower-case hexadecimal digits, of the bytes as stored (single precision,
+       little-endian) of ``WaveElevC0`` in storage order (the real and imaginary parts of component
+       0, 1, ... ``NStepWave/2``), then ``WaveDirArr`` (0 ... ``NStepWave/2``), then ``WaveDOmega``.
+       Two runs on the same sea carry the same fingerprint. ``null`` without components (still
+       water, ``WaveMod = 6``, the standalone route)
+   * - ``waves.wave_dt``, ``wave_tmax``, ``effective_water_depth``, ``wave_kin_tol``
+     - SeaState's wave step, its repeat period (``NStepWave`` times the step), ``EffWtrDpth``
+       (the standalone ``WtrDpth``), and ``waveKinTol`` on the node-wise route (else ``null``)
+   * - ``grid``
+     - on the grid route: ``nx``, ``ny`` (SeaState's ``NX``, ``NY``, nodes on each half),
+       ``nz``, ``x_half_width``, ``y_half_width``, ``z_depth`` and ``wave_grid_check``
+       (``"error"`` or ``"warn"``); else ``null``
+   * - ``lines[]``
+     - one entry per deck line: ``id`` (its ``LINES`` id; bodies, rods and points are not listed),
+       ``n_nodes`` (its sampling nodes in OpenFAST, else ``null``), ``out_of_grid`` (``null``, or
+       the guard's findings: ``n_nodes_max`` nodes outside at once, the ``first_time`` it found
+       one, the ``deepest_xyz`` and ``shallowest_xyz`` positions among them, and
+       ``weighted_velocity_ratio_max``, see below), ``resolution_flags`` (``[]``, or
+       ``["grid_coarse_across_waves"]`` when the grid has ``NX`` or ``NY`` = 2 under waves that
+       vary along that axis), and ``dropped_velocity_variance_max`` and
+       ``dropped_acceleration_variance_max`` (the node-wise route: the largest variances a node
+       of the line drops at its static position, relative to the totals at that depth; else ``null``)
+   * - ``restarted_from``
+     - the time of the checkpoint a restarted run continued from, else ``null``. A checkpoint
+       carries the record's findings, so a restarted run writes the same record as the
+       uninterrupted one but for this key
+   * - ``status``
+     - ``"init"``, ``"complete"`` or ``"stopped"``
+
+Under ``waveGridCheck warn`` the coverage check goes on at every step after its one warning, so
+the out-of-grid findings cover the whole run in both modes.
+
+``weighted_velocity_ratio_max`` says how much the waves still move the water where a line left the
+grid: the rms wave-particle velocity magnitude (horizontal and vertical together) at the depth of
+the line's shallowest node outside the grid, over its value at the still-water level. It is summed
+over SeaState's own first-order components (their amplitudes from ``WaveElevC0``, frequencies
+:math:`\omega_i = i\,\Delta\omega` with :math:`\Delta\omega` = ``WaveDOmega``) with the
+finite-depth Airy transfer in ``EffWtrDpth``,
+:math:`|\mathbf u_i|^2 \propto \omega_i^2 |A_i|^2 (D_{1,i}^2 + D_{2,i}^2)`,
+:math:`D_1 = \cosh k(z+h)/\sinh kh`, :math:`D_2 = \sinh k(z+h)/\sinh kh`, which per component tends
+to :math:`e^{kz}` in deep water; the depth is the node's own, without stretching, and the ratio is
+1 at or above the still-water level. It only grows toward the surface, so the shallowest outside
+node gives the largest value over the line's outside nodes and over the run. A value of 0.01 means
+the nodes outside the grid see at most a hundredth of the surface wave velocity, so the boundary
+kinematics SeaState gave them matter little; a value near 1 means the line left the grid near the
+surface. It is ``null`` without wave components (still water, and ``WaveMod = 6``, whose kinematics
+SeaState reads from files). The wave-grid guard's message gives the ratio at the shallowest node it reports, per line.
 
 Reading and post-processing
 ---------------------------

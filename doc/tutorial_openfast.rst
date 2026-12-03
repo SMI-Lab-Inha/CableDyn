@@ -125,6 +125,12 @@ initialisation: 147 of its 153 line nodes lie outside the SeaState wave-kinemati
 line-1 fairlead tension standard deviation comes out 18 % too high. Grid sizing is described in
 :ref:`openfast:SeaState grid`.
 
+Alternatively, keep the platform grid and change the deck's ``0 WaterKin`` row to
+``SEASTATE_SPECTRAL WaterKin``: the lines then take SeaState's wave components at their nodes and
+need no grid (:ref:`openfast:Wave kinematics at the nodes (SEASTATE_SPECTRAL)`); the hull's
+Morison members still read the 100 m grid. ``integration/openfast/cabledyn_preflight.py`` checks
+the ``.fst`` and reports the memory of either choice before the run.
+
 4. How CableDyn is wired in
 ---------------------------
 

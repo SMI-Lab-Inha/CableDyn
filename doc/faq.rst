@@ -131,3 +131,40 @@ OpenFAST coupling
    final failure reports the simulated interval, ceiling, and maximum prescribed displacement
    increment. The profiler reports the recovery count. Use a checkpoint (``ChkptTime`` in the
    ``.fst`` file) to replay any event without rerunning the full transient.
+
+.. admonition:: Why does my coupled run stop over the SeaState grid when MoorDyn ran the same case?
+   :class: note
+
+   The two differ in their defaults. A CableDyn deck without a WaterKin row takes SeaState's whole
+   wave and current field at its line nodes; MoorDyn without a ``WaterKin`` option keeps its lines
+   in still water, so its run never reads the grid at the lines. With ``SeaState WaterKin`` both
+   interpolate the same grid, but MoorDyn gives a node outside it the kinematics of the nearest
+   grid boundary and interpolates a grid with ``NX = 2`` or ``NY = 2`` across an oblique sea
+   without a word, while CableDyn stops (:ref:`openfast:SeaState grid`). The SeaState files of
+   many OpenFAST models are written for the platform alone: the r-test ``MD_Shared`` grid reaches
+   100 m from the platform, the anchors lie 838 m away. There are three ways on:
+
+   * ``SEASTATE_SPECTRAL WaterKin`` evaluates SeaState's wave components at the nodes; the lines
+     need no grid and the grid can stay at the hull
+     (:ref:`openfast:Wave kinematics at the nodes (SEASTATE_SPECTRAL)`).
+   * A grid over the lines, as :ref:`openfast:SeaState grid` sizes it; run
+     ``integration/openfast/cabledyn_preflight.py`` on the ``.fst`` first for its memory.
+   * ``SEASTATE_GRID WaterKin`` and ``warn waveGridCheck`` give the lines
+     the kinematics MoorDyn's lines get with ``SeaState WaterKin`` on the same grid, boundary
+     kinematics included, for a comparison of the line models alone. The warning comes once; the
+     provenance record (:ref:`outputs-provenance`) lists every line that left the grid and when.
+     These kinematics are not physical where the nodes leave the grid, so do not use the results
+     for design.
+
+.. admonition:: Does the hull shield the lines from the waves?
+   :class: note
+
+   No. Both wave routes give each node the incident sea, SeaState's waves as they would be without
+   the platform, and SeaState's current; the change of the waves by the hull (diffraction and
+   radiation) and the hull's wake in the current are not applied to the lines. Away from the hull,
+   at more than about a column diameter, this is the usual and adequate assumption for moorings.
+   Closer, for example at the hang-off of a cable under a semi-submersible column, the waves
+   differ from the incident sea, and the loads there are those of open water. A node inside the
+   hull, such as on a cable run through an I-tube or a column, also receives the open-water loads:
+   start the line at the exit of the I-tube, with the restraint of the I-tube as its end
+   connection, so that no node lies inside the hull.

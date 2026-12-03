@@ -216,6 +216,11 @@ MODULE CableDyn_OpenFAST_Aggregate
     LOGICAL :: built_extfluid = .FALSE.   ! Init declared host-driven ambient fluid (external_fluid)
     LOGICAL :: host_wave_enabled = .FALSE.
     LOGICAL :: host_current_enabled = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL: the OpenFAST shell evaluates the host wave components at the
+    ! nodes (CableDyn_WaveNodewise) instead of interpolating the SeaState grid; wave_kin_tol is its
+    ! truncation tolerance (OPTION waveKinTol)
+    LOGICAL :: host_wave_nodewise = .FALSE.
+    REAL(wp) :: wave_kin_tol = 1.0e-6_wp
     REAL(wp), ALLOCATABLE :: host_current_profile_z(:)
     REAL(wp), ALLOCATABLE :: host_current_profile_velocity(:, :)
     ! FAST.Farm: turbine count (0 = plain mode) and the driving turbine per moving slot
@@ -308,7 +313,8 @@ CONTAINS
                                    ptfm_init, external_fluid, coupled_positions, &
                                    n_turbines, turbine_ref_pos, farm_ptfm_init, forbid_deck_ambient, run_tmax, &
                                    range_files, host_orientation, static_current, prescribed_motion, static_run, &
-                                   deck_current, deck_turbines, static_deck_current, range_discard_root)
+                                   deck_current, deck_turbines, static_deck_current, range_discard_root, &
+                                   static_current_nodewise)
     !! Build the aggregate from ONE mixed deck: partition its lines into {EI=0 mooring}
     !! and {finite-EI cable}, wrap the mooring subset into a CD_FMF, and own one CD_HFMF
     !! per cable. Same signature philosophy as CD_FMF_Init_From_Deck (host environment
@@ -350,8 +356,9 @@ CONTAINS
     ! which a finite-EI line restrained in torsion requires (see CD_Init_Deck_Aggregate)
     LOGICAL, INTENT(IN), OPTIONAL :: host_orientation
     ! static_current (4, n): the host's steady current (z, ux, uy, uz by ascending z) for the
-    ! static solves only (see CD_Init_Deck_Aggregate)
-    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :)
+    ! static solves only (see CD_Init_Deck_Aggregate); static_current_nodewise, the same
+    ! current for a deck on WaterKin SEASTATE_SPECTRAL
+    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :), static_current_nodewise(:, :)
     ! prescribed_motion: the caller marches the deck's own motionFile or vesselMotion table
     ! (CD_AGG_MotionKinematics; the standalone driver, see CD_Init_Deck_Aggregate)
     LOGICAL, INTENT(IN), OPTIONAL :: prescribed_motion
@@ -415,12 +422,15 @@ CONTAINS
                                 static_current=static_current, prescribed_motion=prescribed_motion, &
                                 static_run=static_run, deck_current=deck_current, &
                                 deck_turbines=deck_turbines, static_deck_current=static_deck_current, &
-                                range_discard_root=range_discard_root)
+                                range_discard_root=range_discard_root, &
+                                static_current_nodewise=static_current_nodewise)
     IF (PRESENT(external_fluid)) THEN
       candidate%built_extfluid = external_fluid
     END IF
     candidate%host_wave_enabled = parts%host_wave_enabled
     candidate%host_current_enabled = parts%host_current_enabled
+    candidate%host_wave_nodewise = parts%host_wave_nodewise
+    candidate%wave_kin_tol = parts%wave_kin_tol
     candidate%cable_load_feedback = parts%cable_load_feedback
     candidate%predict_loads = parts%predict_loads
     candidate%wave_grid_warn = parts%wave_grid_warn

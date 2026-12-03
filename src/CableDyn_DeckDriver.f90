@@ -166,6 +166,8 @@ MODULE CableDyn_DeckDriver
                                   CD_RQ_CURVATURE, CD_RQ_BEND, CD_RQ_DECLINATION, CD_RQ_CLEARANCE, CD_TDP_N, &
                                   CD_RQ_TORQUE, CD_RQ_TWIST
   USE CableDyn_Conventions, ONLY: CD_Body_Rotation
+  USE CableDyn_Provenance, ONLY: CD_Prov, CD_Prov_Write
+  USE CableDyn_Banner, ONLY: CD_Version
   USE CableDyn_RigidKinematics, ONLY: CD_Rigid_Advance_Newmark, CD_RIGID_OK, CD_RIGID_NEWMARK_GAMMA, &
                                       CD_RIGID_NEWMARK_BETA
   USE CableDyn_SO3, ONLY: CD_Log_SO3, CD_Exp_SO3
@@ -818,6 +820,11 @@ MODULE CableDyn_DeckDriver
     ! WaveKin 3 cut); negative ('none') keeps them up to the Nyquist frequency of dtWave
     REAL(wp) :: wv_hi_cutoff = 0.5_wp*TWO_PI
     LOGICAL  :: waterkin_seastate = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL: the host waves evaluated node by node from its components
+    LOGICAL  :: waterkin_nodewise = .FALSE.
+    ! OPTION waveKinTol: the truncation tolerance of the node-wise route (dropped velocity and
+    ! acceleration variances, each relative to its surface total)
+    REAL(wp) :: wave_kin_tol = 1.0e-6_wp
     LOGICAL  :: waterkin_host_wave = .FALSE.
     LOGICAL  :: waterkin_host_current = .FALSE.
     LOGICAL  :: has_wave = .FALSE.
@@ -1316,6 +1323,9 @@ MODULE CableDyn_DeckDriver
     ! default true for backward-compatible direct SeaState sampling.
     LOGICAL :: host_wave_enabled = .FALSE.
     LOGICAL :: host_current_enabled = .FALSE.
+    ! WaterKin SEASTATE_SPECTRAL and OPTION waveKinTol (see CD_AGG_ModuleType%host_wave_nodewise)
+    LOGICAL :: host_wave_nodewise = .FALSE.
+    REAL(wp) :: wave_kin_tol = 1.0e-6_wp
     LOGICAL :: cable_load_feedback = .TRUE.
     ! Deck OPTION predictLoads (the OpenFAST shell; see CD_AGG_ModuleType%predict_loads)
     LOGICAL :: predict_loads = .TRUE.
@@ -8125,7 +8135,7 @@ CONTAINS
                                     n_turbines, turbine_ref_pos, farm_ptfm_init, forbid_deck_ambient, run_tmax, &
                                     range_files, host_orientation, static_current, prescribed_motion, &
                                     static_run, deck_current, deck_turbines, static_deck_current, &
-                                    range_discard_root)
+                                    range_discard_root, static_current_nodewise)
     !! Parse a MIXED deck ONCE and partition its lines into {EI=0 mooring} and
     !! {finite-EI cable}, returning the raw parts the OpenFAST aggregate facade wraps:
     !! the EI=0 mooring SYSTEM built from the mooring subset (over ALL deck points, the
@@ -8213,8 +8223,11 @@ CONTAINS
     ! EI = 0 lines, finite-EI cables) take it as a deck current profile, so the coupled start
     ! is the equilibrium in that current, as a standalone deck's is in its current OPTION. The
     ! dynamics take the host field alone: the profile goes into a copy of the options that
-    ! only the static builders see.
-    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :)
+    ! only the static builders see. static_current_nodewise: the same current sampled for a
+    ! deck on WaterKin SEASTATE_SPECTRAL, whose steps take it at each node's depth rather than
+    ! between SeaState's grid levels; such a deck's static solves take it in place of
+    ! static_current.
+    REAL(wp), INTENT(IN), OPTIONAL :: static_current(:, :), static_current_nodewise(:, :)
     ! prescribed_motion: the caller marches the deck's own motionFile or vesselMotion table
     ! (the standalone driver on a mixed deck of lines between Fixed/Coupled/Vessel points):
     ! the table is read into agg%motion in the moving-set order instead of being refused.
@@ -8259,6 +8272,7 @@ CONTAINS
     TYPE(DeckOptions) :: opts_static
     ! the deck's steady current of static_deck_current, kept for the static builders
     LOGICAL :: keep_static_current, kept_has_current, kept_has_profile
+    REAL(wp), ALLOCATABLE :: host_static_current(:, :)
     REAL(wp) :: kept_velocity(3)
     REAL(wp), ALLOCATABLE :: kept_profile_z(:), kept_profile_velocity(:, :)
     CHARACTER(NAMELEN), ALLOCATABLE :: channels(:)
@@ -8396,6 +8410,7 @@ CONTAINS
     agg%cable_load_feedback = opts%cable_load_feedback
     agg%predict_loads = opts%predict_loads
     agg%wave_grid_warn = opts%wave_grid_warn
+    agg%wave_kin_tol = opts%wave_kin_tol
     agg%cd_out_dt = opts%cd_out_dt
     agg%max_strain = opts%max_strain
 
@@ -8455,7 +8470,8 @@ CONTAINS
                     'host fluid field (external_fluid) would double-count the current'); RETURN
         END IF
       END IF
-      IF (nturb > 0 .OR. PRESENT(ptfm_init) .OR. PRESENT(static_current)) THEN
+      IF (nturb > 0 .OR. PRESENT(ptfm_init) .OR. PRESENT(static_current) .OR. &
+          PRESENT(static_current_nodewise)) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: a deck-owned current (deck_current) takes no '// &
                   'platform placement, farm or host current'); RETURN
       END IF
@@ -8503,6 +8519,7 @@ CONTAINS
         IF (opts%has_waterkin_file .OR. opts%waterkin_seastate) THEN
           agg%host_wave_enabled = opts%waterkin_host_wave
           agg%host_current_enabled = opts%waterkin_host_current
+          agg%host_wave_nodewise = opts%waterkin_nodewise
           IF (opts%waterkin_current_mode == 1 .AND. opts%has_current_profile .AND. &
               .NOT. opts%waterkin_host_current) THEN
             agg%host_current_profile_z = opts%current_profile_z
@@ -8842,26 +8859,31 @@ CONTAINS
         opts_static%current_profile_velocity = kept_profile_velocity
       END IF
     END IF
-    IF (PRESENT(static_current)) THEN
+    ! the host's steady current as the deck's route takes it in its steps
+    IF (PRESENT(static_current)) host_static_current = static_current
+    IF (PRESENT(static_current_nodewise)) THEN
+      IF (opts%waterkin_nodewise) host_static_current = static_current_nodewise
+    END IF
+    IF (ALLOCATED(host_static_current)) THEN
       IF (.NOT. opts%external_fluid) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current needs the host fluid field '// &
                   '(external_fluid)'); RETURN
       END IF
-      IF (SIZE(static_current, 1) /= 4 .OR. SIZE(static_current, 2) < 2) THEN
+      IF (SIZE(host_static_current, 1) /= 4 .OR. SIZE(host_static_current, 2) < 2) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current must be shaped (4, n >= 2): '// &
                   'z, ux, uy, uz'); RETURN
       END IF
-      IF (.NOT. ALL(IEEE_IS_FINITE(static_current))) THEN
+      IF (.NOT. ALL(IEEE_IS_FINITE(host_static_current))) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current must be finite'); RETURN
       END IF
-      IF (ANY(static_current(1, 2:) <= static_current(1, :SIZE(static_current, 2) - 1))) THEN
+      IF (ANY(host_static_current(1, 2:) <= host_static_current(1, :SIZE(host_static_current, 2) - 1))) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: static_current levels must ascend in z'); RETURN
       END IF
       IF (agg%host_current_enabled .AND. .NOT. (opts%has_current .OR. opts%has_current_profile)) THEN
         opts_static%has_current = .TRUE.
         opts_static%has_current_profile = .TRUE.
-        opts_static%current_profile_z = static_current(1, :)
-        opts_static%current_profile_velocity = static_current(2:4, :)
+        opts_static%current_profile_z = host_static_current(1, :)
+        opts_static%current_profile_velocity = host_static_current(2:4, :)
       END IF
     END IF
 
@@ -9680,6 +9702,8 @@ CONTAINS
     agg%n_turbines = 0
     agg%host_wave_enabled = .FALSE.
     agg%host_current_enabled = .FALSE.
+    agg%host_wave_nodewise = .FALSE.
+    agg%wave_kin_tol = 1.0e-6_wp
     agg%cable_load_feedback = .TRUE.
     agg%predict_loads = .TRUE.
     agg%wave_grid_warn = .FALSE.
@@ -10018,17 +10042,73 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: converged
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
-    CALL run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg)
+    TYPE(CD_Prov) :: prov
+    INTEGER :: prov_es
+    CHARACTER(1024) :: prov_em
+    CALL run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg, prov)
+    ! the provenance record <out_root>.CD.provenance.json (CableDyn_Provenance), written by the run at
+    ! its start and completed here, also after an error
+    IF (LEN_TRIM(prov%host) > 0) THEN
+      IF (ErrStat == CD_DECKDRV_OK) THEN
+        CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'complete', prov_es, prov_em)
+      ELSE
+        CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'stopped', prov_es, prov_em)
+      END IF
+      IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
+    END IF
     ! the verification probe serves one run, whichever route it took and however it ended
     probe_armed = .FALSE.
   END SUBROUTINE CD_Run_Deck_Driver
 
-  SUBROUTINE run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg)
-    !! CD_Run_Deck_Driver's body.
+  SUBROUTINE standalone_provenance(opts, lines, prov)
+    !! The provenance record of a standalone run (CableDyn_Provenance): the deck's own sea -- a
+    !! waves row's height, period, direction and, for a JONSWAP row, its WaveSeed; spreading makes
+    !! it short-crested -- and one entry per line. A WaterKin file or wave trains give the route
+    !! "deck" with the values the record cannot state as one sea left null. No grid, no guard.
+    TYPE(DeckOptions), INTENT(IN) :: opts
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(CD_Prov), INTENT(OUT) :: prov
+    INTEGER :: i
+    prov%cabledyn_version = CD_Version()
+    prov%host = 'standalone'
+    prov%route = 'none'
+    IF (opts%has_wave) THEN
+      prov%route = 'deck'
+      IF (opts%wave_kind == WAVE_AIRY .OR. opts%wave_kind == WAVE_JONSWAP .OR. opts%wave_kind == WAVE_STREAM) THEN
+        prov%has_hs = .TRUE.
+        prov%hs = opts%wave_height
+        prov%has_tp = .TRUE.
+        prov%tp = opts%wave_period
+        prov%has_dir = .TRUE.
+        prov%dir = opts%wave_direction
+        prov%has_dir_mod = .TRUE.
+        prov%dir_mod = MERGE(1, 0, opts%wave_spreading > CD_ZERO)
+        IF (opts%wave_kind == WAVE_JONSWAP) THEN
+          prov%has_seed = .TRUE.
+          prov%seed(1) = int_to_str(opts%wave_seed)
+        END IF
+      END IF
+    END IF
+    IF (opts%has_wtrdpth) THEN
+      prov%has_depth = .TRUE.
+      prov%depth = opts%wtrdpth
+    END IF
+    ALLOCATE (prov%lines(SIZE(lines)))
+    DO i = 1, SIZE(lines)
+      prov%lines(i)%id = lines(i)%id
+      ALLOCATE (prov%lines(i)%flags(0))
+    END DO
+  END SUBROUTINE standalone_provenance
+
+  SUBROUTINE run_deck_driver(deck_path, out_root, converged, ErrStat, ErrMsg, prov)
+    !! CD_Run_Deck_Driver's body; prov receives the provenance record of the run.
     CHARACTER(*), INTENT(IN)  :: deck_path, out_root
     LOGICAL, INTENT(OUT) :: converged
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
+    TYPE(CD_Prov), INTENT(OUT) :: prov
+    INTEGER :: prov_es
+    CHARACTER(1024) :: prov_em
 
     TYPE(DeckLineType), ALLOCATABLE :: types(:)
     TYPE(DeckBody), ALLOCATABLE :: bodies(:)
@@ -10061,6 +10141,9 @@ CONTAINS
     CALL parse_deck(deck_path, types, bodies, rod_types, rods, points, lines, sections, opts, channels, &
                     ErrStat, ErrMsg, failures=fails)
     IF (ErrStat /= 0) RETURN
+    CALL standalone_provenance(opts, lines, prov)
+    CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'init', prov_es, prov_em)
+    IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
     CALL deck_start_notes(lines, channels, opts, opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
     IF (ANY([(line_torsion_active(lines(li)), li=1, SIZE(lines))])) THEN
       IF (opts%has_tmax .AND. opts%tmax > CD_ZERO .AND. .NOT. opts%alpha_force_blend) THEN
@@ -19127,6 +19210,15 @@ CONTAINS
       END SELECT
     CASE ('cable_load_feedback', 'cableloadfeedback')
       CALL rd_bool(val, opts%cable_load_feedback, ErrStat, ErrMsg)
+    CASE ('wavekintol', 'wave_kin_tol')
+      CALL rd(val, x1, ErrStat, ErrMsg)
+      IF (ErrStat == 0) THEN
+        IF (.NOT. (x1 >= CD_ZERO .AND. x1 < CD_ONE)) THEN
+          CALL fail(ErrStat, ErrMsg, 'OPTION waveKinTol must be at least 0 and below 1')
+        ELSE
+          opts%wave_kin_tol = x1
+        END IF
+      END IF
     CASE ('predict_loads', 'predictloads')
       CALL rd_bool(val, opts%predict_loads, ErrStat, ErrMsg)
     CASE ('wavegridcheck', 'wave_grid_check')
@@ -19338,7 +19430,11 @@ CONTAINS
       ! Dequote FIRST, then classify: a quoted reserved value ("SEASTATE", "none")
       ! must hit its keyword branch, never the filename path.
       dval = strip_quotes(val)
-      IF (to_lower(TRIM(dval)) == 'seastate') THEN
+      ! SEASTATE and SEASTATE_GRID take the host field on its grid, SEASTATE_SPECTRAL evaluates the
+      ! host's wave components at the nodes (the OpenFAST module; see CD_AGG_ModuleType%host_wave_nodewise)
+      opts%waterkin_nodewise = to_lower(TRIM(dval)) == 'seastate_spectral'
+      IF (to_lower(TRIM(dval)) == 'seastate' .OR. to_lower(TRIM(dval)) == 'seastate_grid' .OR. &
+          opts%waterkin_nodewise) THEN
         ! Defer the coupled-only contract until the entry point has supplied its
         ! external_fluid capability. This lets stock MoorDyn-F decks containing
         ! `SEASTATE WaterKin` pass unchanged through the OpenFAST facade while the

@@ -1,8 +1,8 @@
 diff --git a/glue-codes/fast-farm/src/FAST_Farm.f90 b/glue-codes/fast-farm/src/FAST_Farm.f90
-index c3d63ed75..c7ecdcedc 100644
+index c3d63ed75..d1b8615af 100644
 --- a/glue-codes/fast-farm/src/FAST_Farm.f90
 +++ b/glue-codes/fast-farm/src/FAST_Farm.f90
-@@ -160,6 +160,12 @@ type(All_FastFarm_Data)               :: farm
+@@ -160,6 +160,14 @@ type(All_FastFarm_Data)               :: farm
     ! End:
     !...............................................................................................................................         
     
@@ -11,6 +11,8 @@ index c3d63ed75..c7ecdcedc 100644
 +   do i_turb = 1, farm%p%NumTurbines
 +      farm%FWrap(i_turb)%m%Turbine%CD%m%HostComplete = .true.
 +   end do
++   ! and so does the farm-level instance of the shared moorings
++   if (farm%p%MooringMod == 5) farm%CD%m%HostComplete = .true.
 +
     call FARM_End(farm, ErrStat, ErrMsg)
  

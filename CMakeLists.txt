@@ -421,6 +421,7 @@ add_library(cabledyn_obj OBJECT
   src/CableDyn_LoadPredictor.f90
   src/CableDyn_WaveGrid.f90
   src/CableDyn_PathIO.f90
+  src/CableDyn_Provenance.f90
   src/CableDyn_Banner.f90
   src/CableDyn_Linalg.f90
   src/CableDyn_AD.f90
@@ -447,6 +448,7 @@ add_library(cabledyn_obj OBJECT
   src/CableDyn_Loads.f90
   src/CableDyn_Bathymetry.f90
   src/CableDyn_WaveMath.f90
+  src/CableDyn_WaveNodewise.f90
   src/CableDyn_Hydro.f90
   src/CableDyn_WaveSpectra.f90
   src/CableDyn_StreamWave.f90
@@ -1305,6 +1307,23 @@ add_test(NAME wave_grid COMMAND test_wave_grid ${CMAKE_SOURCE_DIR}/examples/iea1
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/wave_grid)
 set_tests_properties(wave_grid PROPERTIES LABELS "fortran;unit;openfast")
 
+# Node-wise first-order wave kinematics (WaterKin SEASTATE_SPECTRAL): Airy theory in SeaState's
+# convention, exact time derivatives, the stretching modes, Hermite time interpolation, truncation.
+add_executable(test_wave_nodewise tests/test_wave_nodewise.f90)
+target_link_libraries(test_wave_nodewise PRIVATE cabledyn_core)
+add_test(NAME wave_nodewise COMMAND test_wave_nodewise)
+set_tests_properties(wave_nodewise PROPERTIES LABELS "fortran;unit;openfast")
+
+# The provenance record <root>[.CD].provenance.json: the FNV-1a component fingerprint against
+# reference values, nulls, seeds, line entries and the one-step replacement.
+add_executable(test_provenance tests/test_provenance.f90)
+target_link_libraries(test_provenance PRIVATE cabledyn_core)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
+# a directory where the test writes a record: the replacement fails and must leave no .tmp
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/provenance/blocked.json)
+add_test(NAME provenance COMMAND test_provenance WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/provenance)
+set_tests_properties(provenance PROPERTIES LABELS "fortran;unit")
+
 # The same deck initialises without a static compression/mesh note: the touchdown
 # contact kink is element-local, the smoothed element-mean axial force is tensile.
 add_executable(test_flagship_compression_note tests/test_flagship_compression_note.f90)
@@ -2159,6 +2178,26 @@ if(Python3_Interpreter_FOUND)
                    --output ${CMAKE_BINARY_DIR}/body_rod_numbering)
   set_tests_properties(body_rod_numbering PROPERTIES
     LABELS "python;driver;integration;dynamic"
+    TIMEOUT 600
+    ENVIRONMENT "${_cabledyn_python_test_environment}")
+
+  # The standalone provenance record: valid JSON of schema 1 for a still-water deck, a JONSWAP deck
+  # and a run that fails after parsing.
+  add_test(NAME provenance_sidecar
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_provenance_sidecar.py
+                   --exe $<TARGET_FILE:cabledyn>
+                   --output ${CMAKE_BINARY_DIR}/provenance_sidecar)
+  set_tests_properties(provenance_sidecar PROPERTIES
+    LABELS "python;driver;integration"
+    TIMEOUT 600
+    ENVIRONMENT "${_cabledyn_python_test_environment}")
+
+  # The OpenFAST pre-flight checker and log scanner (integration/openfast) on synthetic cases.
+  add_test(NAME openfast_preflight_logscan
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openfast_preflight_logscan.py
+                   --output ${CMAKE_BINARY_DIR}/openfast_preflight_logscan)
+  set_tests_properties(openfast_preflight_logscan PROPERTIES
+    LABELS "python;openfast"
     TIMEOUT 600
     ENVIRONMENT "${_cabledyn_python_test_environment}")
 
