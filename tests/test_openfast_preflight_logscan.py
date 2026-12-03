@@ -290,6 +290,22 @@ def main() -> int:
     check(rc == 0 and cur_out["seastate"].get("Z_Depth") == '"default"'
           and int(cur_out["halved"].get("NZ", 0)) == 2 * int(cur_out["seastate"].get("NZ", 0)) - 1,
           f"with a current the grid keeps the whole depth and halves z: {cur_out}")
+    # a near-surface current only (zero below CurrNSRef) and a depth-independent one need no full
+    # depth: the grid stops at z_cut (326 m here), or at CurrNSRef when that lies deeper, and z is
+    # not halved by default
+    for ns_ref, div, expect in (("20", "0", "326"), ("500", "0", "500"), ("20", "0.5", "326")):
+        near = write_case(out / f"near_current_{ns_ref}_{div}",
+                          {"WtrDpth": "1000", "Z_Depth": '"default"', "CurrMod": "1", "CurrSSV0": "0",
+                           "CurrSSDir": "0", "CurrNSRef": ns_ref, "CurrNSV0": "0.08", "CurrNSDir": "0",
+                           "CurrDIV": div, "CurrDIDir": "0"})
+        (near.parent / "deep.CD.wavekin.out").write_text(wavekin.read_text(encoding="utf-8"), encoding="utf-8")
+        near_json = near.parent / "deep_grid.json"
+        rc = conv.main(["size", "--fst", str(near), "--wavekin", str(near.parent / "deep.CD.wavekin.out"),
+                        "--margin", "20", "--json", str(near_json)])
+        near_out = json.loads(near_json.read_text(encoding="utf-8")) if rc == 0 else {"seastate": {}, "halved": {}}
+        check(rc == 0 and near_out["seastate"].get("Z_Depth") == expect
+              and near_out["halved"].get("NZ") == near_out["seastate"].get("NZ"),
+              f"near-surface current (CurrNSRef {ns_ref}, CurrDIV {div}): Z_Depth {expect}, z not halved: {near_out}")
 
     # a hull joint shallower than every node sets the spacing: the grid serves the hull too
     hull_size = write_case(out / "hull_size", {})
