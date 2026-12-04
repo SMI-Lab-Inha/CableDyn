@@ -8,6 +8,16 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The release `openfast.exe` is OpenFAST's double-precision build (the Visual Studio
+  `Double_Release` configuration, `Precision: double` in `openfast.exe -v`), as every OpenFAST
+  validation of CableDyn and every CMake build of OpenFAST. Up to 0.5.0 it was the
+  single-precision `Release` configuration, whose ElastoDyn, AeroDyn and HydroDyn states, meshes and
+  outputs carry 7 digits. `release/build_static_windows.ps1 -OpenFASTConfiguration Release` still
+  builds the single-precision executable, and the release build checks the precision the
+  executable reports.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

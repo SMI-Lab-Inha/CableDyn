@@ -88,7 +88,7 @@ Unsupported combinations stop with a named error rather than running approximate
    | Asset | Contents |
    |---|---|
    | `CableDyn_driver.exe` | Standalone solver for Windows x64 (AVX2 processor) |
-   | `openfast.exe` | OpenFAST with CableDyn available as `CompMooring = 5` |
+   | `openfast.exe` | OpenFAST (double precision) with CableDyn available as `CompMooring = 5` |
    | `cabledyn-0.5.0-py3-none-any.whl` | Python package (pre- and post-processing, batch runs) |
    | `cabledyn-0.5.0.tar.gz` | Python source distribution |
    | `SHA256SUMS.txt` | Checksums for the assets above |

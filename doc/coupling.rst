@@ -81,9 +81,10 @@ dependency of CableDyn or ``openfast.exe``. The release build is described in
 The release compiler is pinned to IFX 2025.3 or newer, and both CableDyn and stock-MoorDyn
 OpenFAST paths must pass separate smoke cases. A successful CableDyn case alone does not qualify
 the executable as a drop-in OpenFAST replacement. The packaged OpenFAST executable is built from
-the upstream Visual Studio ``Release|x64`` solution target (the same build family used for the
-official Windows release), with CableDyn installed as a normal solution module; it is not a
-CMake-built approximation of that executable.
+the upstream Visual Studio ``Double_Release|x64`` solution target (the double-precision member
+of the build family used for the official Windows release), with CableDyn installed as a normal
+solution module; it is not a CMake-built approximation of that executable. Up to CableDyn 0.5.0
+the packaged executable was the single-precision ``Release|x64`` target.
 
 C binding (``CableDyn_CAPI``)
 -----------------------------

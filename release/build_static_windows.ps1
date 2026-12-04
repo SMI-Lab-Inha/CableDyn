@@ -17,7 +17,12 @@ param(
     [string]$MklVars = 'C:\Program Files (x86)\Intel\oneAPI\mkl\latest\env\vars.bat',
     [string]$VcVarsAll = '',
     # Local copy of the pinned reference LAPACK source archive; downloaded when empty.
-    [string]$ReferenceLapackArchive = ''
+    [string]$ReferenceLapackArchive = '',
+    # The OpenFAST solution configuration of openfast.exe: Double_Release (the release: OpenFAST's
+    # double-precision build, ReKi = 8 bytes, as its CMake builds and every OpenFAST validation of
+    # CableDyn) or Release (single precision, the release up to CableDyn 0.5.0).
+    [ValidateSet('Double_Release', 'Release')]
+    [string]$OpenFASTConfiguration = 'Double_Release'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -181,7 +186,8 @@ Remove-Item -LiteralPath (Join-Path $cdBuild 'CableDyn_driver.exe') -Force -Erro
 Invoke-StaticToolchain "cmake --build `"$cdBuild`" --target cabledyn_core cabledyn -j $Jobs"
 
 # Match the official OpenFAST Windows release route: integrate CableDyn into the
-# maintained Intel Fortran solution and build its non-OpenMP Release|x64 target.
+# maintained Intel Fortran solution and build its non-OpenMP $OpenFASTConfiguration|x64 target
+# (Double_Release, double precision, unless asked otherwise).
 # This preserves the solution's compiler, MKL, stack-reserve, whole-program
 # optimisation, and static runtime settings instead of approximating them with a
 # separate CMake OpenFAST build. The reference LAPACK is listed explicitly, so
@@ -204,8 +210,8 @@ $expectedOpenFASTVersion = "$ofDescribe-CableDyn-$($Matches[1])"
 
 $devenv = Join-Path $vsRoot 'Common7\IDE\devenv.com'
 if (-not (Test-Path -LiteralPath $devenv)) { throw "Visual Studio command-line builder not found: $devenv" }
-$openFastBuild = "`"$devenv`" `"$OpenFASTRoot\vs-build\OpenFAST.sln`" /Build `"Release|x64`" " +
-                 "/Project `"OpenFAST`" /ProjectConfig `"Release|x64`""
+$openFastBuild = "`"$devenv`" `"$OpenFASTRoot\vs-build\OpenFAST.sln`" /Build `"$OpenFASTConfiguration|x64`" " +
+                 "/Project `"OpenFAST`" /ProjectConfig `"$OpenFASTConfiguration|x64`""
 try {
     Invoke-StaticToolchain $openFastBuild
 } catch {
@@ -213,7 +219,7 @@ try {
     # parallel-compiles the large upstream NWTC library. A resumed solution
     # build recompiles the missing object; a deterministic source/link error
     # fails again and still blocks the release.
-    Write-Warning "OpenFAST solution build failed once; retrying the resumable Release|x64 build"
+    Write-Warning "OpenFAST solution build failed once; retrying the resumable $OpenFASTConfiguration|x64 build"
     Invoke-StaticToolchain $openFastBuild
 }
 
@@ -221,7 +227,7 @@ New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $driver = Join-Path $OutputDir 'CableDyn_driver.exe'
 $openfast = Join-Path $OutputDir 'openfast.exe'
 Copy-Item -LiteralPath (Join-Path $cdBuild 'CableDyn_driver.exe') -Destination $driver -Force
-$vsOpenFAST = Join-Path $ofVsBuild 'bin\OpenFAST_Release.exe'
+$vsOpenFAST = Join-Path $ofVsBuild "bin\OpenFAST_$OpenFASTConfiguration.exe"
 if (-not (Test-Path -LiteralPath $vsOpenFAST)) { throw "Visual Studio OpenFAST output not found: $vsOpenFAST" }
 Copy-Item -LiteralPath $vsOpenFAST -Destination $openfast -Force
 
@@ -248,6 +254,12 @@ try {
         throw "openfast.exe -v does not report OpenFAST-$expectedOpenFASTVersion`n$($ofVersionRun.Text)"
     }
     Write-Host "PASS openfast.exe identity: OpenFAST-$expectedOpenFASTVersion"
+    # the precision of the configuration built, as openfast.exe reports it (' - Precision: double')
+    $expectedPrecision = if ($OpenFASTConfiguration -eq 'Double_Release') { 'double' } else { 'single' }
+    if ($ofVersionRun.Text -notmatch "(?m)^\s*-\s*Precision:\s*$expectedPrecision\s*$") {
+        throw "openfast.exe -v does not report Precision: $expectedPrecision`n$($ofVersionRun.Text)"
+    }
+    Write-Host "PASS openfast.exe precision: $expectedPrecision"
     # On a processor without x86-64-v3 both executables stop at start with the message
     # (simulated here): exit 3 before any CableDyn or OpenFAST code prints.
     $env:CABLEDYN_CPU_GUARD_SIMULATE = 'SIMULATED-FEATURE'

@@ -68,7 +68,7 @@ only the `cabledyn` package and its metadata.
    `openfast.exe` with CableDyn, checks that a coupled run prints the CableDyn
    banner, and checks that the output is finite.
 2. **Linearisation check**: with the built executable and again with the release workflow's
-   `openfast.exe` (single precision, the Visual Studio `Release` configuration), run
+   `openfast.exe` (double precision, the Visual Studio `Double_Release` configuration), run
    `python validation/scripts/openfast_lin_ab.py --exe <openfast.exe> --case-dir <case-dir>`,
    where `<case-dir>` holds the `examples/openfast` IEA-15 UMaine twin decks and
    the r-test `MD_Shared` turbine-1 ElastoDyn, HydroDyn, SeaState and HydroData
@@ -105,7 +105,9 @@ active-code-page manifest (`release/check_static_windows_binary.ps1`), or if the
 standalone and `CompMooring = 5` smoke cases fail with a system-only `PATH` or from
 a folder named in mixed scripts. It also fails unless `openfast.exe -v` names the
 executable `OpenFAST-v5.0.0-CableDyn-0.5.0`: the OpenFAST base and the CableDyn version,
-never a `-dirty` describe of the patched tree.
+never a `-dirty` describe of the patched tree, and unless it reports `Precision: double`
+(the default `-OpenFASTConfiguration Double_Release`; `Release` builds the single-precision
+executable of the releases up to 0.5.0).
 
 The release workflow (`.github/workflows/release-windows-static.yml`) produces
 exactly these assets:

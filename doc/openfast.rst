@@ -647,8 +647,8 @@ Positions, tangents and coupled-point displacements are stepped by 1 µm, which 
 seabed penetration of a light cable and the stretch of every taut element. Velocities are stepped
 by 0.1 m/s, MoorDyn-F's step. The output differences are taken from CableDyn's own
 double-precision loads and channels, not from the OpenFAST output mesh, so a single-precision
-OpenFAST build (the Visual Studio ``Release`` configuration, as the release ``openfast.exe``)
-linearises as a double-precision one: its mesh carries 7 digits, too few for loads of a few MN
+OpenFAST build (the Visual Studio ``Release`` configuration, as the release ``openfast.exe`` up to
+0.5.0) linearises as a double-precision one: its mesh carries 7 digits, too few for loads of a few MN
 over a 1 µm step.
 
 A line restrained in torsion adds the twist angle of every node that its end frames do not hold
