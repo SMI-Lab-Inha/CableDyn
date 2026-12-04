@@ -38,7 +38,7 @@ if(CABLEDYN_STATIC_WINDOWS_RELEASE)
   # and are called per element and per Newton iteration; without interprocedural
   # optimisation IFX cannot inline across those module boundaries. The core archive
   # then holds IPO objects, so it links only through an IPO-capable IFX link (the
-  # driver below, or the OpenFAST Release|x64 project, which enables whole-program
+  # driver below, or the OpenFAST Double_Release|x64 (or Release|x64) project, which enables whole-program
   # optimisation).
   #
   # The floating-point model is /fp:precise, as in every IFX build (below); the reference

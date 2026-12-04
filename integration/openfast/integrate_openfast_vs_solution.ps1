@@ -164,7 +164,7 @@ $sln | Set-Content -LiteralPath $solution -Encoding utf8
 # The independently built CableDyn core is not a solution project, so add it
 # explicitly to every OpenFAST link configuration. The static-release core is
 # compiled with /Qipo and links only in configurations with whole-program
-# optimisation (Release|x64, which the release builds).
+# optimisation (Release|x64 and Double_Release|x64; the release builds Double_Release).
 [xml]$vf = Get-Content -LiteralPath $openfastProject -Raw
 foreach ($configuration in $vf.VisualStudioProject.Configurations.Configuration) {
     $linker = @($configuration.Tool | Where-Object { $_.Name -eq 'VFLinkerTool' })[0]
