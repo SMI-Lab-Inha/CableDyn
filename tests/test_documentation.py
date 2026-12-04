@@ -159,7 +159,11 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn("@('-v')", build_script)
         self.assertIn("fetch-depth: 0", workflow)
         self.assertIn("devenv.com", build_script)
-        self.assertIn("Release|x64", build_script)
+        # the Visual Studio solution target, double precision by default, and the precision
+        # the built openfast.exe reports is checked
+        self.assertIn("$OpenFASTConfiguration|x64", build_script)
+        self.assertIn("[string]$OpenFASTConfiguration = 'Double_Release'", build_script)
+        self.assertIn("Precision:", build_script)
         self.assertNotIn('cmake --build `"$ofBuild`"', build_script)
         self.assertLess(
             build_script.index("$vsRoot ="),
