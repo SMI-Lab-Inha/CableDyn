@@ -40,6 +40,18 @@ Modelling and inputs
    tolerances are built in, and keys like ``staticRelTol`` are rejected as unknown; this keeps
    every static initial condition reproducible.
 
+.. admonition:: Should I include the cable's twist (torsion)?
+   :class: note
+
+   Only when the study needs it. Twist is off by default, as torsion is an option of a line in
+   OrcaFlex: a line has twist states only when its deck restrains an end in torsion (the
+   ``END CONNECTIONS`` torsion columns), and then costs more per step. Tension, total curvature,
+   conductor fatigue and the platform response are usually studied without it. Switch it on for
+   the torque and twist, for armour-wire stresses that depend on them, and for curvature
+   components in section axes that turn with the cable (``CurvX``, ``CurvY``), and give the line
+   types a torsional damping (``GJ|K|Bt``) with it. A twist restrained at an anchor can change the
+   curvature near the touchdown; compare with and without it there. See :doc:`driver_format`.
+
 Results
 -------
 

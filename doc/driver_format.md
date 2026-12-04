@@ -941,6 +941,18 @@ is rejected at initialisation.
 
 #### Torsion columns
 
+Twist is optional and off by default, as torsion is an option of a line in OrcaFlex (`Include
+torsion`). A line without these columns, or with `Free` in them, has no twist states: it carries
+no torque, its section axes do not turn with a twist, and it costs nothing for torsion. Restrain a
+line end in torsion when the study needs what only the twist gives: the torque, the twist, the
+armour-wire response to them, or curvature components in section axes that turn with the cable
+(`CurvX`, `CurvY`). Give the line types a torsional damping (`GJ|K|Bt`, below) with it: an
+undamped twist rings at the line's torsional frequencies. The twist adds cost to every step: on a
+coupled IEA-15 MW model with a 237-element lazy-wave cable restrained at both ends it adds about a
+third to the CPU time. Left out on that model, it changes the tension and platform motion by less
+than 3 % and the total curvature by 1–2 % along most of the cable, but by about 18 % at the
+touchdown, where the restrained twist couples into the bending.
+
 Four or five optional columns restrain the twist of a finite-EI line end (rows of 10 or 11
 columns; the 6-column rows keep their meaning):
 
