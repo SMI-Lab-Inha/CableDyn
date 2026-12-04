@@ -517,7 +517,9 @@ Formal linearisation of such a line fails during initialisation.
 Line torsion
 ------------
 
-A finite-EI line restrained in torsion at both ends (``END CONNECTIONS`` torsion columns, see
+Twist is optional and off by default: a line has twist states only when the deck restrains an
+end in torsion (see :doc:`faq` and the torsion columns of :doc:`driver_format`). A finite-EI
+line restrained in torsion at both ends (``END CONNECTIONS`` torsion columns, see
 :ref:`theory-torsion`), or at one end with the other free to twist, runs coupled as it does
 standalone. A restrained End A frame is given in platform axes and turns with the OpenFAST
 point-mesh orientation, whatever the bending connection, so a platform roll, pitch or yaw about
