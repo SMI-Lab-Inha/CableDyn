@@ -671,6 +671,30 @@ MODULE CableDyn_HermiteCableDynamic
     ! tw_oal: the frames' angular acceleration at the committed state, (tw_om - its value one
     ! step earlier)/dt, which turns the held end section's polar inertia (the support reaction).
     REAL(wp) :: tw_som(3, 2) = CD_ZERO, tw_om(3, 2) = CD_ZERO, tw_oal(3, 2) = CD_ZERO
+    ! The end element's damping rate at a line end whose position the host prescribes. Its free
+    ! node's velocity is that of the generalised-alpha recursion, and along the line's stretch,
+    ! its stiffest motion (EA against the tangent's small consistent mass, omega dt of order
+    ! 100), the recursion rings: inside the line both nodes of an element ring alike and the
+    ! stretch rate g . q_dot is the rate of the stretch, but a prescribed end node carries the
+    ! host's exact velocity, so the end element's stretch rate keeps its free node's ringing.
+    ! The torque-tension coupling puts (K/GJ) times that rate into the torsional damping of the
+    ! element. A dynamic power cable clamped at a floating hull (K/GJ = 7.4, Bt = 627 N m^2 s,
+    ! 0.5 m elements), driven by the hull motion, took 8 times the stretch rate of its
+    ! positions there and a damping torque of 16 N m (standard deviation; 2.5 N m in the
+    ! next element), which the element's twist cancelled: its twist was not the one its torque
+    ! and tension give. The end node's position is therefore also run through the free DOFs'
+    ! recursion, driven by its prescribed positions; tw_ha(:, k) is that acceleration and
+    ! tw_hd(:, k) the recursion's velocity less the host's, which the end element adds to the end
+    ! node's velocity (tw_hon(k): end k ran it in the committed step). Both nodes then ring
+    ! alike, and with a resolved host motion the correction is of the order of dt^2 times the
+    ! host's jerk. A correction, not the velocity itself, keeps the host velocity's own influence
+    ! on the rate (an output at the host's present inputs, a linearisation).
+    ! tw_hak/tw_hdk/tw_honk: the running step's values;
+    ! tw_hde: the correction of its evaluations (the alpha_f blend of the step's and the
+    ! committed one, as the velocity is blended).
+    REAL(wp) :: tw_hd(3, 2) = CD_ZERO, tw_ha(3, 2) = CD_ZERO
+    REAL(wp) :: tw_hdk(3, 2) = CD_ZERO, tw_hak(3, 2) = CD_ZERO, tw_hde(3, 2) = CD_ZERO
+    LOGICAL :: tw_hon(2) = .FALSE., tw_honk(2) = .FALSE.
     ! Packed twist state (tw_pack) of the recovering step's interval start and of the snapshot,
     ! and the snapshot's tw_fcR.
     REAL(wp), ALLOCATABLE :: ws_recovery_tw(:), snap_tw(:), snap_tw_fcR(:)
@@ -5567,6 +5591,7 @@ CONTAINS
     ! step from here on uses the step's target (set by CD_HermiteCable_Dyn_Step).
     model%tors_use_step = model%torsion%active
     IF (model%tw_active) CALL tw_frame_rates(model, dt)
+    IF (model%tw_active) CALL tw_end_recursion()
     ! Newton predictor. The standard Newmark guess q_n + dt v_n + dt^2 (1/2 - beta) a_n (the
     ! acceleration map's base a_{n+1} = 0) is a far better start than q_n when the state is
     ! moving. When the committed acceleration is the physical one, the constant-acceleration
@@ -6333,6 +6358,9 @@ CONTAINS
       DO iv = 1, model%ne
         model%tw_mt(iv) = model%tw_me(iv)
       END DO
+      model%tw_hd = model%tw_hdk
+      model%tw_ha = model%tw_hak
+      model%tw_hon = model%tw_honk
     END IF
     IF (model%torsion%active) THEN
       model%torsion%ends = model%tors_step_ends
@@ -6883,6 +6911,51 @@ CONTAINS
         model%ws_dq(ii) = model%ws_dq(ii) - mu*model%tors_zk(ii)
       END DO
     END SUBROUTINE torsion_sm_correct
+
+    SUBROUTINE tw_end_recursion()
+      !! The step's recursion of each end node whose three position DOFs are prescribed (see the
+      !! type note at tw_hd): a_{n+1} and v_{n+1} of the free DOFs' generalised-alpha update,
+      !! driven by the prescribed q_{n+1}, from the committed recursion (or, where it did not run,
+      !! from the host's committed velocity and acceleration), and the correction the step's
+      !! evaluations add, blended as their velocity is.
+      INTEGER :: kk, jj, ii, base, hit
+      REAL(wp) :: qk(3), pv(3), vn(3), an(3), vh(3)
+      model%tw_honk = .FALSE.
+      model%tw_hdk = CD_ZERO
+      model%tw_hak = CD_ZERO
+      model%tw_hde = CD_ZERO
+      IF (.NOT. has_pres) RETURN
+      DO kk = 1, 2
+        base = 0
+        IF (kk == 2) base = 6*(model%nn - 1)
+        hit = 0
+        DO jj = 1, 3
+          DO ii = 1, np
+            IF (pres_dofs(ii) /= base + jj) CYCLE
+            hit = hit + 1
+            qk(jj) = pres_q(ii)
+            pv(jj) = pres_v(ii)
+          END DO
+        END DO
+        IF (hit /= 3) CYCLE
+        IF (model%tw_hon(kk)) THEN
+          vn = model%ws_vn(base + 1:base + 3) + model%tw_hd(:, kk)
+          an = model%tw_ha(:, kk)
+        ELSE
+          vn = model%ws_vn(base + 1:base + 3)
+          an = model%ws_an(base + 1:base + 3)
+        END IF
+        model%tw_hak(:, kk) = c_a*(qk - model%ws_qn(base + 1:base + 3)) - c_v*vn - c_a2*an
+        vh = vn + dt*((CD_ONE - gm)*an + gm*model%tw_hak(:, kk))
+        model%tw_hdk(:, kk) = vh - pv
+        model%tw_honk(kk) = .TRUE.
+        IF (model%force_blend) THEN
+          model%tw_hde(:, kk) = model%tw_hdk(:, kk)
+        ELSE
+          model%tw_hde(:, kk) = (CD_ONE - af)*model%tw_hdk(:, kk) + af*(vn - model%ws_vn(base + 1:base + 3))
+        END IF
+      END DO
+    END SUBROUTINE tw_end_recursion
 
     SUBROUTINE tw_stage(use_trial)
       !! Nodal twist: the Newmark rates and accelerations of the iterate's (or the trial's)
@@ -10184,6 +10257,7 @@ CONTAINS
     model%tw_som = CD_ZERO
     model%tw_om = CD_ZERO
     model%tw_oal = CD_ZERO
+    CALL tw_end_recursion_reset(model)
     model%tw_tscale = CD_ONE
     model%snap_valid = .FALSE.
     model%require_tensile = .FALSE.
@@ -10924,10 +10998,10 @@ CONTAINS
   PURE INTEGER FUNCTION tw_pack_size(model) RESULT(n)
     !! Reals of the packed twist state of tw_pack: the angles, rates and accelerations, the
     !! directors and unit tangents, the reference twists, the element torques, the two
-    !! end-frame references and the end frames' angular velocities and accelerations of the
-    !! committed step.
+    !! end-frame references, the end frames' angular velocities and accelerations of the
+    !! committed step, and the prescribed end nodes' recursion (tw_hd, tw_ha, tw_hon as 0 or 1).
     TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
-    n = 9*model%nn + 2*model%ne + 14
+    n = 9*model%nn + 2*model%ne + 28
   END FUNCTION tw_pack_size
 
   PURE SUBROUTINE tw_pack(model, buf)
@@ -10946,6 +11020,9 @@ CONTAINS
     buf(9*nn + 2*ne + 1:9*nn + 2*ne + 2) = model%tw_psi
     buf(9*nn + 2*ne + 3:9*nn + 2*ne + 8) = RESHAPE(model%tw_om, [6])
     buf(9*nn + 2*ne + 9:9*nn + 2*ne + 14) = RESHAPE(model%tw_oal, [6])
+    buf(9*nn + 2*ne + 15:9*nn + 2*ne + 20) = RESHAPE(model%tw_hd, [6])
+    buf(9*nn + 2*ne + 21:9*nn + 2*ne + 26) = RESHAPE(model%tw_ha, [6])
+    buf(9*nn + 2*ne + 27:9*nn + 2*ne + 28) = MERGE(CD_ONE, CD_ZERO, model%tw_hon)
   END SUBROUTINE tw_pack
 
   PURE SUBROUTINE tw_unpack(model, buf)
@@ -10964,6 +11041,9 @@ CONTAINS
     model%tw_psi = buf(9*nn + 2*ne + 1:9*nn + 2*ne + 2)
     model%tw_om = RESHAPE(buf(9*nn + 2*ne + 3:9*nn + 2*ne + 8), [3, 2])
     model%tw_oal = RESHAPE(buf(9*nn + 2*ne + 9:9*nn + 2*ne + 14), [3, 2])
+    model%tw_hd = RESHAPE(buf(9*nn + 2*ne + 15:9*nn + 2*ne + 20), [3, 2])
+    model%tw_ha = RESHAPE(buf(9*nn + 2*ne + 21:9*nn + 2*ne + 26), [3, 2])
+    model%tw_hon = buf(9*nn + 2*ne + 27:9*nn + 2*ne + 28) > 0.5_wp
     ! (tw_rq stays: it is a configuration this model evaluated, and a reloaded reference is used
     ! there only where its tangents are those of tw_rq, see tw_advance_reference)
   END SUBROUTINE tw_unpack
@@ -11237,6 +11317,11 @@ CONTAINS
     !! for the solve (tw_eg, tw_ehv, tw_ek, tw_ed, tw_lg, tw_lk; want_tangent). tw_me holds the
     !! element torques and tw_tsum the summed twist.
     !!
+    !! At a line end whose position the host prescribes, the end element's rate takes the end
+    !! node's velocity plus the correction tw_hd (the committed state) or tw_hde (the running
+    !! step's evaluations), so that both nodes of the element move by the same recursion (see
+    !! the type note at tw_hd).
+    !!
     !! node_only (residual only): the rows of that node alone, from the elements that reach it
     !! and its end spring, each added as the full assembly adds it (assemble_residual node_only);
     !! the model's twist scratch (tw_R, tw_me, tw_tsum) is not touched.
@@ -11260,8 +11345,8 @@ CONTAINS
     INTEGER, INTENT(IN), OPTIONAL :: node_only
     REAL(wp), POINTER :: phi(:), w(:)
     REAL(wp) :: ends(3, 4), phi_end, rho, beta, g(12), h(12, 12), ve(12), hv(12), ke(12, 12), kel, kd
-    REAL(wp) :: om(3, 2), ew(3, 2)
-    LOGICAL :: turning
+    REAL(wp) :: om(3, 2), ew(3, 2), hd(3, 2)
+    LOGICAL :: turning, hon(2)
     REAL(wp) :: tau, rate, mt, psi, gl(3), hl(3, 3), k, tw
     ! length-rate share of the damping (active line control): l0_dot/l0, the element's tangent
     ! handles (m in the 12-DOF layout, the r slots zero) and the angle stiffness it leaves
@@ -11297,6 +11382,13 @@ CONTAINS
     IF (.NOT. one_node) model%tw_tsum = CD_ZERO
     om = MERGE(model%tw_som, model%tw_om, model%tors_use_step)
     turning = ANY(ABS(om) > CD_ZERO) .AND. ALLOCATED(model%torsion%bt)
+    IF (model%tors_use_step) THEN
+      hon = model%tw_honk
+      hd = model%tw_hde
+    ELSE
+      hon = model%tw_hon
+      hd = model%tw_hd
+    END IF
     DO e = e_lo, e_hi
       kd = CD_ZERO
       IF (ALLOCATED(model%torsion%bt)) kd = model%torsion%bt(e)/model%l0(e)
@@ -11338,6 +11430,8 @@ CONTAINS
         RETURN
       END IF
       ve = v_cfg(6*e - 5:6*e + 6)
+      IF (e == 1 .AND. hon(1)) ve(1:3) = ve(1:3) + hd(:, 1)
+      IF (e == model%ne .AND. hon(2)) ve(7:9) = ve(7:9) + hd(:, 2)
       kel = model%torsion%gj(e)/model%l0(e)
       tau = phi(e + 1) - phi(e) + rho
       rate = w(e + 1) - w(e) + DOT_PRODUCT(g, ve)
@@ -11652,6 +11746,7 @@ CONTAINS
     model%tw_som = CD_ZERO
     model%tw_om = CD_ZERO
     model%tw_oal = CD_ZERO
+    CALL tw_end_recursion_reset(model)
     IF (tw_spring(model, 1)) model%tw_psi(1) = CD_HermiteTwist_Angle(model%tw_u(:, 1), &
                                                                      CD_HermiteTwist_Carry(ends(:, 1), &
                                                                                            model%tw_tn(:, 1), &
@@ -11896,6 +11991,19 @@ CONTAINS
       model%tw_som(:, k) = CD_Log_SO3(MATMUL(r1, TRANSPOSE(r0)))/dt
     END DO
   END SUBROUTINE tw_frame_rates
+
+  PURE SUBROUTINE tw_end_recursion_reset(model)
+    !! No prescribed end node's recursion (see the type note at tw_hd): the next step that
+    !! prescribes an end's position starts it from the host's committed velocity and acceleration.
+    TYPE(CD_HermiteCableDynType), INTENT(INOUT) :: model
+    model%tw_hd = CD_ZERO
+    model%tw_ha = CD_ZERO
+    model%tw_hon = .FALSE.
+    model%tw_hdk = CD_ZERO
+    model%tw_hak = CD_ZERO
+    model%tw_hde = CD_ZERO
+    model%tw_honk = .FALSE.
+  END SUBROUTINE tw_end_recursion_reset
 
   SUBROUTINE tw_commit_reference(model, frames_only)
     !! Make the reference state of tw_advance_reference the committed one. After a step it also

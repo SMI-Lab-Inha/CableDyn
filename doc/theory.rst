@@ -643,7 +643,14 @@ time-parallel reference frame of discrete elastic rods (:ref:`Bergou et al., 200
 the elastic torque of the energy :math:`\tfrac12 (GJ/L_0)\,\hat\tau^2`, which with the cable's
 axial stiffness :math:`EA - K^2/GJ` is the section energy of the torque–tension coupling, and
 the Kelvin–Voigt torsional damping :math:`B_t` (``GJ|K|Bt``), whose rate takes the nodal rates
-and :math:`\nabla\hat\tau\cdot\dot{\mathbf{q}}`. The damping is stiffness-proportional: the
+and :math:`\nabla\hat\tau\cdot\dot{\mathbf{q}}`. At an end whose position a host or a motion
+record prescribes, that rate takes the end node's velocity from the generalised-α recursion of
+the free nodes, driven by the prescribed positions, rather than the prescribed velocity: along
+the stretch, the line's stiffest motion and far beyond the step's resolution, the free nodes'
+velocities ring in the recursion after each jump of the prescribed acceleration, and the end
+element would otherwise damp :math:`K/GJ` times the ringing of its free node alone. With a
+resolved motion the two velocities differ by the order of :math:`\Delta t^2` times its jerk.
+The damping is stiffness-proportional: the
 torsional mode of frequency :math:`\omega` has the damping ratio :math:`\omega B_t/(2GJ)`. The
 polar rotary inertia :math:`I_{rn}` (``Irn``) is lumped at the nodes. An elastic end adds its
 spring between the end node and the end frame's normal carried to the node; a rigid end takes

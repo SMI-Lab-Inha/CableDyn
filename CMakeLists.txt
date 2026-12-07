@@ -2161,6 +2161,19 @@ if(Python3_Interpreter_FOUND)
     TIMEOUT 1800
     ENVIRONMENT "${_cabledyn_python_test_environment}")
 
+  # The element at a clamped hang-off moved along a sampled record (acceleration jumping at the
+  # samples) damps the rate of its own twist under torque-tension coupling: its section-law
+  # departure is that of the next element, not 9 times it.
+  add_test(NAME clamped_twist_rate
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_clamped_twist_rate.py
+                   --exe $<TARGET_FILE:cabledyn>
+                   --examples ${CMAKE_CURRENT_SOURCE_DIR}/examples
+                   --output ${CMAKE_BINARY_DIR}/clamped_twist_rate)
+  set_tests_properties(clamped_twist_rate PROPERTIES
+    LABELS "python;driver;integration;dynamic"
+    TIMEOUT 600
+    ENVIRONMENT "${_cabledyn_python_test_environment}")
+
   # An EI = 0 line above the still-water level on a deck without a seabed carries its dry weight
   # (it was modelled fully submerged), as with a seabed and as a finite-EI line.
   add_test(NAME no_seabed_surface
