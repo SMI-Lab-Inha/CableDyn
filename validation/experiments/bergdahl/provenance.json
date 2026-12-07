@@ -1,8 +1,8 @@
 {
-  "CableDyn_release": "v0.5.0",
-  "validation_date": "2026-12-04",
+  "CableDyn_release": "v0.5.1",
+  "validation_date": "2026-12-07",
   "executable_name": "cabledyn.exe",
-  "executable_sha256": "4047ffad2ac64901052ebe2ba16a253ea15395193fe37c8e8bae92ae79388098",
+  "executable_sha256": "cab90535724180c683ccdb5e06599191f639cccfff8793533d39dcd3627f6ab8",
   "compiler": "GNU Fortran 16.2.0",
   "build_type": "Release",
   "platform": "Windows 11 x86-64",
@@ -22,5 +22,5 @@
   "waveform_metrics_sha256": "0fb6015cb30aa2bbb1cd8951b603f9201af50372ee6d3633a72fc70ea5280d1a",
   "refinement_summary_sha256": "75342ed4f3ebe2d7acb19af56394e24e6ce909bb3df7445bf3a1d884280f9eb6",
   "waveform_comparison_release": "v0.3.0",
-  "waveform_comparison_note": "not rerun with 0.4.0, 0.4.1, 0.4.2, 0.4.3 or 0.5.0: the supplement expData.dat was not available when the record was rerun; the waveform files and metrics are those of the v0.3.0 run"
+  "waveform_comparison_note": "not rerun with 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.5.0 or 0.5.1: the supplement expData.dat was not available when the record was rerun; the waveform files and metrics are those of the v0.3.0 run"
 }
