@@ -18,6 +18,24 @@ All notable changes to CableDyn are recorded in this file. The format follows
   builds the single-precision executable, and the release build checks the precision the
   executable reports.
 
+### Fixed
+
+- Nodal twist with torque–tension coupling and torsional damping (`GJ|K|Bt`): the element at an
+  end whose position a host or a motion record prescribes reported a twist that its torque and
+  tension did not give. Its damping rate takes the stretch rate `K/GJ dl/dt` from the nodal
+  velocities. Along the stretch, the line's stiffest and unresolved motion, the free node's
+  velocity rings in the generalised-α recursion after every jump of the prescribed acceleration
+  (a spline through a sampled record, a host's extrapolated inputs), while the end node carried
+  the exact prescribed velocity. The element took that ringing as a damping torque, which its twist
+  cancelled. A dynamic power cable clamped at a floating hull, under its motion, departed from
+  `M = GJ τ + K ε` by 16 N·m in its hang-off element against 2.5 N·m in the next, its twist
+  fluctuating 2.6 times as much. The end node's position now also runs through the free nodes'
+  recursion, and the end element's rate adds the difference of that velocity from the prescribed
+  one. The two hang-off elements then agree, and with a resolved motion the correction is of the
+  order of `dt²` times the motion's jerk. Torques and loads are unchanged to within the damping
+  torque's share. The nodal-twist checkpoint mirror carries the recursion (14 more values), so a
+  checkpoint written by 0.5.0 with the nodal twist does not reload.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added
