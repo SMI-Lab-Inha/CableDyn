@@ -8,6 +8,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-07
+
 ### Changed
 
 - The release `openfast.exe` is OpenFAST's double-precision build (the Visual Studio
@@ -35,6 +37,13 @@ All notable changes to CableDyn are recorded in this file. The format follows
   order of `dt²` times the motion's jerk. Torques and loads are unchanged to within the damping
   torque's share. The nodal-twist checkpoint mirror carries the recursion (14 more values), so a
   checkpoint written by 0.5.0 with the nodal twist does not reload.
+
+### Documentation
+
+- The deck format, the OpenFAST page and the FAQ state that a line has twist states only when its
+  deck restrains an end in torsion, so twist is an option of a line and off by default; when to
+  switch it on, to give it a torsional damping, and what it costs and changes on a coupled
+  IEA-15 MW lazy-wave model.
 
 ## [0.5.0] - 2026-12-04
 
@@ -1552,7 +1561,8 @@ Corrections made during the pre-release review.
   values of the shipped example decks and states which tension (end element or
   `FairTen` end force) each comparison uses.
 
-[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.1
 [0.5.0]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.0
 [0.4.3]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.4.3
 [0.4.2]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.4.2

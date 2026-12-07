@@ -20,7 +20,7 @@ param(
     [string]$ReferenceLapackArchive = '',
     # The OpenFAST solution configuration of openfast.exe: Double_Release (the release: OpenFAST's
     # double-precision build, ReKi = 8 bytes, as its CMake builds and every OpenFAST validation of
-    # CableDyn) or Release (single precision, the release up to CableDyn 0.5.0).
+    # CableDyn) or Release (single precision, the releases up to 0.5.0).
     [ValidateSet('Double_Release', 'Release')]
     [string]$OpenFASTConfiguration = 'Double_Release'
 )

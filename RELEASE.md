@@ -104,7 +104,7 @@ The build fails if either executable imports a non-system DLL or lacks the UTF-8
 active-code-page manifest (`release/check_static_windows_binary.ps1`), or if the
 standalone and `CompMooring = 5` smoke cases fail with a system-only `PATH` or from
 a folder named in mixed scripts. It also fails unless `openfast.exe -v` names the
-executable `OpenFAST-v5.0.0-CableDyn-0.5.0`: the OpenFAST base and the CableDyn version,
+executable `OpenFAST-v5.0.0-CableDyn-0.5.1`: the OpenFAST base and the CableDyn version,
 never a `-dirty` describe of the patched tree, and unless it reports `Precision: double`
 (the default `-OpenFASTConfiguration Double_Release`; `Release` builds the single-precision
 executable of the releases up to 0.5.0).

@@ -14,13 +14,12 @@ with MoorDyn-C, MoorDyn-F, and OrcaFlex on common reference cases.
 .. admonition:: Release status
    :class: note
 
-   CableDyn ``v0.5.0`` is the current stable release. It is on PyPI with wheels that carry the
-   solver (``pip install cabledyn``). In OpenFAST the lines can take SeaState's waves from its
-   wave components at the line nodes, with no grid over the lines (``SEASTATE_SPECTRAL``),
-   validated against converged grids; a run whose SeaState grid cannot carry the lines'
-   kinematics now stops, the grid is sampled where the nodes are at the sample time, and every
-   run writes a provenance record. Coupled runs of a cable with the nodal twist take about a
-   fifth less CPU time with unchanged results, and Syrope lines start from more states.
+   CableDyn ``v0.5.1`` is the current stable release. It is on PyPI with wheels that carry the
+   solver (``pip install cabledyn``). Its release ``openfast.exe`` is OpenFAST's
+   double-precision build, as every OpenFAST validation of CableDyn, and the element at a
+   prescribed end of a line with coupled, damped twist now carries the twist its torque and
+   tension give. 0.5.0 added SeaState's waves at the line nodes (``SEASTATE_SPECTRAL``), a
+   stopping wave-grid guard and a provenance record for every run.
    Every comparative-accuracy statement is linked to a passing benchmark in :doc:`validation`.
    The project remains below ``1.0.0``, so public APIs may evolve between minor releases.
 
@@ -56,8 +55,8 @@ Download to first result in five minutes
 ----------------------------------------
 
 #. Download ``CableDyn_driver.exe``, ``SHA256SUMS.txt``, and **Source code (zip)** (for the
-   ``examples`` folder) from the `v0.5.0 release
-   <https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.0>`_ and verify the checksum —
+   ``examples`` folder) from the `v0.5.1 release
+   <https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.1>`_ and verify the checksum —
    :doc:`installation`. No installer and no runtime DLLs.
 #. Put ``CableDyn_driver.exe`` in a working folder, unzip the source archive, and copy its
    ``examples`` folder next to the executable.

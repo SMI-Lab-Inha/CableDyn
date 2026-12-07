@@ -83,7 +83,7 @@ OpenFAST paths must pass separate smoke cases. A successful CableDyn case alone 
 the executable as a drop-in OpenFAST replacement. The packaged OpenFAST executable is built from
 the upstream Visual Studio ``Double_Release|x64`` solution target (the double-precision member
 of the build family used for the official Windows release), with CableDyn installed as a normal
-solution module; it is not a CMake-built approximation of that executable. Up to CableDyn 0.5.0
+solution module; it is not a CMake-built approximation of that executable. Up to release 0.5.0
 the packaged executable was the single-precision ``Release|x64`` target.
 
 C binding (``CableDyn_CAPI``)

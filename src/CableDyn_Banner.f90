@@ -25,7 +25,7 @@ CONTAINS
     CASE (1)
       s = ' ==================================================================='
     CASE (2)
-      s = '   CableDyn  v0.5.0'
+      s = '   CableDyn  v0.5.1'
     CASE (3)
       s = '   Geometrically exact finite-element statics and dynamics of'
     CASE (4)
@@ -46,7 +46,7 @@ CONTAINS
   END FUNCTION CD_Banner_Line
 
   PURE FUNCTION CD_Version() RESULT(v)
-    !! The CableDyn version the banner names (its second line, after the "v"), as in "0.5.0".
+    !! The CableDyn version the banner names (its second line, after the "v"), as in "0.5.1".
     CHARACTER(:), ALLOCATABLE :: v, s
     INTEGER :: k
     s = CD_Banner_Line(2)
