@@ -13,13 +13,14 @@ layout, and the public interfaces. Full equations are in the
 
 CableDyn is a Fortran 2018 solver (`src/`) for mooring lines and dynamic power
 cables of floating offshore wind turbines and substations. It has two
-position-based finite-element paths, neither with rotational degrees of freedom:
+position-based finite-element paths, neither with rotation-vector degrees of
+freedom:
 
 - an **`EI = 0` cable path** (positions only) for chains, wire, and synthetic
   moorings; and
-- a **finite-EI cubic-Hermite path** (positions and material tangents) for power
-  cables, where bending stiffness governs hang-off, sag-bend, and touchdown
-  curvature.
+- a **finite-EI cubic-Hermite path** (positions and material tangents, plus a
+  twist angle at every node on a line restrained in torsion) for power cables,
+  where bending stiffness governs hang-off, sag-bend, and touchdown curvature.
 
 Lines connect to **points** (fixed, coupled, free, and connected; clump weights and
 buoys), **`Rigid6` bodies**, and **rigid rods**, and one deck may mix all of them
@@ -27,9 +28,12 @@ with both line paths. A secondary Cosserat rod path with SO(3) rotation DOFs
 handles the one standalone finite-EI topology in which both line ends are
 prescribed; its tests carry the `cosserat` CTest label.
 
-Not provided: torsion, nonlinear cross-section laws, rotational endpoint motion of
-finite-EI lines other than through end connections, and vortex-induced vibration.
-Requests for unsupported features stop with a named error.
+Torsion of finite-EI lines is optional and off by default; vortex-induced
+vibration (VIV) acts on both line paths. Not provided: nonlinear cross-section
+laws, hockling loops that close on themselves, and rotational endpoint motion of
+finite-EI lines other than through end connections. The scope of every feature is
+in [doc/capabilities.rst](doc/capabilities.rst). Requests for unsupported features
+stop with a named error.
 
 ## Core and coupling shells
 
@@ -137,6 +141,18 @@ the current drag iterated to a fixed point. In dynamics the node carries the mas
 plus added mass, the net weight, fluid inertia, and quadratic drag normal and
 along the local tangent, with their Jacobians. `EQUIVALENT BUOYANCY` remains the
 smeared alternative.
+
+**Torsion.** Torsion is optional and off by default. An `END CONNECTIONS` row with
+torsion columns and an explicit `GJ` restrains a finite-EI line in torsion at both
+ends, or at one end with the other free to twist. In statics the torque of an
+isotropic section is uniform along the line, so the twist condenses to one scalar
+per line (`CableDyn_HermiteTorsion`): the imposed relative roll of the end frames
+less the parallel-transport holonomy of the centreline, with a closed-form
+gradient and Hessian in the cable's band (half-bandwidth 11), torque–tension
+coupling `K` (`GJ|K`), a stability check, and a buckling descent. In dynamics
+(`CableDyn_HermiteCableDynamic`) every node carries a twist angle with the polar
+inertia `Irn` and torsional damping (`GJ|K|Bt`), so torsional waves travel along
+the line; the torque is returned to the end supports.
 
 ### Secondary Cosserat path
 
@@ -296,6 +312,28 @@ replaces the internal one without changing the load code.
   from a displacement RAO table: the complex RAO is interpolated in wave period and
   relative heading and applied to every component of the deck's linear waves.
 
+### Vortex-induced vibration
+
+`CableDyn_VIV` holds the node kernels of the cross-flow synchronisation model of
+Thorsen et al. (2014, 2016) in the form MoorDyn v2 implements it (LINE TYPES
+`Cl dF cF`): a lift `½ρ d C_L U² cos φ` normal to the tangent and the relative
+flow, with a shedding phase per node whose rate `2π f̂ U/d`,
+`f̂ = c_F + d_F sin(φ_ẏ − φ)`, locks onto the cross-flow motion inside the band
+`c_F ± d_F`. It acts on `EI = 0` lines and, as a distributed lift, on finite-EI
+cables; the model layers own the phase state. In the implicit step the lift takes
+the predicted phase, and the committed phase advances by the implicit mid-point
+rule on the step's mean cross-flow velocity and acceleration, so the locked-in
+response is second order in the time step at every `ρ∞`. The cross-flow motion is
+averaged with the neighbouring nodes, which removes the mesh-scale zig-zag mode.
+Optional sections add the in-line and higher-harmonic forces (`VIV`), a stochastic
+band centre (`VIV STOCHASTIC`), amplitude-dependent coefficients and drag
+(`VIV AMPLITUDE`), cross-flow damping (`VIV DAMPING`), a separate shedding
+diameter (`VIV DIAMETER`), a filtered-motion frame for towed or floater-driven
+cables (`VIV FRAME`), and a van der Pol wake oscillator in place of the
+synchronisation model (`WAKE OSCILLATOR`). The phase states are in the checkpoint,
+and the `VIVPow`, `DragPow`, and `DampPow` channels give the energy ledger. See
+the theory manual for the equations and the coefficient sets.
+
 ### Seabed contact and friction
 
 `CableDyn_SeabedContact` defines a C¹ normal penalty law (linear beyond a 1 µm
@@ -443,14 +481,18 @@ src/
     CableDyn_HermiteCableDynamic.f90  generalised-α dynamics, hydrodynamics, contact,
                                       friction, attachments
     CableDyn_EndConnection.f90        end bending spring, rigid end basis, end moment
+    CableDyn_HermiteTorsion.f90       parallel-transport twist for condensed torsion
 
   Environment and seabed:
     CableDyn_Hydro.f90         Morison loads, Airy and JONSWAP waves, currents
     CableDyn_WaveSpectra.f90   spectra, spreading, and multi-train seas
     CableDyn_StreamWave.f90    stream-function regular nonlinear waves
+    CableDyn_WaveNodewise.f90  host wave components summed at a point (node-wise route)
+    CableDyn_WaveGrid.f90      rules of the wave-grid guard of the coupled route
     CableDyn_WaveMath.f90      block sine/cosine, exponential and lane sums of the wave kinematics
     CableDyn_Vessel.f90        vessel kinematics, 6-DOF motion, displacement RAOs
     CableDyn_SeabedContact.f90 C1 normal contact and stick-slip friction laws
+    CableDyn_VIV.f90           VIV synchronisation and in-line node kernels
     CableDyn_Bathymetry.f90    gridded bathymetry
 
   Objects and analysis:
@@ -473,6 +515,8 @@ src/
     CableDyn_OpenFAST_HermiteFMF.f90 module-form lifecycle of one finite-EI cable
     CableDyn_OpenFAST_Aggregate.f90  lines, cables, host bodies and rods, channels
     CableDyn_OpenFAST_Mesh.f90       point-mesh exchange adapter
+    CableDyn_LoadPredictor.f90       coupled loads extrapolated between supercycled solves
+    CableDyn_Provenance.f90          provenance sidecar <root>.CD.provenance.json
     CableDyn_OpenFAST_Types.f90      registry-style exchange, parameter, and state types
     CableDyn_Registry.txt            compact registry of those types
     CableDyn_CAPI.f90, CableDyn_CAPI.h  C interface
@@ -492,7 +536,7 @@ src/
 
 `app/cabledyn.f90` is the standalone driver (see
 [doc/driver_format.md](doc/driver_format.md)); a source build names it `cabledyn`,
-and the Windows release `CableDyn_driver.exe`. `app/utf8_code_page.manifest` is `app/utf8_code_page.manifest`
+and the Windows release `CableDyn_driver.exe`. `app/utf8_code_page.manifest` is
 its Windows manifest. `integration/openfast/` holds the patch series and scripts
 that add CableDyn to a pinned OpenFAST revision. The Windows release links
 `CableDyn_driver.exe` and `openfast.exe` statically against the Intel/MSVC
@@ -550,5 +594,11 @@ import only Windows system DLLs.
   dynamic problem. Part I. *Comput. Methods Appl. Mech. Engrg.* **49**, 55–70.
 - Rienecker, M. M. & Fenton, J. D. (1981). A Fourier approximation method for
   steady water waves. *J. Fluid Mech.* **104**, 119–137.
+- Thorsen, M. J., Sævik, S. & Larsen, C. M. (2014). A simplified method for time
+  domain simulation of cross-flow vortex-induced vibrations. *J. Fluids Struct.*
+  **49**, 135–148.
+- Thorsen, M. J., Sævik, S. & Larsen, C. M. (2016). Time domain simulation of
+  vortex-induced vibrations in stationary and oscillating flows. *J. Fluids
+  Struct.* **61**, 1–19.
 
 The full list with DOIs is in [doc/references.rst](doc/references.rst).
