@@ -11,13 +11,16 @@ All notable changes to CableDyn are recorded in this file. The format follows
 ### Fixed
 
 - The validation scripts with `VIV AMPLITUDE` drag amplification (Delta Flume, NDP, FLOTANT,
-  SJTU oscillatory flow, Southampton catenary) extrapolated the fit of Chaplin et al. (2005,
-  Eq. 4) to A/D 1.5 (`CdAmp` 5.35). The fit relates the drag of the whole riser to the r.m.s.
-  cross-flow displacement over time and length, and its data reach 0.5. The scripts apply it node
-  by node at the local r.m.s. `(A/D)/sqrt(2)`, so a single mode whose antinode A/D is 1 reaches the
-  end of the data. Their tables now end at A/D 1 (`CdAmp` 3.476), which the solver holds above.
-  Below A/D 1 the tables are unchanged. For a single mode, the span mean of the local factor is
-  within 5 % of the fit over its whole range. The affected validation records are rerun.
+  SJTU oscillatory flow, Southampton catenary) take `CdAmp` from Chaplin et al. (2005, Eq. 4),
+  `Cd/Cd0 = 1 + 2.3 s + 1.7 s^2`. That is a global relation: `s` is the r.m.s. cross-flow
+  displacement over time and over the whole riser (their Eq. 3), and their data reach `s = 0.5`
+  (their Fig. 17a). The scripts apply it locally, node by node, at the local r.m.s.
+  `s = (A/D)/sqrt(2)`. A single mode whose antinode A/D is 1 has the overall `s = 0.5`, so the
+  table rows beyond A/D 1.0 (1.1-1.5, `CdAmp` 3.82-5.35) were extrapolation. The tables now end
+  at A/D 1.0 (`CdAmp` 3.476), which the solver holds above. The rows up to A/D 1.0 are unchanged.
+  For a single mode, the span mean of the local factor is within 5 % of Eq. 4 over the whole data
+  range. The scripts, their READMEs, `VALIDATION.md` and the driver format say that the relation is
+  applied locally. The affected validation records are rerun.
 
 ## [0.5.1] - 2026-12-07
 
