@@ -1339,8 +1339,11 @@ Behaviour:
 - `VIVAmp<L>N<J>` (OUTPUTS) is the smoothed amplitude of node J [m].
 - A table whose `Cv` falls to zero above some A/D limits the response there (Thorsen et al. fit
   such a curve to riser tests, their Fig. 7). `CdAmp` gives the drag amplification of a vibrating
-  cylinder, for example Chaplin et al. (2005, Eq. 4), `Cd/Cd0 = 1 + 2.3 s + 1.7 s^2` with the
-  r.m.s. cross-flow displacement `s = (A/D)/sqrt(2)` of a harmonic response.
+  cylinder, for example Chaplin et al. (2005, Eq. 4), `Cd/Cd0 = 1 + 2.3 s + 1.7 s^2`. Their `s`
+  is the r.m.s. cross-flow displacement over time and over the whole riser, and their data reach
+  `s = 0.5` (Fig. 17a). The validation scripts apply the fit node by node, with the r.m.s.
+  `s = (A/D)/sqrt(2)` of a harmonic response, at A/D 0-1, and hold it above A/D 1: a single mode
+  whose antinode A/D is 1 has the overall `s = 0.5`.
 - The estimate assumes a narrow-band response, as theirs does. With the in-line VIV of a `VIV`
   section row, `ClX` and `Chh` stay constant. The estimate is part of the step-recovery, snapshot
   and checkpoint state. A table with `Cv = Cl` and `CdAmp = 1` throughout runs as the type

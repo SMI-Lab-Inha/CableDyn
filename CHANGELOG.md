@@ -8,6 +8,17 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The validation scripts with `VIV AMPLITUDE` drag amplification (Delta Flume, NDP, FLOTANT,
+  SJTU oscillatory flow, Southampton catenary) extrapolated the fit of Chaplin et al. (2005,
+  Eq. 4) to A/D 1.5 (`CdAmp` 5.35). The fit relates the drag of the whole riser to the r.m.s.
+  cross-flow displacement over time and length, and its data reach 0.5. The scripts apply it node
+  by node at the local r.m.s. `(A/D)/sqrt(2)`, so a single mode whose antinode A/D is 1 reaches the
+  end of the data. Their tables now end at A/D 1 (`CdAmp` 3.476), which the solver holds above.
+  Below A/D 1 the tables are unchanged. For a single mode, the span mean of the local factor is
+  within 5 % of the fit over its whole range. The affected validation records are rerun.
+
 ## [0.5.1] - 2026-12-07
 
 ### Changed

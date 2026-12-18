@@ -36,7 +36,9 @@ still-water natural frequencies of the same riser are case L3-C
   - in-line force C_x 0.85, α 0.15 (Ulveseter et al. 2018);
   - C_D 1.2;
   - a `VIV AMPLITUDE` table with C_v 0.8 constant and the drag amplification of Chaplin et al.
-    (2005a, Eq. 4), CdAmp = 1 + 2.3 s + 1.7 s², s = (A/D)/√2, at A/D 0–1.5;
+    (2005a, Eq. 4), CdAmp = 1 + 2.3 s + 1.7 s², s = (A/D)/√2, at A/D 0–1 and held above. Their fit
+    is for the whole riser, with s the r.m.s. over time and length, and their data reach s 0.5; a
+    single mode whose antinode A/D is 1 has that overall s;
   - `VIV DAMPING` `0 0 1`: the amplification acts on the in-line drag only, and the cross-flow drag
     stays Morison's.
 - **Measurements:** the experimenters' processed results, from their presentation of the blind

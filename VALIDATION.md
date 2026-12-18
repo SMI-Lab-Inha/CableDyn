@@ -353,7 +353,8 @@ the tow tests it predicts). Inputs, reduction scripts, results, and source prove
   the nine blind-trial cases, the lower 5.94 m of the L3-C riser in 0.16–0.95 m/s, with the top
   spring in series and the measured mean top tension set statically. One generic set for all
   cases: cross-flow lift 0.8 (f̂0 0.18 ± 0.08), in-line C_x 0.85, α 0.15, C_D 1.2, and the drag
-  amplification of Chaplin et al. (2005a, Eq. 4) on the in-line drag alone (`VIV AMPLITUDE` with
+  amplification of Chaplin et al. (2005a, Eq. 4), applied node by node up to A/D 1 and held above,
+  on the in-line drag alone (`VIV AMPLITUDE` with
   `VIV DAMPING 0 0 1`). Against the experimenters' processed results, read from the vector
   graphics of their blind-trial presentation: the dominant cross-flow mode is right in 5 of 9
   cases and within one in the rest; the largest mean in-line displacement is within ±17% in 7 of

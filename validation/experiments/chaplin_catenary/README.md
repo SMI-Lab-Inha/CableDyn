@@ -108,7 +108,7 @@ without VIV:
 | Set | Source | Values | Fitted to |
 | --- | --- | --- | --- |
 | `uls19` | Ulveseter et al. (2019), Table 1 | C_l 0.85, f̂0 0.144 ± 0.064; in-line C_x 0.75, α 0.15, C_hh 1.5 | the NDP riser in uniform flow: blind here |
-| `b1` | The generic set of the Delta Flume case | C_l 0.8, f̂0 0.18 ± 0.08; in-line C_x 0.85, α 0.15 (Ulveseter et al. 2018, Table 3); `VIV AMPLITUDE` C_v 0.8 with the drag amplification of Chaplin et al. (2005, Eq. 4); `VIV DAMPING` `0 0 1` | nothing from these tests: blind |
+| `b1` | The generic set of the Delta Flume case | C_l 0.8, f̂0 0.18 ± 0.08; in-line C_x 0.85, α 0.15 (Ulveseter et al. 2018, Table 3); `VIV AMPLITUDE` C_v 0.8 with the drag amplification of Chaplin et al. (2005, Eq. 4), applied node by node at A/D 0–1 and held above; `VIV DAMPING` `0 0 1` | nothing from these tests: blind |
 | `wake` | Facchinetti et al. (2004) | `WAKE OSCILLATOR` C_L0 0.3, St 0.2, ε 0.3, A 12; cross-flow only | rigid-cylinder data: blind |
 | `none` | | no VIV force, C_d 1.2 | |
 
