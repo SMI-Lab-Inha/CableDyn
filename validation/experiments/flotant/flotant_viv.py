@@ -109,10 +109,27 @@ RELEASE_FRACTION = 0.7  # release: the first test above the peak below 70 % of t
 ANALYSIS = "1"  # part of the reuse key: bump when an analysis changes
 
 
+# Chaplin et al. (2005, Eq. 4) fit the drag coefficient of the whole riser against the overall
+# standard deviation sigma_y/d of its cross-flow displacement (their Eq. 3: the r.m.s. over time and
+# over the length), for sigma_y/d up to about 0.5 (their Fig. 17a). The table applies the fit
+# locally, at the r.m.s. s = (A/D)/sqrt(2) of a sinusoidal motion of amplitude A. For a single
+# mode shape of antinode amplitude a, sigma_y/d = (a/D)/2, and the local form's mean over the span
+# is within 5 % of the fit up to the end of its range, a/D = 1. Above A/D 1 the factor is held at
+# its value there (Cd/Cd0 3.476) instead of extrapolating the fit.
+CHAPLIN_AD_MAX = 1.0
+
+
 def chaplin_amplification(ad: float) -> float:
-    """Chaplin et al. (2005, Eq. 4): Cd/Cd0 = 1 + 2.3 s + 1.7 s^2, s = (A/D)/sqrt(2)."""
-    s = ad / math.sqrt(2.0)
+    """Chaplin et al. (2005, Eq. 4) applied locally: Cd/Cd0 = 1 + 2.3 s + 1.7 s^2,
+    s = min(A/D, 1)/sqrt(2)."""
+    s = min(ad, CHAPLIN_AD_MAX) / math.sqrt(2.0)
     return 1.0 + 2.3 * s + 1.7 * s * s
+
+
+def chaplin_ad_rows() -> list[float]:
+    """The A/D rows of the table: 0 to 1 in steps of 0.1 (the solver holds the end row's values
+    above it)."""
+    return [0.1 * k for k in range(11)]
 
 
 # Coefficient sets on the cable: LINE TYPES Cl dF cF; VIV row (ClX, alpha, Chh); VIV AMPLITUDE
@@ -302,9 +319,9 @@ def deck(
             "--------------------- VIV AMPLITUDE ------------------------------------\n"
             "TypeName AD Cv CdAmp\n(-) (-) (-) (-)\n"
             + "".join(
-                f"{c} {0.1 * k:.2f} {s['cl'][0]} {chaplin_amplification(0.1 * k):.5f}\n"
+                f"{c} {ad:.2f} {s['cl'][0]} {chaplin_amplification(ad):.5f}\n"
                 for c in cable
-                for k in range(16)
+                for ad in chaplin_ad_rows()
             )
         )
     if s and s["damping"]:

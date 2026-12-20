@@ -52,7 +52,7 @@ power.
 
 | Set | Source | Values | Fitted to |
 | --- | --- | --- | --- |
-| `b1` | The generic set of the [Delta Flume case](../delta_flume/README.md) | C_l 0.8, f̂0 0.18 ± 0.08, C_D 1.2; in-line C_x 0.85, α 0.15 (Ulveseter et al. 2018, Table 3); `VIV AMPLITUDE` C_v 0.8 with the drag amplification of Chaplin et al. (2005, Eq. 4); `VIV DAMPING` `0 0 1` (the amplification on the in-line drag only) | nothing from the NDP tests: blind |
+| `b1` | The generic set of the [Delta Flume case](../delta_flume/README.md) | C_l 0.8, f̂0 0.18 ± 0.08, C_D 1.2; in-line C_x 0.85, α 0.15 (Ulveseter et al. 2018, Table 3); `VIV AMPLITUDE` C_v 0.8 with the drag amplification of Chaplin et al. (2005, Eq. 4), applied node by node at A/D 0–1 and held above; `VIV DAMPING` `0 0 1` (the amplification on the in-line drag only) | nothing from the NDP tests: blind |
 | `and24b` | Andersen et al. (2024b), Table 3, cross-flow average | C_v,y 1.28, f̂0,y 0.131, Δf̂y 0.066, C_D 1.16; Morison drag | the 22 sheared-flow tests of this riser: semi-blind here. Their in-line set (C_v,x 1.09, f̂0,x 0.321, Δf̂x 0.161) belongs to an independent in-line synchronisation, not CableDyn's `VIV` row, and is left out |
 | `uls19` | Ulveseter et al. (2019), Table 1 and Sec. 4.1 | C_D 1.2, C_v,y 0.85, f̂0 0.144 ± 0.064, in-line C_v,x 0.75, α 0.15, C_hh 1.5; Morison drag | these 22 uniform-flow tests ("a visual best fit with cross-flow strain measurements"): an implementation check |
 | `th16` | Thorsen et al. (2016), Fig. 7 and Eq. 1 | `VIV AMPLITUDE` with their fitted C_v(y0/D) (`thorsen2016_fig7_cv.csv`); `VIV DAMPING` `0.31 0.89 0`, their cross-flow damping without Morison's linear term; band 0.18 ± 0.08 for the 0.10–0.26 range of their Fig. 4; C_D 1.2 in line | these 22 uniform and the 22 sheared-flow tests: an implementation check. Their model is cross-flow only |
@@ -116,7 +116,7 @@ the r.m.s. log error is √(mean (ln ratio)²).
 | Set | Fitted to these tests | Strain ratio, median (range) | r.m.s. log error | U ≥ 0.5 m/s | f D/U, CF | σ/D, CF | σ/D, IL | Mean tension (kN) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Measured | | 1 | 0 | 0 | 0.143 | 0.436 | 0.149 | 4–6 |
-| `b1` | no | 1.26 (0.99–1.57) | 0.277 | 0.277 | 0.192 | 0.429 | 0.041 | 4.0–10.0 |
+| `b1` | no | 1.26 (1.00–1.57) | 0.281 | 0.282 | 0.186 | 0.431 | 0.037 | 4.0–10.0 |
 | `and24b` | sheared tests | 1.00 (0.67–1.27) | 0.186 | 0.181 | 0.134 | 0.687 | 0.088 | 4.0–7.5 |
 | `uls19` | yes | 0.89 (0.64–1.33) | **0.178** | **0.156** | **0.145** | 0.461 | **0.146** | 4.0–6.9 |
 | `th16` | yes | 1.40 (0.91–1.86) | 0.363 | 0.377 | 0.193 | 0.390 | 0.067 | 4.0–6.5 |
@@ -136,8 +136,9 @@ executable.
   uniform-flow strain as well as Thorsen et al.'s fit (0.186 against 0.187) at f D/U 0.134, but
   with σ/D 57 % high: a lower mode at a larger amplitude gives the same curvature.
 - **Blind:** the generic set gives σ/D within 2 % and the strain 26 % high in the median (r.m.s.
-  log error 0.277), and responds at f D/U 0.19, a third above the measured frequency. Its
-  amplified drag raises the mean tension to 10.0 kN at 2.4 m/s, above the reported 6 kN.
+  log error 0.281), and responds at f D/U 0.186, 30 % above the measured frequency (0.194 at half
+  the time step). Its amplified drag raises the mean tension to 10.0 kN at 2.4 m/s, above the
+  reported 6 kN.
 - **The damping form sets the frequency:** with Thorsen et al.'s curve and band, dropping
   Morison's linear cross-flow damping (`th16`, as they do) gives f D/U 0.193; keeping it
   (`th16c`) 0.153, consistent with the higher modes being less damped without it. `th16` also
@@ -154,7 +155,7 @@ executable.
   σ/D, a modal reconstruction of the vibration, could not show it, and whether the tests had
   one is not reported.
 - **Sensitivity to the water density:** with sea water (1025 kg/m³) the r.m.s. log errors from
-  0.5 m/s are 0.299 (`b1`), 0.181 (`and24b`), 0.154 (`uls19`), 0.434 (`th16`) and 0.353
+  0.5 m/s are 0.305 (`b1`), 0.181 (`and24b`), 0.154 (`uls19`), 0.434 (`th16`) and 0.353
   (`th16c`). The change of `th16` (0.377 to 0.434) shows how much the mode chosen at single
   speeds moves the statistic.
 
@@ -165,19 +166,20 @@ executable.
     0.8 % and σ/D by at most 3 % for `b1`, `and24b`, `th16` and `th16c`, at the same frequency
     within one bin; `uls19` moves by +1.9 % and +18.5 % in strain and responds at 5.60 Hz instead
     of 5.80 Hz with both (σ/D −2 %);
-  - at 2.4 m/s the response is not converged speed by speed: the strain moves by −14 % to +12 %
-    with half the time step and by +0.6 % to +20 % with 400 elements, and the dominant frequency
+  - at 2.4 m/s the response is not converged speed by speed: the strain moves by −14 % to +14 %
+    with half the time step and by +0.6 % to +30 % with 400 elements, and the dominant frequency
     moves by more than one bin in 7 of the 10 pairs;
   - 55 s runs (45 s of statistics) of `b1`, `and24b` and `th16c` at 2.4 m/s change the strain of
-    the 25 s runs by −0.3 %, −1.2 % and +12.5 %, and at 55 s half the time step and 400 elements
-    still move it by −0.7 % to +12 % and −7.8 % to +21 %: a longer window does not remove the
+    the 25 s runs by +0.9 %, −1.2 % and +12.5 %, and at 55 s half the time step and 400 elements
+    still move it by −0.7 % to +12 % and −7.8 % to +30 %: a longer window does not remove the
     spread. It comes from the mix of neighbouring high modes the response settles in, which a
     small change of the model moves; it is of the size of the speed-to-speed scatter of the
     ratios.
 - **The statistics over the 22 speeds hold:** the full sweep at half the time step gives
-  r.m.s. log errors of 0.280 (`b1`), 0.187 (`and24b`), 0.184 (`uls19`), 0.375 (`th16`) and
-  0.376 (`th16c`), f D/U within 0.001 and σ/D within 1.4 % of the record. Differences of a few
-  hundredths in the r.m.s. log error between sets are within this spread.
+  r.m.s. log errors of 0.277 (`b1`), 0.187 (`and24b`), 0.184 (`uls19`), 0.375 (`th16`) and
+  0.376 (`th16c`), and σ/D within 1.4 % of the record. f D/U stays within 0.001 for four sets;
+  `b1` moves from 0.186 to 0.194. Differences of a few hundredths in the r.m.s. log error between
+  sets are within this spread.
 
 ## Limitations
 

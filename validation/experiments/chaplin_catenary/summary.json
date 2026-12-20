@@ -169,15 +169,15 @@
       "f_span_spread_median": 0.0
     },
     "b1_m1.12_neg": {
-      "T_rms_rel_error": 0.301008,
-      "T_mean_rel_error": 0.277109,
+      "T_rms_rel_error": 0.318219,
+      "T_mean_rel_error": 0.291711,
       "T_points": 13,
-      "dT_rms_error_N": 3.88365,
-      "dT_mean_error_N": 1.95593,
-      "sd_T_ratio_median": 1.22063,
+      "dT_rms_error_N": 3.94105,
+      "dT_mean_error_N": 2.12981,
+      "sd_T_ratio_median": 1.1978,
       "sd_T_points": 11,
-      "psi_rms_error_deg": 14.7002,
-      "psi_mean_error_deg": 10.6771,
+      "psi_rms_error_deg": 14.7351,
+      "psi_mean_error_deg": 10.6503,
       "cd_eq9_model_median": 0.937718,
       "cd_eq9_measured_median": 1.83619,
       "f_mid_acc_peak_at_harmonic": 2,
@@ -216,24 +216,24 @@
       "f_span_spread_median": 0.0
     },
     "b1_m1.84_neg": {
-      "T_rms_rel_error": 0.24774,
-      "T_mean_rel_error": 0.17449,
+      "T_rms_rel_error": 0.23606,
+      "T_mean_rel_error": 0.172956,
       "T_points": 13,
-      "dT_rms_error_N": 13.745,
-      "dT_mean_error_N": -10.5128,
-      "sd_T_ratio_median": 1.20507,
+      "dT_rms_error_N": 13.4394,
+      "dT_mean_error_N": -10.6193,
+      "sd_T_ratio_median": 1.20106,
       "sd_T_points": 12,
-      "psi_rms_error_deg": 4.97044,
-      "psi_mean_error_deg": -2.68136,
-      "cd_eq9_model_median": 2.55351,
+      "psi_rms_error_deg": 5.17109,
+      "psi_mean_error_deg": -2.28899,
+      "cd_eq9_model_median": 2.55195,
       "cd_eq9_measured_median": 2.4706,
       "f_mid_acc_peak_at_harmonic": 0,
-      "f_mid_model_fd_over_U_median": 0.098,
+      "f_mid_model_fd_over_U_median": 0.102667,
       "f_mid_measured_fd_over_U_median": 0.0589018,
       "f_mid_measured_points": 25,
-      "f_mid_model_fd_over_Un_median": 0.165005,
+      "f_mid_model_fd_over_Un_median": 0.172631,
       "f_mid_measured_fd_over_Un_median": 0.119125,
-      "f_mid_ratio_to_nearest_measured_median": 1.45267,
+      "f_mid_ratio_to_nearest_measured_median": 1.52369,
       "f_mid_within_10pct": 3,
       "f_mid_points": 13,
       "f_span_spread_median": 0.0
@@ -698,30 +698,30 @@
     },
     "b1_m1.12_neg0.4_undamped": {
       "role": "no structural damping",
-      "mean_T": 0.0227695,
-      "sd_T": -0.0195736,
-      "AD_rms_max": 0.0863363,
-      "f_mid": 0.0
+      "mean_T": -0.0162698,
+      "sd_T": 0.0133576,
+      "AD_rms_max": -0.0028629,
+      "f_mid": -0.0769231
     },
     "b1_m1.12_neg0.4_frictionless": {
       "role": "frictionless floor",
-      "mean_T": 0.0342446,
-      "sd_T": 0.19911,
-      "AD_rms_max": 0.29079,
-      "f_mid": 0.2
+      "mean_T": 0.0247054,
+      "sd_T": 0.215046,
+      "AD_rms_max": 0.278245,
+      "f_mid": -0.153846
     },
     "b1_m1.12_neg0.8_undamped": {
       "role": "no structural damping",
-      "mean_T": 0.0554924,
-      "sd_T": 0.463296,
-      "AD_rms_max": 0.0195141,
+      "mean_T": -0.0317861,
+      "sd_T": 0.555956,
+      "AD_rms_max": -0.113219,
       "f_mid": 0.0
     },
     "b1_m1.12_neg0.8_frictionless": {
       "role": "frictionless floor",
-      "mean_T": -0.00972576,
-      "sd_T": -0.0398738,
-      "AD_rms_max": -0.0733204,
+      "mean_T": -0.0916754,
+      "sd_T": 0.0192539,
+      "AD_rms_max": -0.233071,
       "f_mid": 1.5
     },
     "b1_m1.12_neg1.2_undamped": {
@@ -733,9 +733,9 @@
     },
     "b1_m1.12_neg1.2_frictionless": {
       "role": "frictionless floor",
-      "mean_T": 0.00255669,
-      "sd_T": -0.000636848,
-      "AD_rms_max": -0.0119029,
+      "mean_T": 0.000506989,
+      "sd_T": 0.00751154,
+      "AD_rms_max": 0.0127449,
       "f_mid": 0.0
     },
     "b1_m1.84_pos0.4_undamped": {
@@ -802,31 +802,31 @@
     },
     "b1_m1.84_neg0.8_undamped": {
       "role": "no structural damping",
-      "mean_T": 0.154942,
-      "sd_T": 0.235442,
-      "AD_rms_max": -0.199025,
+      "mean_T": 0.116982,
+      "sd_T": 0.201833,
+      "AD_rms_max": 0.0877532,
       "f_mid": 0.0714286
     },
     "b1_m1.84_neg0.8_frictionless": {
       "role": "frictionless floor",
-      "mean_T": 0.281418,
-      "sd_T": 0.018263,
-      "AD_rms_max": -0.358921,
+      "mean_T": 0.267981,
+      "sd_T": -0.00618766,
+      "AD_rms_max": -0.303254,
       "f_mid": 0.107143
     },
     "b1_m1.84_neg1.2_undamped": {
       "role": "no structural damping",
-      "mean_T": -0.0075888,
-      "sd_T": 0.693758,
-      "AD_rms_max": -0.0498695,
-      "f_mid": 0.147059
+      "mean_T": 0.0284099,
+      "sd_T": -0.0627405,
+      "AD_rms_max": 0.0359392,
+      "f_mid": 0.030303
     },
     "b1_m1.84_neg1.2_frictionless": {
       "role": "frictionless floor",
-      "mean_T": -0.00248897,
-      "sd_T": 0.0651826,
-      "AD_rms_max": -0.00460963,
-      "f_mid": -0.0294118
+      "mean_T": -0.0140687,
+      "sd_T": 0.704138,
+      "AD_rms_max": -0.100856,
+      "f_mid": 0.181818
     },
     "wake_m1.12_pos0.4_undamped": {
       "role": "no structural damping",
@@ -1009,5 +1009,5 @@
       "f_mid": 0.0
     }
   },
-  "executable_sha256": "2cb307b11eab738867274a994d1364f75b9d79fd4562c00de82df59d946b7426"
+  "executable_sha256": "b25263380611a3358ace805ade03e36a4921aff1adf30731df4c4b6a7d9b0d95"
 }

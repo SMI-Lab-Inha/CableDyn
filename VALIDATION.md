@@ -86,10 +86,10 @@ article's methods, are compared in
 | **L3-D** | Chaplin Delta Flume riser in a stepped current, blind-trial cases 1–9, cross-flow and in-line VIV | measured dominant mode, peak cross-flow amplitude, mean in-line displacement, curvature standard deviations | mode right in 5/9, within one in 9/9; mean in-line within ±17% in 7/9 (−25% to +34%); cross-flow amplitude −45% to +4%; cross-flow curvature −39% to +26% | generic coefficient set, no fitted parameter | Pass measured |
 | **L3-W** | SJTU steel catenary riser in 0.2 m/s current, cross-flow VIV | measured r.m.s. strain (25 stations) and dominant frequency | frequency 0.992 vs 1.00 Hz; max r.m.s. strain +7.3%, station mean +3.6% (Thorsen et al. 2017: 1.02 Hz, −0.4%, −3.0%) | published coefficient set, no fitted parameter | Pass |
 | **L3-Wh** | SJTU steel catenary riser, heave-induced cross-flow VIV in still water (measured top motion, 5.96 s) | measured r.m.s. strain (25 stations, band-passed 0.67–50 Hz) and dominant frequency | no `VIV FRAME`: frequency 1.019 Hz vs close to 1 Hz; max r.m.s. strain +20.8%, station mean +33%, lower/upper half 1.71/0.93 (Thorsen et al. 2017: +5.6%, +8.7%, 1.44/0.71); `VIV FRAME` `Tf` 0.35–1 s: two branches, 1.01–1.02 Hz (max +7 to +13%) or 0.88–0.89 Hz (max −2.8 to −4.2%), `Tf` 0.5 s changes branch at dt/2 | published coefficient set, no fitted parameter; heave period about 6 VIV periods, below the `VIV FRAME` scale separation | Pass measured |
-| **L3-N** | NDP 38 m high-mode riser in uniform flow, 0.3–2.4 m/s (22 tests), cross-flow VIV | measured maximum r.m.s. cross-flow strain, dominant frequency, spatial-mean σ/D | strain r.m.s. log error: Ulveseter et al. (2019) set 0.178, Andersen et al. (2024b) 0.186, generic set 0.277, Thorsen et al. (2016) 0.363 (their own simulation 0.187); f D/U 0.145 / 0.134 / 0.192 / 0.193 vs 0.143 measured | generic set blind; the other sets fitted by their authors to NDP tests (implementation check) | Pass measured |
+| **L3-N** | NDP 38 m high-mode riser in uniform flow, 0.3–2.4 m/s (22 tests), cross-flow VIV | measured maximum r.m.s. cross-flow strain, dominant frequency, spatial-mean σ/D | strain r.m.s. log error: Ulveseter et al. (2019) set 0.178, Andersen et al. (2024b) 0.186, generic set 0.281, Thorsen et al. (2016) 0.363 (their own simulation 0.187); f D/U 0.145 / 0.134 / 0.186 / 0.193 vs 0.143 measured | generic set blind; the other sets fitted by their authors to NDP tests (implementation check) | Pass measured |
 | **L3-F** | FLOTANT OD 48 mm power-cable specimen with a 200 kg clump, tow tests at 0.025–1.0 m/s (40 tests), cross-flow and in-line VIV | measured A/D_rms (σ/OD) at 1/2L, 3/4L and L (de Wilde et al. 2021, App. 3) | CF r.m.s. log error (Ur ≥ 3): Ulveseter et al. (2019) set 0.731, generic set 0.594, wake oscillator 1.208; first peak at 1/2L 0.755 / 0.483 / 0.296 vs 0.776 measured; release Ur 7.06 / 5.89 / 5.30 vs 5.88 | published VIV sets, none fitted to these tests; structure identified from the specimen's in-air and in-water RAOs | Pass measured |
 | **L3-O** | SJTU 4 m flexible cylinder moved harmonically through still water, KC 178 at U_R,max 4, 6.5 and 7.9, cross-flow VIV | measured A/D on the acceleration and deceleration paths at mid-span (Fu et al. 2014, Figs. 15–17); lock-in shares 17/34/50 % | A/D r.m.s. error: wake oscillator 0.088 / 0.177 / 0.132, generic set 0.138 / 0.339 / 0.345, Ulveseter et al. (2019) set 0.079 / 0.340 / 0.338; largest A/D at U_R,max 4: 0.280 / 0.472 / 0.124 vs 0.286; at 6.5 and 7.9 every set holds the lock-in while the flow slows: mean deceleration-acceleration gap 0.25–0.50 vs 0.09–0.12 measured | published VIV sets, none fitted to these tests; `VIV FRAME` Tf 0.2 s (sensitivity none, 0.1, 0.3 s) | Pass measured |
-| **L3-K** | Southampton untensioned catenary riser with high curvature and floor touchdown, two mass ratios, current of 0.2–1.4 m/s in both directions (13 speeds each), cross-flow VIV | measured mean top tension and its standard deviation, cross-flow spectral peak frequencies, inclination of the straight part (Chaplin & King 2018, Figs. 9, 10, 12, 13, 15) | frequency uniform along the span in positive current (26/26 runs generic set, 22 wake oscillator, 20 Ulveseter et al. 2019) at f d/U 0.138 / 0.17 / 0.121 vs 0.111 measured; light-riser tension in positive current r.m.s. 9.8% with drag amplification (generic set), 17.8–24.5% without; heavy-riser straight-part inclination 5.0° r.m.s. (implied C_d 2.55 vs 2.47); still-water top tension 81.2 vs 59.1 N (m* 1.84) | published VIV sets, none fitted to these tests; floor friction and damping assumed, with sensitivity runs | Pass measured |
+| **L3-K** | Southampton untensioned catenary riser with high curvature and floor touchdown, two mass ratios, current of 0.2–1.4 m/s in both directions (13 speeds each), cross-flow VIV | measured mean top tension and its standard deviation, cross-flow spectral peak frequencies, inclination of the straight part (Chaplin & King 2018, Figs. 9, 10, 12, 13, 15) | frequency uniform along the span in positive current (26/26 runs generic set, 22 wake oscillator, 20 Ulveseter et al. 2019) at f d/U 0.138 / 0.17 / 0.121 vs 0.111 measured; light-riser tension in positive current r.m.s. 9.8% with drag amplification (generic set), 17.8–24.5% without; heavy-riser straight-part inclination 5.2° r.m.s. (implied C_d 2.55 vs 2.47); still-water top tension 81.2 vs 59.1 N (m* 1.84) | published VIV sets, none fitted to these tests; floor friction and damping assumed, with sensitivity runs | Pass measured |
 | **L-fig** | Along-arc curvature overlay (CableDyn / OrcaFlex / MoorDyn-F ±4×) | 3-code committed record | CableDyn peak 0.11% from OrcaFlex | <0.5% | Pass |
 | **L4-1** | Coupled platform + mooring | synthetic reference | bit-for-bit | — | Pass |
 | **L4-1b** | VolturnUS-S coupled platform + power cable | OpenFAST v5.0.0 (CompMooring 5 vs 3) | platform DOFs <0.6% (3-seed DLC-1.1); fairlead and anchor <0.001% static | <3% platform | Pass |
@@ -353,7 +353,8 @@ the tow tests it predicts). Inputs, reduction scripts, results, and source prove
   the nine blind-trial cases, the lower 5.94 m of the L3-C riser in 0.16–0.95 m/s, with the top
   spring in series and the measured mean top tension set statically. One generic set for all
   cases: cross-flow lift 0.8 (f̂0 0.18 ± 0.08), in-line C_x 0.85, α 0.15, C_D 1.2, and the drag
-  amplification of Chaplin et al. (2005a, Eq. 4) on the in-line drag alone (`VIV AMPLITUDE` with
+  amplification of Chaplin et al. (2005a, Eq. 4), applied node by node up to A/D 1 and held above,
+  on the in-line drag alone (`VIV AMPLITUDE` with
   `VIV DAMPING 0 0 1`). Against the experimenters' processed results, read from the vector
   graphics of their blind-trial presentation: the dominant cross-flow mode is right in 5 of 9
   cases and within one in the rest; the largest mean in-line displacement is within ±17% in 7 of
@@ -415,16 +416,16 @@ the tow tests it predicts). Inputs, reduction scripts, results, and source prove
     synchronisation, in-line and higher-harmonic forces;
   - the cross-flow average Andersen et al. (2024b) fitted to the sheared-flow tests gives 0.186 at
     f D/U 0.134, with σ/D 57% high;
-  - the generic set, blind, gives 0.277 with σ/D within 2%, at f D/U 0.192;
+  - the generic set, blind, gives 0.281 with σ/D within 2%, at f D/U 0.186;
   - Thorsen et al.'s own fitted curve and damping give 0.363 at f D/U 0.193; keeping Morison's
     linear cross-flow damping moves the frequency to 0.153.
 
   At single speeds the response converges at 1.0 m/s for four of the five sets (half the time
   step and 400 elements move the strain by at most 0.8%; 18.5% for the fifth) but not at 2.4 m/s,
-  where the mix of neighbouring high modes moves the strain by up to 20%. The statistics over
-  the 22 speeds hold: the full sweep at half the time step gives r.m.s. log errors 0.280, 0.187,
-  0.184 and 0.375 for the generic, Andersen, Ulveseter and Thorsen sets, f D/U within 0.001 and
-  σ/D within 1.4%.
+  where the mix of neighbouring high modes moves the strain by up to 30%. The statistics over
+  the 22 speeds hold: the full sweep at half the time step gives r.m.s. log errors 0.277, 0.187,
+  0.184 and 0.375 for the generic, Andersen, Ulveseter and Thorsen sets, σ/D within 1.4% and
+  f D/U within 0.001, except the generic set's (0.186 to 0.194).
 
 - **L3-F FLOTANT power-cable specimen, cross-flow and in-line VIV in tow tests**
   ([de Wilde et al., 2021](https://cabledyn.readthedocs.io/en/latest/references.html#ref-dewilde2021)):
@@ -494,13 +495,13 @@ the tow tests it predicts). Inputs, reduction scripts, results, and source prove
     Eq. 4): the light riser's tension in positive current within 9.8% r.m.s. and a rise to
     1.4 m/s of 88.8 N against 88.6 N measured (49.8 N without VIV, 60.1 and 51.4 N with the two
     sets that keep C_d 1.2); the heavy riser's straight-line inclination in negative current
-    within 5.0° r.m.s., implying C_d 2.55 through the article's Eq. 9 against 2.47 measured.
+    within 5.2° r.m.s., implying C_d 2.55 through the article's Eq. 9 against 2.47 measured.
 
   With the article's length, span and weights the heavy riser's still-water top tension is
   81.2 N against 59.1 and 61.8 N measured (light 15.1 against 13.4 and 11.5 N), a geometry the
   article's numbers do not close, so the tension is also compared as its increment from still
   water. Half the time step and twice the elements change the mean tension by at most 5.3% and
-  2.9%; without structural damping or floor friction the mean tension moves by up to 15% and
+  2.9%; without structural damping or floor friction the mean tension moves by up to 14% and
   40% and its standard deviation by up to +296% and +412%. The default run reproduces the
   committed record byte for byte.
 

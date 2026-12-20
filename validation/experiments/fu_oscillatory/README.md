@@ -41,7 +41,7 @@ The sets of the FLOTANT and NDP cases, none fitted to these tests:
   Chh 1.5), fitted by them to the NDP riser;
 - **b1:** the generic set of the Delta Flume case (Cl 0.8, cF 0.18, dF 0.08; ClX 0.85, alpha 0.15,
   Ulveseter et al. 2018, Table 3; VIV AMPLITUDE with the drag amplification of Chaplin et al. 2005,
-  Eq. 4; VIV DAMPING 0 0 1);
+  Eq. 4, applied node by node at A/D 0–1 and held above; VIV DAMPING 0 0 1);
 - **wake:** the wake oscillator of Facchinetti et al. (2004) (CL0 0.3, St 0.2, eps 0.3, A 12),
   cross-flow only.
 
