@@ -13,7 +13,7 @@
   "assumptions": "fresh water 1000 kg/m^3; the cylinder 2 m below the surface (not stated) in 4 m of water; pinned ends (universal joints); C_d 1.2 and C_a 1; no structural damping (not reported); CF4 at mid-span (the fourth of seven stations at 0.5 m spacing); a one-period cosine ramp of the motion; the measured A/D, reconstructed by the article from strain with constant-tension modes, compared with the model's displacement",
   "coefficients": {
     "uls19": "Ulveseter et al. (2019), Table 1, fitted by them to the NDP riser in uniform flow (Sec. 4.1, Chh 1.5): Cd 1.2, CM 2, Cl 0.85, cF 0.144, dF 0.064; VIV ClX 0.75, alpha 0.15, Chh 1.5; blind here",
-    "b1": "the generic set of the Delta Flume case, nothing fitted to these tests: Cl 0.8, cF 0.18, dF 0.08, Cd 1.2; VIV ClX 0.85, alpha 0.15 (Ulveseter et al. 2018, Table 3); VIV AMPLITUDE Cv 0.8 with CdAmp = 1 + 2.3 s + 1.7 s^2, s = (A/D)/sqrt(2), at A/D 0-1.5 (Chaplin et al. 2005, Eq. 4); VIV DAMPING 0 0 1",
+    "b1": "the generic set of the Delta Flume case, nothing fitted to these tests: Cl 0.8, cF 0.18, dF 0.08, Cd 1.2; VIV ClX 0.85, alpha 0.15 (Ulveseter et al. 2018, Table 3); VIV AMPLITUDE Cv 0.8 with CdAmp = 1 + 2.3 s + 1.7 s^2, s = (A/D)/sqrt(2), applied node by node at A/D 0-1 and held above (Chaplin et al. 2005, Eq. 4); VIV DAMPING 0 0 1",
     "wake": "Facchinetti et al. (2004): WAKE OSCILLATOR CL0 0.3, St 0.2, eps 0.3, A 12, LINE TYPES Cl 0, Cd 1.2; cross-flow only",
     "viv_frame": "VIV FRAME Tf 0.2 s on every set in the primary runs (the cylinder moves through still water); none, 0.1 and 0.3 s as sensitivity"
   },

@@ -29,7 +29,7 @@ In short:
   riser's tension in positive current is within 9.8 % r.m.s. and rises by 88.8 N to 1.4 m/s
   against 88.6 N measured; with C_d 1.2 it rises by 49.8 N without VIV and by 60.1 and 51.4 N
   with the two sets that keep C_d. The same set gives the heavy riser's straight-line inclination
-  in negative current to 5.0° r.m.s. (the drag coefficient it implies by the article's Eq. 9,
+  in negative current to 5.2° r.m.s. (the drag coefficient it implies by the article's Eq. 9,
   2.55, against 2.47 measured), and overshoots its tension rise above 1.2 m/s.
 - **The still-water tension of the heavy riser is 37 % above the measured one** (81.2 against
   59.1 N; light riser 15.1 against 13.4 N) with the article's length, span and weights, a
@@ -198,7 +198,7 @@ deviations (CableDyn over measured, where the error bar was read):
 | --- | --- | --- | --- | --- |
 | `none` (C_d 1.2) | 0.245; 19.6 N | 0.135; 18.4 N | 0.365; 11.5 N | 0.385; 22.8 N |
 | `uls19` | 0.178; 14.5 N; sd 0.81 | 0.150; 12.2 N; sd 1.14 | 0.322; 6.9 N; sd 1.43 | 0.296; 14.3 N; sd 1.61 |
-| `b1` | **0.098; 1.8 N**; sd 0.59 | 0.238; **4.9 N**; sd 0.69 | 0.301; **3.9 N**; sd 1.22 | 0.248; 13.7 N; sd 1.21 |
+| `b1` | **0.098; 1.8 N**; sd 0.59 | 0.238; **4.9 N**; sd 0.69 | 0.318; **3.9 N**; sd 1.20 | 0.236; 13.4 N; sd 1.20 |
 | `wake` | 0.234; 18.8 N; sd 0.19 | 0.139; 17.7 N; sd 0.42 | 0.351; 10.5 N; sd 0.42 | 0.316; 16.4 N; sd 0.76 |
 
 Tension at 1.4 m/s (N; the increment from still water in brackets):
@@ -208,7 +208,7 @@ Tension at 1.4 m/s (N; the increment from still water in brackets):
 | Measured | 102.0 (+88.6) | 154.9 (+95.8) | 58.3 (+46.8) | 49.5 (−12.3) |
 | `none` | 64.9 (+49.8) | 145.6 (+64.4) | 39.7 (+24.6) | 41.9 (−39.3) |
 | `uls19` | 75.2 (+60.1) | 158.5 (+77.3) | 48.2 (+33.1) | 50.8 (−30.4) |
-| `b1` | 103.8 (+88.8) | 188.8 (+107.6) | 70.7 (+55.7) | 68.4 (−12.8) |
+| `b1` | 103.8 (+88.8) | 188.8 (+107.6) | 70.7 (+55.7) | 68.5 (−12.7) |
 | `wake` | 66.5 (+51.4) | 146.4 (+65.2) | 41.5 (+26.4) | 49.7 (−31.5) |
 
 - **Positive current:** the tension rises with the drag on the suspended part. Only the generic
@@ -221,8 +221,8 @@ Tension at 1.4 m/s (N; the increment from still water in brackets):
 - **Negative current:** the heavy riser's tension falls from the still-water value as the drag
   lifts it into a straight line whose top tension the article puts at W h (41.8 N): measured
   59 → 40 N at 0.2-0.65 m/s, then 41-49 N to 1.4 m/s. Every set reproduces the fall, at higher
-  speeds: the generic set reaches 40 N at 0.7 m/s, Ulveseter et al.'s and the wake oscillator
-  near 0.9 m/s. Above 1.2 m/s the generic set rises to 68 N where the measured stays below
+  speeds: the generic set falls below 40 N at 0.8 m/s, Ulveseter et al.'s and the wake oscillator
+  near 0.9 m/s. Above 1.2 m/s the generic set rises to 68.5 N where the measured stays below
   50 N. The light riser lifts off the floor entirely from 0.5-0.6 m/s in the model, as measured
   (lifted at 0.6 m/s, Sec. 4.2); its tension rise to 1.4 m/s is 55.7 N with the generic set
   against 46.8 N measured, 33.1 N with Ulveseter et al.'s.
@@ -238,7 +238,7 @@ and the median ratio of CableDyn's frequency to the nearest measured point at th
 | --- | --- | --- | --- | --- |
 | Measured, m* 1.12 / 1.84 | 0.111 / 0.113 | 0.090 / 0.102 | 0.064 / 0.061 | uniform (Fig. 7) |
 | `uls19` | 0.121; ratio 1.11 / 1.07 | 0.121; 1.37 / 1.08 | 0.090 / 0.103; 1.47 / 1.32 | 20 of 26 / 12 of 26 |
-| `b1` | 0.138; 1.24 / 1.25 | 0.138; 1.52 / 1.28 | 0.128 / 0.098; 1.84 / 1.45 | 26 of 26 / 15 of 26 |
+| `b1` | 0.138; 1.24 / 1.25 | 0.138; 1.52 / 1.28 | 0.128 / 0.103; 1.84 / 1.52 | 26 of 26 / 16 of 26 |
 | `wake` | 0.173 / 0.168; 1.31 / 1.40 | 0.168; 1.83 / 1.47 | 0.074 / 0.128; 0.98 / 2.03 | 22 of 26 / 22 of 26 |
 
 Uniform: the spread of the frequency over the suspended stations under water within 10 % of its
@@ -288,7 +288,7 @@ coefficient the inclination implies by Eq. 9 (measured: 1.84 for m* 1.12 and 2.4
 | --- | --- | --- |
 | `none` (C_d 1.2) | 18.6°; C_d 0.80 | 10.1°; C_d 1.33 |
 | `uls19` | 15.0°; 0.90 | 10.1°; 1.36 |
-| `b1` | 14.7°; 0.94 | **5.0°; 2.55** |
+| `b1` | 14.7°; 0.94 | **5.2°; 2.55** |
 | `wake` | 15.7°; 0.92 | 10.3°; 1.36 |
 
 - For the heavy riser the generic set's drag amplification gives the measured inclination and
@@ -307,10 +307,10 @@ coefficient the inclination implies by Eq. 9 (measured: 1.84 for m* 1.12 and 2.4
   tension by at most 2.9 %, its standard deviation by at most 17 % (`uls19`, light, −1.2 m/s)
   and the frequency by at most one bin.
 - **Without structural damping** (36 runs at 0.4, 0.8 and 1.2 m/s): the mean tension changes by
-  −1.3 to +15.5 % (above 5 % in five runs, all in negative current); the standard deviation of
+  −3.2 to +14.1 % (above 5 % in four runs, all in negative current); the standard deviation of
   the tension by up to +296 % (the wake oscillator, light, +0.8 m/s), so the 3 % damping
-  matters for the fluctuation and not for the mean; 12 of the 54 compared frequencies change.
-- **Frictionless floor** (36 runs): the mean tension changes by −3 to +40 % (above 5 % in five
+  matters for the fluctuation and not for the mean; 13 of the 54 compared frequencies change.
+- **Frictionless floor** (36 runs): the mean tension changes by −9 to +40 % (above 5 % in six
   runs, the largest the wake oscillator, light, −0.4 m/s, where the riser lifts off); the
   standard deviation by up to +412 %, the laid part sliding sideways; 34 of the 54 frequencies
   change, by −15 % to +150 %. The friction coefficient, not given, is the largest modelling

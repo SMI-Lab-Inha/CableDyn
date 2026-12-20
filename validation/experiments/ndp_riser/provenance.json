@@ -14,14 +14,14 @@
   "extraction": "Thorsen et al. (2016) Figs. 7 and 8 are vector graphics: extract_thorsen2016.py maps the plotted coordinates through the plot frames (axis ends at the tick labels: 0-2.5 m/s and 0-5e-4 for Fig. 8a; y0/D 0-1 and Cv 0-1.5 for Fig. 7); 22 points per series. Trim et al. (2005) Figs. 16 and 18 are raster images with overlapping markers: read by eye on 4x enlarged crops with a guide at every speed and every 0.01 / 1 Hz, drawn by digitise_trim2005.py after calibrating the axes on the panel frames and grid lines; +-0.01 in sigma/D (about +-0.02 where neighbouring markers overlap), +-0.3 Hz (+-0.5 Hz for CF at 2.0 m/s)",
   "assumptions": "fresh water 1000 kg/m^3 (the mass ratio 1.62 implies 1006 kg/m^3); the rig as an axial spring in series with the riser, T0 4 kN in still water, k_ax 3.5 kN/m derived from the reported 4-6 kN range with Morison drag at Cd 1.2 at 2.4 m/s (not tuned to the response); the riser 5 m below the surface in 10 m of water (not given; the current is uniform); Ca 1; VIVrmsWindow 0.5 s",
   "coefficients": {
-    "b1": "the generic set of the Delta Flume case, nothing fitted to the NDP tests: Cl 0.8, cF 0.18, dF 0.08, Cd 1.2; VIV ClX 0.85, alpha 0.15 (Ulveseter et al. 2018, Table 3); VIV AMPLITUDE Cv 0.8 with CdAmp = 1 + 2.3 s + 1.7 s^2, s = (A/D)/sqrt(2), at A/D 0-1.5 (Chaplin et al. 2005, Eq. 4); VIV DAMPING 0 0 1",
+    "b1": "the generic set of the Delta Flume case, nothing fitted to the NDP tests: Cl 0.8, cF 0.18, dF 0.08, Cd 1.2; VIV ClX 0.85, alpha 0.15 (Ulveseter et al. 2018, Table 3); VIV AMPLITUDE Cv 0.8 with CdAmp = 1 + 2.3 s + 1.7 s^2, s = (A/D)/sqrt(2), applied node by node at A/D 0-1 and held above (Chaplin et al. 2005, Eq. 4); VIV DAMPING 0 0 1",
     "and24b": "Andersen et al. (2024b), Table 3, cross-flow average of the per-case optima for the 22 sheared-flow NDP tests: Cl 1.28, cF 0.131, dF 0.066, Cd 1.16, Ca 1.0; their in-line set (Cv,x 1.09, f0,x 0.321, df,x 0.161) left out",
     "uls19": "Ulveseter et al. (2019), Table 1, fitted by them to these uniform-flow tests (Sec. 4.1): Cd 1.2, CM 2, Cl 0.85, cF 0.144, dF 0.064; VIV ClX 0.75, alpha 0.15, Chh 1.5",
     "th16": "Thorsen et al. (2016), fitted by them to the 22 uniform and 22 sheared NDP tests: VIV AMPLITUDE with the Fig. 7 Cv curve (thorsen2016_fig7_cv.csv), VIV DAMPING 0.31 0.89 0 (Eq. 1), band 0.18 +- 0.08 for the 0.10-0.26 range of Fig. 4; Cd 1.2",
     "th16c": "th16 with VIV DAMPING 0.31 0.89 1 (Morison's linear cross-flow damping kept): a variant"
   },
-  "CableDyn_commit": "041337e (dev) with the mid-point VIV phase update (fix/viv-coupled-order)",
-  "validation_date": "2026-11-16",
+  "CableDyn_commit": "003a347 (fix/chaplin-drag-amplification)",
+  "validation_date": "2026-12-20",
   "executable_name": "cabledyn.exe",
   "executable_sha256": "see summary.json",
   "compiler": "GNU Fortran 16.2.0",
@@ -32,20 +32,20 @@
   "tmax_s": 25.0,
   "statistics_after_s": 10.0,
   "sensitivity": {
-    "note": "fundamental strain [-], dominant CF frequency [Hz], spatial-mean CF sigma/D and mean tension [N] at the given speeds, against response_comparison.csv; tmax_55: 55 s runs, statistics over 45 s",
+    "note": "fundamental strain [-], dominant CF frequency [Hz], spatial-mean CF sigma/D and mean tension [N] at the given speeds, against response_comparison.csv; tmax_55: 55 s runs, statistics over 45 s; the b1 blocks were rerun on 2026-12-19 with the drag amplification held above A/D 1 and the executable of summary.json; the other sets' blocks are those of the previous record, whose inputs the change does not touch",
     "dt_0p0005": {
       "b1": {
         "1.0": {
-          "strain_fund": 0.00014618,
+          "strain_fund": 0.00014613,
           "f_cf_hz": 7.133,
           "sigma_D_cf": 0.428,
           "mean_tension_N": 4840.0
         },
         "2.4": {
-          "strain_fund": 0.00037938,
-          "f_cf_hz": 17.4,
-          "sigma_D_cf": 0.412,
-          "mean_tension_N": 9920.0
+          "strain_fund": 0.00037956,
+          "f_cf_hz": 17.467,
+          "sigma_D_cf": 0.417,
+          "mean_tension_N": 10007.0
         }
       },
       "and24b": {
@@ -108,16 +108,16 @@
     "segments_400": {
       "b1": {
         "1.0": {
-          "strain_fund": 0.00014702,
+          "strain_fund": 0.00014649,
           "f_cf_hz": 7.133,
           "sigma_D_cf": 0.424,
-          "mean_tension_N": 4845.0
+          "mean_tension_N": 4841.0
         },
         "2.4": {
-          "strain_fund": 0.00040835,
-          "f_cf_hz": 18.333,
-          "sigma_D_cf": 0.399,
-          "mean_tension_N": 9869.0
+          "strain_fund": 0.00043251,
+          "f_cf_hz": 18.4,
+          "sigma_D_cf": 0.385,
+          "mean_tension_N": 9800.0
         }
       },
       "and24b": {
@@ -180,10 +180,10 @@
     "tmax_55": {
       "b1": {
         "2.4": {
-          "strain_fund": 0.0003392,
+          "strain_fund": 0.00033698,
           "f_cf_hz": 15.578,
           "sigma_D_cf": 0.423,
-          "mean_tension_N": 10004.0
+          "mean_tension_N": 9970.0
         }
       },
       "and24b": {
@@ -206,10 +206,10 @@
     "tmax_55_dt_0p0005": {
       "b1": {
         "2.4": {
-          "strain_fund": 0.00037913,
-          "f_cf_hz": 15.578,
-          "sigma_D_cf": 0.413,
-          "mean_tension_N": 9931.0
+          "strain_fund": 0.00037832,
+          "f_cf_hz": 17.4,
+          "sigma_D_cf": 0.412,
+          "mean_tension_N": 9916.0
         }
       },
       "and24b": {
@@ -232,10 +232,10 @@
     "tmax_55_segments_400": {
       "b1": {
         "2.4": {
-          "strain_fund": 0.00041136,
-          "f_cf_hz": 18.356,
-          "sigma_D_cf": 0.395,
-          "mean_tension_N": 9824.0
+          "strain_fund": 0.00043945,
+          "f_cf_hz": 18.4,
+          "sigma_D_cf": 0.382,
+          "mean_tension_N": 9774.0
         }
       },
       "and24b": {
@@ -257,12 +257,12 @@
     },
     "full_sweep_dt_0p0005": {
       "b1": {
-        "strain_fund_ratio_median": 1.2537,
-        "strain_fund_rms_log_error": 0.2802,
-        "strain_fund_rms_log_error_U_ge_0p5": 0.2809,
-        "fD_U_cf_mean_at_fig18_speeds": 0.191,
-        "sigma_D_cf_mean": 0.4307,
-        "sigma_D_il_mean": 0.0407
+        "strain_fund_ratio_median": 1.2812,
+        "strain_fund_rms_log_error": 0.2769,
+        "strain_fund_rms_log_error_U_ge_0p5": 0.2774,
+        "fD_U_cf_mean_at_fig18_speeds": 0.1935,
+        "sigma_D_cf_mean": 0.429,
+        "sigma_D_il_mean": 0.0429
       },
       "and24b": {
         "strain_fund_ratio_median": 1.0032,
@@ -298,7 +298,7 @@
       }
     },
     "water_1025_U_ge_0p5_rms_log_error": {
-      "b1": 0.299,
+      "b1": 0.305,
       "and24b": 0.181,
       "uls19": 0.154,
       "th16": 0.434,

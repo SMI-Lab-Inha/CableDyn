@@ -34,27 +34,27 @@
         2.3,
         2.4
       ],
-      "strain_fund_ratio_median": 1.2571062159593067,
+      "strain_fund_ratio_median": 1.2646018254965707,
       "strain_fund_ratio_range": [
-        0.9877067373166128,
-        1.5665480591009866
+        0.9953281463116364,
+        1.5669870751298598
       ],
-      "strain_fund_rms_log_error": 0.2766299415215297,
-      "strain_fund_rms_log_error_U_ge_0p5": 0.27737960253468885,
+      "strain_fund_rms_log_error": 0.2809675710394089,
+      "strain_fund_rms_log_error_U_ge_0p5": 0.28212299502695226,
       "thorsen2016_sim_rms_log_error_same_speeds": 0.18701650558341884,
       "thorsen2016_sim_rms_log_error_U_ge_0p5": 0.1816450776805147,
-      "strain_total_ratio_median": 1.0584269733357312,
-      "strain_total_rms_log_error": 0.1766799559913615,
-      "fD_U_cf_mean_at_fig18_speeds": 0.19182000000000002,
+      "strain_total_ratio_median": 1.0664408249075468,
+      "strain_total_rms_log_error": 0.17721260444209302,
+      "fD_U_cf_mean_at_fig18_speeds": 0.18614999999999998,
       "fD_U_cf_measured_mean_at_fig18_speeds": 0.14269500000000002,
-      "fD_U_cf_mean_all_speeds": 0.18685691678791969,
-      "sigma_D_cf_mean": 0.4290083586999797,
+      "fD_U_cf_mean_all_speeds": 0.18588385213933753,
+      "sigma_D_cf_mean": 0.4305951408995192,
       "sigma_D_cf_measured_mean": 0.4364545454545455,
-      "sigma_D_il_mean": 0.04052171870161913,
+      "sigma_D_il_mean": 0.036708091349995545,
       "sigma_D_il_measured_mean": 0.14945454545454542,
       "mean_tension_N_range": [
         4017,
-        9981
+        9971
       ]
     },
     "and24b": {
@@ -258,5 +258,5 @@
       ]
     }
   },
-  "executable_sha256": "6dd528518f28d78a7c9d19319939f2ce8d0590ca0103fb67c389d92ab0c20b0c"
+  "executable_sha256": "b25263380611a3358ace805ade03e36a4921aff1adf30731df4c4b6a7d9b0d95"
 }
