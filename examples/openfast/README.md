@@ -153,9 +153,10 @@ takes about 60 s.
   1.0 MN the cable lets go of the platform and falls. It does not fire in this run.
 - `frictionMu` holds the cable and the chains on the seabed, the broken chain included.
 - In the same sea the platform drifts down-wave towards the seabed end of the cable (`PtfmSurge`
-  147 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.7 and
-  13.6 kN, while the curvature at its sag bend rises from 0.07 to 0.20 1/m. The `LIMITS` row reports
-  at the end of the run when the bend radius fell below 6 m and how small it became.
+  146 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.0 and
+  13.6 kN, while the curvature at its sag bend rises from 0.09 to at most 0.32 1/m. The `LIMITS` row
+  reports it at the end of the run: the bend radius fell below 6 m first at t = 156 s, 72 m from the
+  hang-off, and was smallest, 3.1 m, at t = 219 s.
 - A cable that leads the other way is drawn taut instead and, without the second row, holds the
   platform like a mooring line, whatever its tension.
 - Set `WaterKin SEASTATE_SPECTRAL` when the platform may drift out of the `SeaState` grid: the waves
