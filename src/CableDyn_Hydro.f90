@@ -100,6 +100,7 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     REAL(wp) :: curr_ss_v, curr_ns_v
+    LOGICAL :: has_ns
 
     velocity = CD_ZERO
     ErrStat = CD_HYDRO_OK
@@ -117,13 +118,16 @@ CONTAINS
     CASE (0)
       RETURN
     CASE (1)
-      IF (curr_ns_ref <= CD_ZERO) THEN
+      ! SeaState asks for a reference depth only with a near-surface current
+      has_ns = ABS(curr_ns_v0) > CD_ZERO
+      IF (has_ns .AND. curr_ns_ref <= CD_ZERO) THEN
         CALL fail(ErrStat, ErrMsg, 'SeaState near-surface current reference depth must be positive')
         RETURN
       END IF
       IF (z < -depth .OR. z > CD_ZERO) RETURN
       curr_ss_v = curr_ss_v0*((z + depth)/depth)**(CD_ONE/7.0_wp)
-      curr_ns_v = MAX(curr_ns_v0*((z + curr_ns_ref)/curr_ns_ref), CD_ZERO)
+      curr_ns_v = CD_ZERO
+      IF (has_ns) curr_ns_v = MAX(curr_ns_v0*((z + curr_ns_ref)/curr_ns_ref), CD_ZERO)
       velocity(1) = curr_di_v*COS(curr_di_dir*DEG2RAD) + &
                     curr_ss_v*COS(curr_ss_dir*DEG2RAD) + curr_ns_v*COS(curr_ns_dir*DEG2RAD)
       velocity(2) = curr_di_v*SIN(curr_di_dir*DEG2RAD) + &

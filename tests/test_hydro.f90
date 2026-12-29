@@ -553,6 +553,15 @@ CONTAINS
     CALL CD_SeaState_Steady_Current(-10.0_wp, 100.0_wp, 2, 1.0_wp, 0.0_wp, &
                                     20.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, velocity, es, em)
     CALL require(es == CD_HYDRO_BADINPUT, 'seastate-current:user-profile-fails-closed')
+    ! no near-surface current: its reference depth is not used and may be 0, as in SeaState
+    CALL CD_SeaState_Steady_Current(-10.0_wp, 100.0_wp, 1, 1.4_wp, 0.0_wp, &
+                                    0.0_wp, 0.0_wp, 90.0_wp, 0.2_wp, 180.0_wp, velocity, es, em)
+    CALL require(es == CD_HYDRO_OK, 'seastate-current:zero-reference-depth-without-near-surface-current')
+    CALL check_vec(velocity, [want_ss - 0.2_wp, 0.0_wp, 0.0_wp], &
+                   2.0e-14_wp, 'seastate-current:no-near-surface-current')
+    CALL CD_SeaState_Steady_Current(-10.0_wp, 100.0_wp, 1, 1.4_wp, 0.0_wp, &
+                                    0.0_wp, 0.6_wp, 90.0_wp, 0.2_wp, 180.0_wp, velocity, es, em)
+    CALL require(es == CD_HYDRO_BADINPUT, 'seastate-current:near-surface-current-needs-reference-depth')
   END SUBROUTINE test_seastate_steady_current
 
   SUBROUTINE test_airy_wave()
