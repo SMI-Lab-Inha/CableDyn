@@ -59,7 +59,8 @@ MODULE CableDyn_OpenFAST_Aggregate
                                           CD_HFMF_End, CD_HFMF_OK, CD_HFMF_BADINPUT, &
                                           CD_HFMF_Snapshot, CD_HFMF_Restore, &
                                           CD_HFMF_Set_Held_Fluid, CD_HFMF_NNodes, CD_HFMF_GetNodePositions, &
-                                          CD_HFMF_Set_SegmentLength, CD_HFMF_Refresh_Acceleration
+                                          CD_HFMF_Set_SegmentLength, CD_HFMF_Refresh_Acceleration, &
+                                          CD_HFMF_End_Released
   USE CableDyn_HermiteCableDynamic, ONLY: CD_HermiteCable_Dyn_Profile_Enabled, CD_HermiteCableControlSaveType, &
                                           CD_HermiteCable_Dyn_Save_Control, CD_HermiteCable_Dyn_Restore_Control, &
                                           CD_HCDYN_OK
@@ -69,7 +70,9 @@ MODULE CableDyn_OpenFAST_Aggregate
                                  CD_ChannelRow, CD_Channel_Row_Reset, CD_Cable_Deck_Node, &
                                  CD_Channel_Unit, CD_DECK_NAMELEN, CD_LineInitSummary, &
                                  DeckFailure, DeckLine, DeckPoint, CD_Fire_Deck_Failures, &
-                                 CD_Replay_Deck_Failures, CD_Report_Unfired_Failures, CD_Check_System_Plausibility, &
+                                 CD_Replay_Deck_Failures, CD_Report_Unfired_Failures, CD_Cable_Failure_Triggers, &
+                                 CD_Release_Failed_Cables, &
+                                 CD_Cable_Release_Note, CD_Check_System_Plausibility, &
                                  CD_Rigid6RuntimeType, CD_Step_Aggregate_Rigid6, CD_Rigid6_NBodies, &
                                  CD_Rigid6_Snapshot, CD_Rigid6_Restore, CD_Rigid6_End, &
                                  CD_Rigid6_MirrorSize, CD_Rigid6_Get_States, CD_Rigid6_Set_States, &
@@ -131,6 +134,7 @@ MODULE CableDyn_OpenFAST_Aggregate
   PUBLIC :: CD_AGG_NFired
   PUBLIC :: CD_AGG_Report_Unfired_Failures
   PUBLIC :: CD_AGG_Get_Substep_Counts
+  PUBLIC :: CD_AGG_Cable_Note
   PUBLIC :: CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags
   PUBLIC :: CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl
   PUBLIC :: CD_AGG_IsInitialized
@@ -200,7 +204,7 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! The roll of each moving column of a step (CD_AGG_Step_Moving roll), and the static
     ! imposed twist Phi_0 = Pretwist(B) - Pretwist(A) of each cable restrained in torsion: the
     ! step's imposed twist is Phi_0 - roll.
-    REAL(wp), ALLOCATABLE :: mv_roll(:)
+    REAL(wp), ALLOCATABLE :: mv_roll(:), mv_roll_old(:)   ! this step's and the step before's
     REAL(wp), ALLOCATABLE :: cable_phi0(:)
     ! The deck's own prescribed motion (standalone mixed route; inactive for a coupled host).
     TYPE(CD_MotionRuntimeType) :: motion
@@ -255,9 +259,12 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! FAILURE runtime table (line failures on the coupled path): rows fire at the
     ! committed time the host threads into CD_AGG_Step_Moving. snap_failures joins
     ! the aggregate snapshot so a correction rewind un-fires rows with the detach
-    ! topology (the system snapshot already carries bindings + map).
-    ! fail_lines are the EI=0 system lines in their order: a detach never touches a cable.
+    ! topology (the system snapshot already carries bindings + map, each cable's its released
+    ! ends). sys_failures are the same rows with the EI=0 lines alone, for the detach in the
+    ! system, and fail_lines the EI=0 system lines in their order; allocated when some row
+    ! lists an EI=0 line. The cables of a row are released within the cable modules.
     TYPE(DeckFailure), ALLOCATABLE :: failures(:)
+    TYPE(DeckFailure), ALLOCATABLE :: sys_failures(:), snap_sys_failures(:)
     TYPE(DeckLine), ALLOCATABLE :: fail_lines(:)
     TYPE(DeckPoint), ALLOCATABLE :: fail_points(:)
     TYPE(DeckFailure), ALLOCATABLE :: snap_failures(:)
@@ -465,8 +472,11 @@ CONTAINS
     ! the rows at the committed time the host threads in.
     IF (ALLOCATED(parts%failures)) THEN
       CALL MOVE_ALLOC(parts%failures, candidate%failures)
-      candidate%fail_lines = parts%fail_lines
-      candidate%fail_points = parts%fail_points
+      IF (ALLOCATED(parts%sys_failures)) THEN
+        CALL MOVE_ALLOC(parts%sys_failures, candidate%sys_failures)
+        candidate%fail_lines = parts%fail_lines
+        candidate%fail_points = parts%fail_points
+      END IF
     END IF
     ! CONTROL decks: take ownership of the flattened line-control table.
     candidate%n_ctrl_chans = parts%n_ctrl_chans
@@ -627,6 +637,7 @@ CONTAINS
               candidate%mv_load(3, ncp_total), candidate%mv_moment(3, ncp_total), &
               candidate%mv_omega(3, ncp_total), candidate%mv_alpha(3, ncp_total), &
               candidate%mv_orient(3, 3, ncp_total), candidate%mv_roll(ncp_total), &
+              candidate%mv_roll_old(ncp_total), &
               candidate%cable_phi0(candidate%ncable), STAT=istat)
     IF (istat /= 0) THEN
       ErrStat = CD_AGG_ALLOCFAIL
@@ -635,6 +646,7 @@ CONTAINS
       RETURN
     END IF
     candidate%mv_roll = CD_ZERO
+    candidate%mv_roll_old = CD_ZERO
     candidate%cable_phi0 = CD_ZERO
     DO ich = 1, candidate%ncable
       IF (candidate%cables(ich)%line%torsion%active) candidate%cable_phi0(ich) = candidate%cables(ich)%line%torsion%phi
@@ -1285,6 +1297,7 @@ CONTAINS
       self%mv_omega = angular_velocity
       self%mv_alpha = angular_acceleration
     END IF
+    self%mv_roll_old = self%mv_roll
     self%mv_roll = CD_ZERO
     IF (use_roll) self%mv_roll = roll
     ! The deck's own current over this step: u(x_j, t + dt) at every node x_j of the step-start
@@ -1304,7 +1317,9 @@ CONTAINS
     ! that post-commit state -- the pre-step snapshot restores the true step-start.
     nsub = self%ncable
     IF (self%has_sys) nsub = nsub + 1
-    staged = nsub > 1 .OR. self%has_rigid6 .OR. self%has_rod
+    ! A FAILURE row that releases a cable acts after the cable's own (atomic) step: a release that
+    ! fails takes the step back too.
+    staged = nsub > 1 .OR. self%has_rigid6 .OR. self%has_rod .OR. (ALLOCATED(self%failures) .AND. self%ncable > 0)
     IF (staged) THEN
       IF (self%has_sys) THEN
         CALL CD_FMF_Snapshot(self%sys, es, em)
@@ -1459,7 +1474,7 @@ CONTAINS
             ! the roll of each moving end restrained in torsion: Phi_0 - roll(A) - roll(B)
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, orientation, self%mv_omega, self%mv_alpha, &
-                                twist=self%cable_phi0(c) - self%mv_roll(col) - self%mv_roll(self%cable_col_b(c)))
+                                twist=two_end_twist(self, c))
           ELSE
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, orientation, &
@@ -1487,7 +1502,7 @@ CONTAINS
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, &
                                 angular_velocity=self%mv_omega, angular_acceleration=self%mv_alpha, &
-                                twist=self%cable_phi0(c) - self%mv_roll(col) - self%mv_roll(self%cable_col_b(c)))
+                                twist=two_end_twist(self, c))
           ELSE
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, &
@@ -1543,21 +1558,10 @@ CONTAINS
     ! Fire FAILURE rows against the newly committed state (post-advance, the same
     ! placement as the standalone march). A trigger error is a hard failure; in the
     ! staged case rewind so the caller sees the step-start state.
-    IF (ALLOCATED(self%failures) .AND. self%has_sys) THEN
-      CALL CD_Fire_Deck_Failures(self%sys%fast%system, self%fail_lines, self%fail_points, &
-                                 self%failures, t_committed, es, em)
-      IF (es /= CD_DECKDRV_OK) THEN
+    IF (ALLOCATED(self%failures)) THEN
+      CALL fire_failure_rows(self, t_committed, ErrStat, ErrMsg)
+      IF (ErrStat /= CD_AGG_OK) THEN
         converged = .FALSE.
-        CALL map_deck_status(es, em, ErrStat, ErrMsg)
-        IF (staged) CALL rewind_step()
-        RETURN
-      END IF
-      ! A fired detach rewires the system topology: re-derive the facade point mesh
-      ! from the committed (post-detach) state so readers see consistent kinematics.
-      CALL CD_FMF_Refresh_PointMesh(self%sys, es, em)
-      IF (es /= CD_FMF_OK) THEN
-        converged = .FALSE.
-        CALL map_fmf_status(es, em, ErrStat, ErrMsg)
         IF (staged) CALL rewind_step()
         RETURN
       END IF
@@ -1577,12 +1581,72 @@ CONTAINS
     END SUBROUTINE rewind_step
   END SUBROUTINE CD_AGG_Step_Moving
 
+  SUBROUTINE fire_failure_rows(self, t, ErrStat, ErrMsg)
+    !! Evaluate the FAILURE rows on the state committed at time t and fire them. A row triggers on
+    !! its time or on the tension of any line it lists, an EI = 0 line or a finite-EI cable, and
+    !! then lets go of all of them: the EI = 0 line ends move onto the row's reserve point of the
+    !! system, each cable end becomes a free end of its cable. On an error the rows are marked as
+    !! before the call, so that a caller that takes the step back finds them unfired.
+    TYPE(CD_AGG_ModuleType), INTENT(INOUT) :: self
+    REAL(wp), INTENT(IN) :: t
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    LOGICAL :: fire(SIZE(self%failures)), failed_before(SIZE(self%failures))
+    INTEGER :: es
+    CHARACTER(1024) :: em
+
+    ErrStat = CD_AGG_OK
+    ErrMsg = ''
+    failed_before = self%failures%failed
+    fire = .FALSE.
+    IF (self%ncable > 0) THEN
+      CALL CD_Cable_Failure_Triggers(self%cables, self%cable_line_ids, self%cable_points, self%failures, t, fire, &
+                                     es, em)
+      IF (es /= CD_DECKDRV_OK) THEN
+        CALL map_deck_status(es, em, ErrStat, ErrMsg)
+        RETURN
+      END IF
+    END IF
+    IF (ALLOCATED(self%sys_failures)) THEN
+      CALL CD_Fire_Deck_Failures(self%sys%fast%system, self%fail_lines, self%fail_points, &
+                                 self%sys_failures, t, es, em, force=fire)
+      IF (es /= CD_DECKDRV_OK) THEN
+        CALL map_deck_status(es, em, ErrStat, ErrMsg)
+        self%sys_failures%failed = failed_before
+        RETURN
+      END IF
+      fire = fire .OR. (self%sys_failures%failed .AND. .NOT. failed_before)
+      ! A fired detach rewires the system topology: re-derive the facade point mesh
+      ! from the committed (post-detach) state so readers see consistent kinematics.
+      CALL CD_FMF_Refresh_PointMesh(self%sys, es, em)
+      IF (es /= CD_FMF_OK) THEN
+        CALL map_fmf_status(es, em, ErrStat, ErrMsg)
+        self%sys_failures%failed = failed_before
+        RETURN
+      END IF
+    END IF
+    IF (self%ncable > 0) THEN
+      CALL CD_Release_Failed_Cables(self%cables, self%cable_line_ids, self%cable_points, self%failures, fire, t, &
+                                    es, em)
+      IF (es /= CD_DECKDRV_OK) THEN
+        CALL map_deck_status(es, em, ErrStat, ErrMsg)
+        self%failures%failed = failed_before
+        IF (ALLOCATED(self%sys_failures)) self%sys_failures%failed = failed_before
+        RETURN
+      END IF
+    ELSE
+      self%failures%failed = failed_before .OR. fire
+    END IF
+    ! (a row that lists cables alone is not in the hands of the system)
+    IF (ALLOCATED(self%sys_failures)) self%sys_failures%failed = self%failures%failed
+  END SUBROUTINE fire_failure_rows
+
   SUBROUTINE check_cable_plausibility(self, time, ErrStat, ErrMsg)
     !! The plausibility guard (OPTION maxStrain) on the committed state of every finite-EI cable:
     !! a non-finite node position or an element whose chord exceeds its unstretched length by more
     !! than the bound stops the run. The chord is never longer than the element's arc, so a bent
-    !! element is not flagged by its shape. A cable has no breaking strength here, so a host that
-    !! drifts beyond its reach stretches it elastically up to this bound.
+    !! element is not flagged by its shape. A cable holds any tension unless a FAILURE row releases
+    !! it, so a host that drifts beyond its reach stretches it elastically up to this bound.
     TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
     REAL(wp), INTENT(IN) :: time
     INTEGER, INTENT(OUT) :: ErrStat
@@ -1620,11 +1684,27 @@ CONTAINS
         ErrStat = CD_AGG_SOLVEFAIL
         ErrMsg = 'CableDyn_OpenFAST_Aggregate: plausibility guard: '//TRIM(detail)//'; the cable is drawn '// &
                  'beyond its length by the motion of its ends, or the solution is numerically unstable '// &
-                 '(OPTION maxStrain sets the bound)'
+                 '(OPTION maxStrain sets the bound; a FAILURE row with the breaking load as FailTen parts '// &
+                 'the cable)'
         RETURN
       END ASSOCIATE
     END DO
   END SUBROUTINE check_cable_plausibility
+
+  PURE REAL(wp) FUNCTION two_end_twist(self, c) RESULT(phi)
+    !! The imposed twist of cable c between two moving points for the step's roll columns: Phi_0 -
+    !! roll(A) - roll(B). Once End B is released (a FAILURE row) the roll of its point turns the
+    !! cable no more, and the imposed twist follows the roll of End A alone from its committed value.
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    INTEGER, INTENT(IN) :: c
+    INTEGER :: col
+    col = self%ncp_sys + c
+    IF (CD_HFMF_End_Released(self%cables(c), .FALSE.)) THEN
+      phi = self%cables(c)%line%torsion%phi - (self%mv_roll(col) - self%mv_roll_old(col))
+    ELSE
+      phi = self%cable_phi0(c) - self%mv_roll(col) - self%mv_roll(self%cable_col_b(c))
+    END IF
+  END FUNCTION two_end_twist
 
   SUBROUTINE step_cable(self, c, u_pos, u_vel, u_acc, use_roll, ErrStat, ErrMsg, u_orientation)
     !! One cable's implicit step to its column's t + dt kinematics (CD_HFMF_UpdateStates): the
@@ -1835,6 +1915,7 @@ CONTAINS
     ! detach topology (the system snapshot carries bindings + map), so the row
     ! re-triggers on the corrected re-advance.
     IF (ALLOCATED(self%failures)) self%snap_failures = self%failures
+    IF (ALLOCATED(self%sys_failures)) self%snap_sys_failures = self%sys_failures
     ! The aggregate-held Rigid6 body states are NOT part of the system snapshot (which covers
     ! only sys%fast%system); capture them so a correction rewind un-advances the body too.
     IF (self%has_rigid6) CALL CD_Rigid6_Snapshot(self%rigid6)
@@ -1881,6 +1962,10 @@ CONTAINS
     IF (ALLOCATED(self%snap_failures)) THEN
       self%snap_failures%announced_t = self%failures%announced_t   ! the log is not rewound
       self%failures = self%snap_failures
+    END IF
+    IF (ALLOCATED(self%snap_sys_failures)) THEN
+      self%snap_sys_failures%announced_t = self%sys_failures%announced_t
+      self%sys_failures = self%snap_sys_failures
     END IF
     IF (self%has_rigid6) CALL CD_Rigid6_Restore(self%rigid6)
     IF (self%has_rod) CALL CD_Rod_Restore(self%rod)
@@ -2346,7 +2431,9 @@ CONTAINS
     !! Checkpoint-restore replay surface: bring a freshly initialized aggregate's
     !! failure topology up to the restored flags (detach replay, still-bound
     !! filtered) BEFORE the state blocks are restored, then re-derive the facade
-    !! point mesh. Un-firing fails closed (a rebuild is the only way back).
+    !! point mesh. The released end of a finite-EI cable is part of the cable's own state mirror
+    !! (CD_HFMF_UnpackMirror), so its rows are only marked here. Un-firing fails closed (a
+    !! rebuild is the only way back).
     TYPE(CD_AGG_ModuleType), INTENT(INOUT) :: self
     LOGICAL, INTENT(IN) :: flags(:)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -2356,20 +2443,31 @@ CONTAINS
     ErrStat = CD_AGG_OK
     ErrMsg = ''
     IF (.NOT. require_initialized(self, ErrStat, ErrMsg)) RETURN
-    IF (.NOT. ALLOCATED(self%failures) .OR. SIZE(flags) /= CD_AGG_NFailures(self) .OR. .NOT. self%has_sys) THEN
+    IF (.NOT. ALLOCATED(self%failures) .OR. SIZE(flags) /= CD_AGG_NFailures(self)) THEN
       ErrStat = CD_AGG_BADINPUT
       ErrMsg = 'CableDyn_OpenFAST_Aggregate: failure-flag replay needs one flag per FAILURE row on a '// &
                'failure-capable aggregate'
       RETURN
     END IF
-    CALL CD_Replay_Deck_Failures(self%sys%fast%system, self%fail_lines, self%fail_points, &
-                                 self%failures, flags, es, em)
-    IF (es /= CD_DECKDRV_OK) THEN
-      CALL map_deck_status(es, em, ErrStat, ErrMsg)
+    IF (ANY(self%failures%failed .AND. .NOT. flags)) THEN
+      ErrStat = CD_AGG_BADINPUT
+      ErrMsg = 'CableDyn_OpenFAST_Aggregate: failure-flag replay cannot UN-fire a detached row (rebuild required)'
       RETURN
     END IF
-    CALL CD_FMF_Refresh_PointMesh(self%sys, es, em)
-    IF (es /= CD_FMF_OK) CALL map_fmf_status(es, em, ErrStat, ErrMsg)
+    IF (ALLOCATED(self%sys_failures)) THEN
+      CALL CD_Replay_Deck_Failures(self%sys%fast%system, self%fail_lines, self%fail_points, &
+                                   self%sys_failures, flags, es, em)
+      IF (es /= CD_DECKDRV_OK) THEN
+        CALL map_deck_status(es, em, ErrStat, ErrMsg)
+        RETURN
+      END IF
+      CALL CD_FMF_Refresh_PointMesh(self%sys, es, em)
+      IF (es /= CD_FMF_OK) THEN
+        CALL map_fmf_status(es, em, ErrStat, ErrMsg)
+        RETURN
+      END IF
+    END IF
+    self%failures%failed = flags
   END SUBROUTINE CD_AGG_Set_Failure_Flags
 
   INTEGER FUNCTION CD_AGG_NCtrlChans(self) RESULT(n)
@@ -2558,6 +2656,17 @@ CONTAINS
     IF (ALLOCATED(self%failures)) CALL CD_Report_Unfired_Failures(self%failures)
   END SUBROUTINE CD_AGG_Report_Unfired_Failures
 
+  SUBROUTINE CD_AGG_Cable_Note(self, c, note)
+    !! The end-of-run line on finite-EI cable c (CD_Cable_Release_Note): the release of an end and
+    !! the subdivided intervals; blank without one, or when there is no cable c.
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    INTEGER, INTENT(IN) :: c
+    CHARACTER(*), INTENT(OUT) :: note
+    note = ''
+    IF (.NOT. self%initialized .OR. c < 1 .OR. c > self%ncable) RETURN
+    CALL CD_Cable_Release_Note(self%cables(c), self%cable_line_ids(c), note)
+  END SUBROUTINE CD_AGG_Cable_Note
+
   SUBROUTINE CD_AGG_Get_Substep_Counts(self, calls, events, max_used, capped, fallbacks)
     !! The rotation- and snap-resolved sub-stepping diagnostics of the EI=0 lines of the
     !! aggregate (CD_Get_System_Substep_Counts; all zero without EI=0 lines): line steps
@@ -2598,6 +2707,7 @@ CONTAINS
     IF (ALLOCATED(self%mv_omega)) DEALLOCATE (self%mv_omega)
     IF (ALLOCATED(self%mv_alpha)) DEALLOCATE (self%mv_alpha)
     IF (ALLOCATED(self%mv_roll)) DEALLOCATE (self%mv_roll)
+    IF (ALLOCATED(self%mv_roll_old)) DEALLOCATE (self%mv_roll_old)
     IF (ALLOCATED(self%cable_phi0)) DEALLOCATE (self%cable_phi0)
     CALL CD_Motion_End(self%motion)
     CALL CD_Deck_Current_End(self%current)
@@ -2644,6 +2754,8 @@ CONTAINS
     IF (ALLOCATED(self%fail_lines)) DEALLOCATE (self%fail_lines)
     IF (ALLOCATED(self%fail_points)) DEALLOCATE (self%fail_points)
     IF (ALLOCATED(self%snap_failures)) DEALLOCATE (self%snap_failures)
+    IF (ALLOCATED(self%sys_failures)) DEALLOCATE (self%sys_failures)
+    IF (ALLOCATED(self%snap_sys_failures)) DEALLOCATE (self%snap_sys_failures)
     self%n_ctrl_chans = 0
     IF (ALLOCATED(self%ctrl_chan)) DEALLOCATE (self%ctrl_chan)
     IF (ALLOCATED(self%ctrl_line)) DEALLOCATE (self%ctrl_line)

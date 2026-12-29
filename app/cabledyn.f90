@@ -33,7 +33,7 @@ PROGRAM cabledyn
                                          CD_AGG_GetInitMetadata, CD_AGG_GetInitLine, &
                                          CD_AGG_Range_Sample, CD_AGG_Range_Write, CD_AGG_OK, CD_AGG_BADINPUT, &
                                          CD_AGG_UpdateStates_Moving, CD_AGG_MotionKinematics, &
-                                         CD_AGG_Refresh_Accelerations
+                                         CD_AGG_Refresh_Accelerations, CD_AGG_Cable_Note
   USE CableDyn_Banner, ONLY: CD_Print_Banner
   USE CableDyn_Linalg, ONLY: CD_Blas_Runtime_Check, CD_LINALG_OK
   USE CableDyn_FatalReport, ONLY: CD_Fatal_Report_Install, CD_Fatal_Report_Time
@@ -479,7 +479,8 @@ CONTAINS
     REAL(wp), ALLOCATABLE :: orientation(:, :, :), angular_velocity(:, :), angular_acceleration(:, :), roll(:)
     REAL(wp) :: time, first_miss_time, last_miss_time, step_dt
     INTEGER :: es, n_moving, nstep, step, n_iter, miss_count, consecutive_miss, max_consecutive_miss
-    INTEGER :: unit, ios
+    INTEGER :: unit, ios, i
+    CHARACTER(512) :: cable_note
     LOGICAL :: step_converged, stalled, file_open, turns, rolls
     CHARACTER(4096) :: em
     CHARACTER(4096) :: static_path, dynamic_path
@@ -707,6 +708,11 @@ CONTAINS
                                           max_consecutive_miss, first_miss_time, last_miss_time, &
                                           run_converged, run_stat, run_msg)
       IF (nstep == 0) run_converged = .TRUE.
+      ! what became of the finite-EI cables a FAILURE row released
+      DO i = 1, aggregate%ncable
+        CALL CD_AGG_Cable_Note(aggregate, i, cable_note)
+        IF (LEN_TRIM(cable_note) > 0) WRITE (output_unit, '(A)') '  '//TRIM(cable_note)
+      END DO
       IF (run_converged .AND. run_stat == CD_DECKDRV_OK) THEN
         CALL CD_AGG_Range_Write(aggregate, root, es, em)
         IF (es /= CD_AGG_OK) THEN

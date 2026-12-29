@@ -151,6 +151,8 @@ MODULE CableDyn_HermiteCableDynamic
   PUBLIC :: CD_HermiteCable_Dyn_Set_VIV
   PUBLIC :: CD_HermiteCable_Dyn_VIV_Node_Lift
   PUBLIC :: CD_HermiteCable_Dyn_Restore
+  PUBLIC :: CD_HermiteCable_Dyn_Release_End, CD_HermiteCable_Dyn_Set_Released
+  PUBLIC :: CD_HermiteCable_Dyn_Get_Release_Diagnostics
   PUBLIC :: CD_HermiteCable_Dyn_Energy, CD_HermiteCable_Dyn_Momentum
   PUBLIC :: CD_HermiteCable_Dyn_Curvature
   PUBLIC :: CD_HermiteCable_Dyn_Section_Curvature
@@ -783,6 +785,21 @@ MODULE CableDyn_HermiteCableDynamic
     REAL(wp) :: rc_t = CD_ZERO
     REAL(wp), ALLOCATABLE :: rc_q(:, :), rc_v(:, :), rc_a(:, :), rc_g(:, :), rc_qnb(:, :)
     LOGICAL, ALLOCATABLE :: rc_have(:)
+    ! Released line ends (CD_HermiteCable_Dyn_Release_End; 1 = node 1, 2 = node nn): the end's
+    ! positions and tangent are free, its connection spring, rigid tangent and torsional restraint
+    ! are gone and it exerts nothing on a support. The rel_* values are the ends as they were
+    ! configured, kept at the first release; every mask and mode the solver reads is formed from
+    ! them and released (apply_release_topology), so a rewind or a restart gets the same ones.
+    LOGICAL :: released(2) = .FALSE., snap_released(2) = .FALSE.
+    REAL(wp) :: release_time(2) = CD_ZERO, snap_release_time(2) = CD_ZERO
+    LOGICAL :: rel_base = .FALSE., rel_torsion = .FALSE., rel_end_free(2) = .FALSE.
+    INTEGER :: rel_mode(2) = CD_ENDCONN_PINNED
+    REAL(wp) :: rel_k(2) = CD_ZERO, rel_compliance(2) = CD_ZERO
+    LOGICAL, ALLOCATABLE :: rel_freemask(:)
+    ! The recoil of a release is resolved in time (release_substeps): the count of the coupling
+    ! intervals marched with those shorter steps and the most steps one of them took.
+    INTEGER :: release_intervals = 0, release_max_steps = 0
+    INTEGER :: snap_release_intervals = 0, snap_release_max_steps = 0
     LOGICAL :: initialized = .FALSE.
   END TYPE CD_HermiteCableDynType
 
@@ -7126,6 +7143,8 @@ CONTAINS
     ! Tensile-qualification failure flag reported by each step (classified by flag, not by
     ! message text, so a short caller buffer cannot change the recovery decision).
     LOGICAL :: tensile_fail
+    ! Steps this interval is marched with while the recoil of a released end runs (release_substeps)
+    INTEGER :: n_release
 
     ! Match the public plain-step contract before touching model-owned snapshot workspace. A default
     ! constructed or already-ended model has no allocated state arrays and must fail closed, not trip
@@ -7235,8 +7254,14 @@ CONTAINS
       tors_phi1 = model%tors_drive_phi
       tors_ends1 = model%tors_drive_ends
     END IF
-    ! Common path: one full step. It performs no allocation or snapshot.
-    IF (has_pres) THEN
+    n_release = release_substeps(model, dt)
+    ! Common path: one full step. It performs no allocation or snapshot. An interval of a recoil
+    ! goes straight to its resolved steps below.
+    IF (n_release > 1) THEN
+      tensile_fail = .FALSE.
+      ErrStat = CD_HCDYN_NOCONVERGE
+      ErrMsg = 'the recoil of a released end'
+    ELSE IF (has_pres) THEN
       IF (PRESENT(endconn_direction)) THEN
         CALL CD_HermiteCable_Dyn_Step(model, dt, max_iter, tol, ErrStat, ErrMsg, &
                                       pres_dofs=pres_dofs, pres_q=pres_q, pres_v=pres_v, pres_a=pres_a, &
@@ -7294,6 +7319,10 @@ CONTAINS
 
     em = ErrMsg
     nsub = 4
+    IF (n_release > 1) THEN
+      nsub = n_release
+      recovery_cap = MAX(recovery_cap, n_release)
+    END IF
     DO
       subdt = dt/REAL(nsub, wp)
       ! Restore the interval-start state (an earlier rung may have committed some substeps before
@@ -7426,8 +7455,15 @@ CONTAINS
           !$OMP ATOMIC UPDATE
           prof_n_recover = prof_n_recover + 1
         END IF
-        model%recovery_event_count = model%recovery_event_count + 1
-        model%recovery_max_substeps_used = MAX(model%recovery_max_substeps_used, nsub)
+        IF (n_release > 1) THEN
+          model%release_intervals = model%release_intervals + 1
+          model%release_max_steps = MAX(model%release_max_steps, nsub)
+        END IF
+        ! (the steps of a recoil are planned, a recovery only when they were not enough)
+        IF (n_release <= 1 .OR. nsub > n_release) THEN
+          model%recovery_event_count = model%recovery_event_count + 1
+          model%recovery_max_substeps_used = MAX(model%recovery_max_substeps_used, nsub)
+        END IF
         ErrStat = CD_HCDYN_OK; ErrMsg = ''
         RETURN
       END IF
@@ -7501,6 +7537,48 @@ CONTAINS
       model%tors_drive_set = .FALSE.
     END SUBROUTINE restore_torsion
   END SUBROUTINE CD_HermiteCable_Dyn_Step_Recovering
+
+  INTEGER FUNCTION release_substeps(model, dt) RESULT(n)
+    !! Steps a coupling interval of dt is marched with while the recoil of a released end runs;
+    !! 1 (one full step) otherwise.
+    !!
+    !! The unloading that follows a release runs along the line at c = sqrt(EA/m) (thousands of
+    !! m/s) and leaves the line behind its front moving at T/sqrt(EA m), about 8 m/s per MN on a
+    !! power cable. A usual coupling step lets the front cross several elements. The step stays
+    !! stable, and its increments pass the acceptance test of CD_HermiteCable_Dyn_Step_Recovering
+    !! (a tension that vanishes is a strain of about 0.3 %), but the speeds near the end are then
+    !! wrong by a third and more, and the drag, the kinetic energy and the whipping that follow
+    !! with them. For RECOIL_TRAVELS passages of the front (it unloads the line in the first and
+    !! returns to the end after the second) the interval is therefore split so that the front
+    !! crosses at most the shortest element per step; the speed of the unloaded line is then
+    !! T/sqrt(EA m) within 0.1 % (tests/test_cable_release.f90). MAX_STEPS bounds the cost on
+    !! very short elements, where the front spreads over a few of them.
+    !!
+    !! The count follows from the release time, the clock and the line alone, so a rewound or
+    !! restarted interval is marched in the same steps.
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    REAL(wp), INTENT(IN) :: dt
+    REAL(wp), PARAMETER :: RECOIL_TRAVELS = 4.0_wp
+    INTEGER, PARAMETER :: MAX_STEPS = 256
+    REAL(wp) :: travel, shortest, te
+    INTEGER :: e, iend
+    n = 1
+    IF (.NOT. ANY(model%released)) RETURN
+    travel = CD_ZERO
+    shortest = HUGE(CD_ONE)
+    DO e = 1, model%ne
+      te = model%l0(e)*SQRT(model%rho_a(e)/model%EA(e))
+      travel = travel + te
+      shortest = MIN(shortest, te)
+    END DO
+    DO iend = 1, 2
+      IF (.NOT. model%released(iend)) CYCLE
+      ! (the slack keeps the round-off of the clock from adding an interval at the end)
+      IF (model%t - model%release_time(iend) < RECOIL_TRAVELS*travel - 1.0e-6_wp*dt) &
+        n = CEILING(MIN(dt/shortest, REAL(MAX_STEPS, wp)))
+    END DO
+    n = MAX(n, 1)
+  END FUNCTION release_substeps
 
   SUBROUTINE quintic_boundary_state(q0, v0, a0, q1, v1, a1, duration, u, q, v, a)
     !! C2 trajectory through prescribed position, velocity, and acceleration at both ends of one
@@ -8173,6 +8251,7 @@ CONTAINS
     IF (node < 1 .OR. node > model%nn) THEN
       ErrStat = CD_HCDYN_BADINPUT; ErrMsg = 'CD_HermiteCable_Dyn_Reaction: node out of range'; RETURN
     END IF
+    IF (end_released(model, node)) RETURN   ! nothing holds a released end
     ! Only the node's rows are needed: assemble them from the elements that reach the node
     ! (bit-identical to the full assembly below, which the condensed torsion still needs: its
     ! single Theta couples every element; the nodal twist's element torques do not).
@@ -8304,6 +8383,7 @@ CONTAINS
     IF (node /= 1 .AND. node /= model%nn) THEN
       ErrStat = CD_HCDYN_BADINPUT; ErrMsg = 'CD_HermiteCable_Dyn_End_Force: node must be a line end'; RETURN
     END IF
+    IF (end_released(model, node)) RETURN   ! nothing holds a released end
     IF (node == 1) THEN
       e = 1; i0 = 0; zslot = 1
     ELSE
@@ -9518,6 +9598,7 @@ CONTAINS
       ErrMsg = 'CD_HermiteCable_Dyn_EndConnection_Moment: node must be a cable endpoint'
       RETURN
     END IF
+    IF (model%released(iend)) RETURN   ! nothing holds a released end
     IF (model%tw_active) THEN
       ! Nodal twist: -dE/dw of the end frame. A rigid end's element twists by rho(w) through
       ! the frame (its normal carried to the end node is the node's director): -M_e drho/dw. An
@@ -10029,6 +10110,10 @@ CONTAINS
     model%snap_tensile_worst_xi = model%tensile_worst_xi
     model%snap_tensile_worst_time = model%tensile_worst_time
     model%snap_max_step_rotation = model%max_step_rotation
+    model%snap_released = model%released
+    model%snap_release_time = model%release_time
+    model%snap_release_intervals = model%release_intervals
+    model%snap_release_max_steps = model%release_max_steps
     model%snap_recovery_event_count = model%recovery_event_count
     model%snap_recovery_max_substeps_used = model%recovery_max_substeps_used
     model%snap_valid = .TRUE.
@@ -10067,6 +10152,15 @@ CONTAINS
         RETURN
       END IF
     END IF
+    ! an end released since the snapshot is held again: the masks and modes first, so the state
+    ! below lands on the topology it was committed with
+    IF (ANY(model%released .NEQV. model%snap_released)) THEN
+      model%released = model%snap_released
+      CALL apply_release_topology(model)
+    END IF
+    model%release_time = model%snap_release_time
+    model%release_intervals = model%snap_release_intervals
+    model%release_max_steps = model%snap_release_max_steps
     model%has_ctrl = model%snap_has_ctrl
     IF (model%has_ctrl) THEN
       model%l0_dot = model%snap_l0_dot
@@ -10128,6 +10222,210 @@ CONTAINS
     END IF
     model%tr_valid = .FALSE.
   END SUBROUTINE CD_HermiteCable_Dyn_Restore
+
+  PURE LOGICAL FUNCTION end_released(model, node) RESULT(free)
+    !! The line end at node (1 or nn) was released (CD_HermiteCable_Dyn_Release_End).
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: node
+    free = (node == 1 .AND. model%released(1)) .OR. (node == model%nn .AND. model%released(2))
+  END FUNCTION end_released
+
+  SUBROUTINE apply_release_topology(model)
+    !! Form the masks, the end-connection modes and the torsional ends the solver reads from the
+    !! ends as configured (rel_*, kept at the first release) and the released flags: a released end
+    !! has its six DOFs free, no connection and no torsional restraint. The condensed torsion, one
+    !! torque M_t = (Phi - Theta)/C over the whole line, vanishes with either end, so it is
+    !! switched off; the nodal twist goes on with that end free. The result depends on nothing
+    !! else, so a restored snapshot and a restarted run get the topology of the run they continue.
+    TYPE(CD_HermiteCableDynType), INTENT(INOUT) :: model
+    INTEGER :: iend, base
+    IF (.NOT. model%rel_base) THEN
+      IF (.NOT. ANY(model%released)) RETURN
+      model%rel_freemask = model%freemask
+      model%rel_mode = model%endconn_mode
+      model%rel_k = model%endconn_k
+      model%rel_torsion = model%torsion%active
+      model%rel_end_free = model%torsion%end_free
+      model%rel_compliance = model%torsion%end_compliance
+      model%rel_base = .TRUE.
+    END IF
+    model%freemask = model%rel_freemask
+    model%endconn_mode = model%rel_mode
+    model%endconn_k = model%rel_k
+    model%torsion%active = model%rel_torsion
+    model%torsion%end_free = model%rel_end_free
+    model%torsion%end_compliance = model%rel_compliance
+    DO iend = 1, 2
+      IF (.NOT. model%released(iend)) CYCLE
+      base = MERGE(0, 6*(model%nn - 1), iend == 1)
+      model%freemask(base + 1:base + 6) = .TRUE.
+      model%endconn_mode(iend) = CD_ENDCONN_PINNED
+      model%endconn_k(iend) = CD_ZERO
+      IF (model%tw_active) THEN
+        model%torsion%end_free(iend) = .TRUE.
+        model%torsion%end_compliance(iend) = CD_ZERO
+      ELSE IF (model%torsion%active) THEN
+        model%torsion%active = .FALSE.
+        model%torsion%torque = CD_ZERO
+      END IF
+    END DO
+    model%has_endconn = ANY(model%endconn_mode /= CD_ENDCONN_PINNED)
+    model%solve_mask = model%freemask
+    DO iend = 1, 2
+      IF (model%endconn_mode(iend) /= CD_ENDCONN_RIGID) CYCLE
+      base = MERGE(3, 6*(model%nn - 1) + 3, iend == 1)
+      model%solve_mask(base + 2:base + 3) = .FALSE.
+    END DO
+    IF (model%tw_active) THEN
+      CALL tw_set_derived(model, model%torsion)
+      model%tw_mo = .FALSE.
+    END IF
+    ! every cached evaluation belongs to the topology it was made with
+    model%tors_c_valid = .FALSE.
+    model%tors_use_step = .FALSE.
+    model%tors_drive_set = .FALSE.
+    model%fc_valid = .FALSE.
+    model%fc_clears = model%fc_clears + 1
+    model%tr_valid = .FALSE.
+    model%rc_key_ok = .FALSE.
+    model%rc_epoch = model%rc_epoch + 1
+  END SUBROUTINE apply_release_topology
+
+  SUBROUTINE CD_HermiteCable_Dyn_Set_Released(model, released, release_time, ErrStat, ErrMsg)
+    !! Install which ends are released and when, without touching the state: the reload of a
+    !! checkpointed state (the caller then writes the state itself). An end the flags hold is held
+    !! again as it was configured.
+    TYPE(CD_HermiteCableDynType), INTENT(INOUT) :: model
+    LOGICAL, INTENT(IN) :: released(2)
+    REAL(wp), INTENT(IN) :: release_time(2)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    ErrStat = CD_HCDYN_BADINPUT
+    IF (.NOT. model%initialized) THEN
+      ErrMsg = 'CD_HermiteCable_Dyn_Set_Released: model not initialised'; RETURN
+    END IF
+    IF (.NOT. CD_All_Finite(release_time)) THEN
+      ErrMsg = 'CD_HermiteCable_Dyn_Set_Released: the release times must be finite'; RETURN
+    END IF
+    ErrStat = CD_HCDYN_OK
+    ErrMsg = ''
+    model%release_time = release_time
+    IF (.NOT. ANY(model%released .NEQV. released)) RETURN
+    model%released = released
+    CALL apply_release_topology(model)
+  END SUBROUTINE CD_HermiteCable_Dyn_Set_Released
+
+  SUBROUTINE CD_HermiteCable_Dyn_Get_Release_Diagnostics(model, released, release_time, intervals, max_steps)
+    !! Which ends were released and when, and the coupling intervals marched with the shorter
+    !! steps of the recoil (release_substeps) with the most steps one of them took.
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    LOGICAL, INTENT(OUT) :: released(2)
+    REAL(wp), INTENT(OUT) :: release_time(2)
+    INTEGER, INTENT(OUT) :: intervals, max_steps
+    released = model%released
+    release_time = model%release_time
+    intervals = model%release_intervals
+    max_steps = model%release_max_steps
+  END SUBROUTINE CD_HermiteCable_Dyn_Get_Release_Diagnostics
+
+  SUBROUTINE CD_HermiteCable_Dyn_Release_End(model, iend, ErrStat, ErrMsg, pres_dofs, pres_a)
+    !! Release line end iend (1: node 1, 2: node nn) at the committed state: a parted cable or a
+    !! hang-off connection that let go. The end keeps its position and velocity and becomes a free
+    !! end, in position and rotation: the support force, the connection moment and the torque on it
+    !! vanish at once, and what the line carries stays with it (the bend stiffener is bending
+    !! stiffness of the elements, the attachments are loads of the nodes). The state is continuous;
+    !! the acceleration is recomputed for the new load set, pres_dofs/pres_a giving the
+    !! acceleration of an end that is still driven. An end already released is left alone, and a
+    !! failed call leaves the model as it was.
+    !!
+    !! Nodal twist: an element at a rigid end measures its reference twist from the end frame,
+    !! one at a free end from the transported directors. Both give the committed value at the
+    !! committed state (twist_reference), so the angles carry over; their rates do not, since the
+    !! frame's turn and the correction tw_hd leave the element's rate. The end node's rate takes
+    !! up the difference, which keeps the material twist rate of the element.
+    TYPE(CD_HermiteCableDynType), INTENT(INOUT) :: model
+    INTEGER, INTENT(IN) :: iend
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER, INTENT(IN), OPTIONAL :: pres_dofs(:)
+    REAL(wp), INTENT(IN), OPTIONAL :: pres_a(:)
+    REAL(wp), ALLOCATABLE :: a_old(:), tw_old(:)
+    REAL(wp) :: torque_old, theta_old, rate0, rate1
+    INTEGER :: es
+    CHARACTER(1024) :: em
+
+    ErrStat = CD_HCDYN_BADINPUT
+    IF (.NOT. model%initialized) THEN
+      ErrMsg = 'CD_HermiteCable_Dyn_Release_End: model not initialised'; RETURN
+    END IF
+    IF (iend < 1 .OR. iend > 2) THEN
+      ErrMsg = 'CD_HermiteCable_Dyn_Release_End: the end must be 1 or 2'; RETURN
+    END IF
+    ErrStat = CD_HCDYN_OK
+    ErrMsg = ''
+    IF (model%released(iend)) RETURN
+    a_old = model%a
+    torque_old = model%torsion%torque
+    theta_old = model%torsion%theta
+    rate0 = CD_ZERO
+    rate1 = CD_ZERO
+    IF (model%tw_active) THEN
+      ALLOCATE (tw_old(tw_pack_size(model)))
+      CALL tw_pack(model, tw_old)
+      rate0 = end_element_reference_rate(es, em)
+      IF (es /= CD_HCDYN_OK) THEN
+        ErrStat = es; ErrMsg = 'CD_HermiteCable_Dyn_Release_End: '//TRIM(em); RETURN
+      END IF
+    END IF
+    model%released(iend) = .TRUE.
+    CALL apply_release_topology(model)
+    es = CD_HCDYN_OK
+    IF (model%tw_active) THEN
+      model%tw_om(:, iend) = CD_ZERO
+      model%tw_oal(:, iend) = CD_ZERO
+      model%tw_hd(:, iend) = CD_ZERO
+      model%tw_ha(:, iend) = CD_ZERO
+      model%tw_hon(iend) = .FALSE.
+      rate1 = end_element_reference_rate(es, em)
+      IF (iend == 1) THEN
+        model%tw_w(1) = model%tw_w(1) - (rate0 - rate1)
+      ELSE
+        model%tw_w(model%nn) = model%tw_w(model%nn) + (rate0 - rate1)
+      END IF
+    END IF
+    IF (es == CD_HCDYN_OK) CALL CD_HermiteCable_Dyn_Recompute_Acceleration(model, es, em, pres_dofs=pres_dofs, &
+                                                                           pres_a=pres_a)
+    IF (es /= CD_HCDYN_OK) THEN
+      model%released(iend) = .FALSE.
+      CALL apply_release_topology(model)
+      model%a = a_old
+      IF (model%tw_active) CALL tw_unpack(model, tw_old)
+      model%torsion%torque = torque_old
+      model%torsion%theta = theta_old
+      ErrStat = es
+      ErrMsg = 'CD_HermiteCable_Dyn_Release_End: '//TRIM(em)
+      RETURN
+    END IF
+    model%release_time(iend) = model%t
+
+  CONTAINS
+
+    REAL(wp) FUNCTION end_element_reference_rate(es_f, em_f) RESULT(rate)
+      !! d(rho_e)/dt of the end element at the committed state, as assemble_twist forms it.
+      INTEGER, INTENT(OUT) :: es_f
+      CHARACTER(*), INTENT(OUT) :: em_f
+      REAL(wp) :: rho, beta, g(12), h(12, 12), ew(3, 2), ve(12)
+      INTEGER :: e
+      rate = CD_ZERO
+      e = MERGE(1, model%ne, iend == 1)
+      CALL twist_reference(model, e, model%q, model%torsion%ends, .FALSE., rho, beta, g, h, es_f, em_f, end_w=ew)
+      IF (es_f /= CD_HCDYN_OK) RETURN
+      ve = model%v(6*e - 5:6*e + 6)
+      IF (e == 1 .AND. model%tw_hon(1)) ve(1:3) = ve(1:3) + model%tw_hd(:, 1)
+      IF (e == model%ne .AND. model%tw_hon(2)) ve(7:9) = ve(7:9) + model%tw_hd(:, 2)
+      rate = DOT_PRODUCT(g, ve) + DOT_PRODUCT(ew(:, 1), model%tw_om(:, 1)) + DOT_PRODUCT(ew(:, 2), model%tw_om(:, 2))
+    END FUNCTION end_element_reference_rate
+  END SUBROUTINE CD_HermiteCable_Dyn_Release_End
 
   SUBROUTINE CD_HermiteCable_Dyn_End(model)
     !! Release the model's persistent workspaces.
@@ -10215,6 +10513,20 @@ CONTAINS
     IF (ALLOCATED(model%ws_hf_a_old)) &
       DEALLOCATE (model%ws_hf_a_old, model%ws_hf_u_old, model%ws_hf_ud_old, model%ws_hf_wl_old)
     model%has_held_field = .FALSE.
+    model%released = .FALSE.
+    model%snap_released = .FALSE.
+    model%release_time = CD_ZERO
+    model%snap_release_time = CD_ZERO
+    model%rel_base = .FALSE.
+    model%rel_torsion = .FALSE.
+    model%rel_end_free = .FALSE.
+    model%rel_mode = CD_ENDCONN_PINNED
+    model%rel_k = CD_ZERO
+    model%rel_compliance = CD_ZERO
+    IF (ALLOCATED(model%rel_freemask)) DEALLOCATE (model%rel_freemask)
+    model%release_intervals = 0; model%release_max_steps = 0
+    model%snap_release_intervals = 0; model%snap_release_max_steps = 0
+    model%endconn_mode = CD_ENDCONN_PINNED
     model%has_endconn = .FALSE.
     model%endconn_k = CD_ZERO
     model%endconn_d0 = CD_ZERO

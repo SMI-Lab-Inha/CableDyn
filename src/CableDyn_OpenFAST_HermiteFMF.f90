@@ -42,6 +42,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
                                           CD_HermiteCable_Dyn_Curvature, CD_HermiteCable_Dyn_Curvature_Exact, &
                                           CD_HermiteCable_Dyn_Section_Curvature, &
                                           CD_HermiteCable_Dyn_Snapshot, CD_HermiteCable_Dyn_Restore, &
+                                          CD_HermiteCable_Dyn_Release_End, CD_HermiteCable_Dyn_Set_Released, &
                                           CD_HermiteCable_Dyn_End, CD_HCDYN_OK, &
                                           CD_HermiteCable_Dyn_Set_Torsion, CD_HermiteCable_Dyn_Set_Torsion_Drive, &
                                           CD_HermiteCable_Dyn_Set_Torsion_Frames, &
@@ -89,6 +90,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
   PUBLIC :: CD_HFMF_SetCoupledKinematics
   PUBLIC :: CD_HFMF_GetCoupledKinematics
   PUBLIC :: CD_HFMF_Set_Moving_End_B, CD_HFMF_GetEndBKinematics
+  PUBLIC :: CD_HFMF_Set_Releasable, CD_HFMF_Release_End, CD_HFMF_End_Released, CD_HFMF_ReleaseMirrorSize
   PUBLIC :: CD_HFMF_CalcOutput
   PUBLIC :: CD_HFMF_Curvature, CD_HFMF_Curvature_Exact
   PUBLIC :: CD_HFMF_Set_Section_Reference, CD_HFMF_Section_Curvature
@@ -192,6 +194,17 @@ MODULE CableDyn_OpenFAST_HermiteFMF
     INTEGER :: sc_epoch = -1
     REAL(wp) :: sc_t = CD_ZERO, sc_ref(3) = CD_ZERO, sc_tors(15) = CD_ZERO
     REAL(wp), ALLOCATABLE :: sc_q(:), sc_v(:), sc_a(:), sc_kx(:), sc_ky(:)
+    ! A cable whose ends can be released (CD_HFMF_Set_Releasable, a FAILURE row): cfg_parent the
+    ! parent attachments as configured (End A's and End B's connection, End A's and End B's
+    ! torsion frame), switched off at a released end; host_end(:, :, k) the host's last position,
+    ! velocity and acceleration of the released line end k (1: node 1, 2: the last node) in the
+    ! solve frame; free_ref, free_ref_tangent the section reference of a released End A with the
+    ! end tangent it belongs to (carry_free_reference). The released ends are the line's.
+    LOGICAL :: releasable = .FALSE.
+    LOGICAL :: cfg_parent(4) = .FALSE.
+    REAL(wp) :: host_end(3, 3, 2) = CD_ZERO, snap_host_end(3, 3, 2) = CD_ZERO
+    REAL(wp) :: free_ref(3) = CD_ZERO, free_ref_tangent(3) = CD_ZERO
+    REAL(wp) :: snap_free_ref(3) = CD_ZERO, snap_free_ref_tangent(3) = CD_ZERO
     LOGICAL :: initialized = .FALSE.
   END TYPE CD_HFMF_ModuleType
 
@@ -888,7 +901,8 @@ CONTAINS
     ! both ends' prescribed translations (End A's, then End B's), fixed size: no allocation per step
     INTEGER :: pd(6)
     REAL(wp) :: pq(6), pv(6), pa(6)
-    LOGICAL :: drive_b
+    LOGICAL :: drive_a, drive_b, turn_ends
+    INTEGER :: np
     CHARACTER(1024) :: em
     ErrStat = CD_HFMF_OK; ErrMsg = ''
     IF (.NOT. self%initialized) THEN
@@ -986,9 +1000,42 @@ CONTAINS
     ! nominal interval is too large for the boundary-motion or environmental-load increment, while
     ! preserving the requested endpoint time. A moving End B that stays exactly at rest is held (a
     ! held DOF and one prescribed to (q_n, 0, 0) are the same boundary).
+    drive_a = .NOT. self%line%released(coupled_end(self))
     drive_b = .FALSE.
-    IF (self%moving_b) drive_b = .NOT. end_b_held(self, ub_pos, ub_vel, ub_acc)
-    IF (drive_b) THEN
+    IF (self%moving_b .AND. .NOT. self%line%released(1)) drive_b = .NOT. end_b_held(self, ub_pos, ub_vel, ub_acc)
+    IF (.NOT. drive_a) THEN
+      ! End A is released: only a moving End B is still prescribed, or nothing at all
+      np = 0
+      IF (drive_b) THEN
+        np = 3
+        pd(1:3) = self%pdof_b
+        pq(1:3) = frame_to_local(self, ub_pos)
+        pv(1:3) = frame_to_local(self, ub_vel)
+        pa(1:3) = frame_to_local(self, ub_acc)
+      END IF
+      turn_ends = self%has_parent_endconn_b
+      IF (np > 0 .AND. turn_ends) THEN
+        CALL CD_HermiteCable_Dyn_Step_Recovering(self%line, self%dt, self%max_iter, self%tol, es, em, &
+                                                 pres_dofs=pd(1:np), pres_q=pq(1:np), pres_v=pv(1:np), &
+                                                 pres_a=pa(1:np), max_substeps=self%recovery_max_substeps, &
+                                                 endconn_direction=target_d0, &
+                                                 endconn_direction_rate=target_d0_rate, &
+                                                 endconn_direction_acceleration=target_d0_acceleration)
+      ELSE IF (np > 0) THEN
+        CALL CD_HermiteCable_Dyn_Step_Recovering(self%line, self%dt, self%max_iter, self%tol, es, em, &
+                                                 pres_dofs=pd(1:np), pres_q=pq(1:np), pres_v=pv(1:np), &
+                                                 pres_a=pa(1:np), max_substeps=self%recovery_max_substeps)
+      ELSE IF (turn_ends) THEN
+        CALL CD_HermiteCable_Dyn_Step_Recovering(self%line, self%dt, self%max_iter, self%tol, es, em, &
+                                                 max_substeps=self%recovery_max_substeps, &
+                                                 endconn_direction=target_d0, &
+                                                 endconn_direction_rate=target_d0_rate, &
+                                                 endconn_direction_acceleration=target_d0_acceleration)
+      ELSE
+        CALL CD_HermiteCable_Dyn_Step_Recovering(self%line, self%dt, self%max_iter, self%tol, es, em, &
+                                                 max_substeps=self%recovery_max_substeps)
+      END IF
+    ELSE IF (drive_b) THEN
       pd(1:3) = self%pdof
       pd(4:6) = self%pdof_b
       pq(1:3) = frame_to_local(self, u_pos)
@@ -1026,6 +1073,10 @@ CONTAINS
     IF (es /= CD_HCDYN_OK) THEN
       ErrStat = CD_HFMF_SOLVEFAIL; ErrMsg = 'CD_HFMF_UpdateStates: '//TRIM(em)
     ELSE
+      ! a released end takes no input: its host's kinematics are recorded
+      IF (.NOT. drive_a) CALL record_host(self, coupled_end(self), u_pos, u_vel, u_acc)
+      IF (self%moving_b .AND. self%line%released(1)) CALL record_host(self, 1, ub_pos, ub_vel, ub_acc)
+      IF (self%line%released(2)) CALL carry_free_reference(self)
       IF (self%has_parent_endconn .OR. self%tors_parent) THEN
         self%parent_dcm = target_dcm
         self%parent_omega = target_omega
@@ -1038,6 +1089,16 @@ CONTAINS
       END IF
     END IF
   END SUBROUTINE CD_HFMF_UpdateStates
+
+  SUBROUTINE record_host(self, iend, u_pos, u_vel, u_acc)
+    !! The host's kinematics of the released line end iend (global axes), kept for a read-back.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    INTEGER, INTENT(IN) :: iend
+    REAL(wp), INTENT(IN) :: u_pos(3), u_vel(3), u_acc(3)
+    self%host_end(:, 1, iend) = frame_to_local(self, u_pos)
+    self%host_end(:, 2, iend) = frame_to_local(self, u_vel)
+    self%host_end(:, 3, iend) = frame_to_local(self, u_acc)
+  END SUBROUTINE record_host
 
   SUBROUTINE end_b_inputs(self, dcm_b, omega_b, alpha_b, ErrStat, ErrMsg, ub_pos, ub_vel, ub_acc, &
                           ub_orientation, ub_angular_velocity, ub_angular_acceleration)
@@ -1121,6 +1182,171 @@ CONTAINS
     held = .NOT. ANY(ABS(ub_pos - frame_to_global(self, self%line%q(self%pdof_b))) > CD_ZERO)
   END FUNCTION end_b_held
 
+  PURE INTEGER FUNCTION coupled_end(self) RESULT(iend)
+    !! Line end (1: node 1, 2: the last node) of the coupled node.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    iend = MERGE(1, 2, self%coupled_node == 1)
+  END FUNCTION coupled_end
+
+  SUBROUTINE CD_HFMF_Set_Releasable(self, ErrStat, ErrMsg)
+    !! Declare that an end of the cable can be released during the run (a FAILURE row lists the
+    !! cable): the state mirror then carries the release state. Call it at initialisation, after
+    !! the end connections, the torsion and a moving End B are set.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    ErrStat = CD_HFMF_BADINPUT
+    IF (.NOT. self%initialized) THEN
+      ErrMsg = 'CD_HFMF_Set_Releasable: module not initialised'; RETURN
+    END IF
+    IF (self%coupled_node /= 1 .AND. self%coupled_node /= self%line%nn) THEN
+      ErrMsg = 'CD_HFMF_Set_Releasable: the coupled node must be a line end'; RETURN
+    END IF
+    self%releasable = .TRUE.
+    self%cfg_parent = [self%has_parent_endconn, self%has_parent_endconn_b, self%tors_parent, self%tors_parent_b]
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+  END SUBROUTINE CD_HFMF_Set_Releasable
+
+  PURE LOGICAL FUNCTION CD_HFMF_End_Released(self, end_a) RESULT(released)
+    !! The cable's deck End A (end_a) or End B was released (CD_HFMF_Release_End).
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    LOGICAL, INTENT(IN) :: end_a
+    released = self%line%released(MERGE(2, 1, end_a))
+  END FUNCTION CD_HFMF_End_Released
+
+  SUBROUTINE apply_release_flags(self)
+    !! A released end follows no parent: its connection direction and torsion frame are switched
+    !! off, from the configured flags and the line's released ends (so a rewind or a reload of a
+    !! mirror puts them back).
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    LOGICAL :: free_a
+    IF (.NOT. self%releasable) RETURN
+    free_a = self%line%released(coupled_end(self))
+    self%has_parent_endconn = self%cfg_parent(1) .AND. .NOT. free_a
+    self%has_parent_endconn_b = self%cfg_parent(2) .AND. .NOT. self%line%released(1)
+    self%tors_parent = self%cfg_parent(3) .AND. .NOT. free_a
+    self%tors_parent_b = self%cfg_parent(4) .AND. .NOT. self%line%released(1)
+    self%sc_valid = .FALSE.
+  END SUBROUTINE apply_release_flags
+
+  SUBROUTINE CD_HFMF_Release_End(self, end_a, ErrStat, ErrMsg)
+    !! Release deck End A (end_a) or End B of the cable at the committed state
+    !! (CD_HermiteCable_Dyn_Release_End): the end becomes free in position and rotation and loads
+    !! its host no more. The host's kinematics of that end, which keep coming with every update,
+    !! are then only recorded (CD_HFMF_GetCoupledKinematics and CD_HFMF_GetEndBKinematics return
+    !! them, so a caller that saves and writes back a boundary state still can). An end already
+    !! released is left alone; a failed call changes nothing.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    LOGICAL, INTENT(IN) :: end_a
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: iend, base, es, np, pd(6)
+    REAL(wp) :: pa(6), r(3)
+    CHARACTER(1024) :: em
+    ErrStat = CD_HFMF_BADINPUT
+    IF (.NOT. (self%initialized .AND. self%releasable)) THEN
+      ErrMsg = 'CD_HFMF_Release_End: the cable was not declared releasable (CD_HFMF_Set_Releasable)'; RETURN
+    END IF
+    iend = MERGE(2, 1, end_a)
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+    IF (self%line%released(iend)) RETURN
+    ! the section reference at End A as the held end carries it, before its parent lets go
+    r = section_reference(self)
+    ! the accelerations of the ends that stay driven enter the consistent-mass solve
+    np = 0
+    IF (coupled_end(self) /= iend .AND. .NOT. self%line%released(coupled_end(self))) THEN
+      pd(1:3) = self%pdof
+      np = 3
+    END IF
+    IF (self%moving_b .AND. iend /= 1 .AND. .NOT. self%line%released(1)) THEN
+      IF (.NOT. end_b_at_rest(self)) THEN
+        pd(np + 1:np + 3) = self%pdof_b
+        np = np + 3
+      END IF
+    END IF
+    base = MERGE(0, 6*(self%line%nn - 1), iend == 1)
+    self%host_end(:, 1, iend) = self%line%q(base + 1:base + 3)
+    self%host_end(:, 2, iend) = self%line%v(base + 1:base + 3)
+    self%host_end(:, 3, iend) = self%line%a(base + 1:base + 3)
+    IF (np > 0) THEN
+      pa(1:np) = self%line%a(pd(1:np))
+      CALL CD_HermiteCable_Dyn_Release_End(self%line, iend, es, em, pres_dofs=pd(1:np), pres_a=pa(1:np))
+    ELSE
+      CALL CD_HermiteCable_Dyn_Release_End(self%line, iend, es, em)
+    END IF
+    IF (es /= CD_HCDYN_OK) THEN
+      ErrStat = CD_HFMF_SOLVEFAIL; ErrMsg = 'CD_HFMF_Release_End: '//TRIM(em); RETURN
+    END IF
+    IF (end_a) THEN
+      self%free_ref_tangent = end_a_tangent(self)
+      self%free_ref = r
+      CALL carry_free_reference(self)
+    END IF
+    CALL apply_release_flags(self)
+  END SUBROUTINE CD_HFMF_Release_End
+
+  PURE FUNCTION end_a_tangent(self) RESULT(t)
+    !! Unit tangent at the last node (deck End A), solve frame.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    REAL(wp) :: t(3)
+    INTEGER :: base
+    base = 6*(self%line%nn - 1) + 3
+    t = self%line%q(base + 1:base + 3)
+    t = t/NORM2(t)
+  END FUNCTION end_a_tangent
+
+  SUBROUTINE carry_free_reference(self)
+    !! The section reference of a released End A (CurvX/CurvY): the normal it had when it was
+    !! released, carried along by the smallest rotation of the end tangent, step by step, as the
+    !! section of a cable free of torque turns.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    REAL(wp) :: t(3), rot(3, 3), r(3), rn
+    INTEGER :: es
+    CHARACTER(256) :: em
+    t = end_a_tangent(self)
+    r = self%free_ref
+    CALL direction_rotation(self%free_ref_tangent, t, rot, es, em)
+    ! (a tangent that turned by 180 degrees within a step has no smallest rotation: the normal
+    ! is kept then and only made perpendicular again)
+    IF (es == CD_ENDCONN_OK) r = MATMUL(rot, r)
+    r = r - DOT_PRODUCT(r, t)*t
+    rn = NORM2(r)
+    IF (.NOT. rn > 1.0e-6_wp) THEN
+      r = CD_ZERO
+      r(MINLOC(ABS(t))) = CD_ONE
+      r = r - DOT_PRODUCT(r, t)*t
+      rn = NORM2(r)
+    END IF
+    self%free_ref = r/rn
+    self%free_ref_tangent = t
+  END SUBROUTINE carry_free_reference
+
+  PURE FUNCTION section_reference(self) RESULT(r)
+    !! The section reference at End A in the solve frame: the carried one of a released End A,
+    !! otherwise the static reference, turned with the parent when End A is connected to one. A
+    !! line restrained in torsion uses its End A torsion normal instead
+    !! (CD_HermiteCable_Dyn_Section_Curvature); it is returned here so that it can be carried on
+    !! when End A is released.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    REAL(wp) :: r(3)
+    IF (self%line%released(2)) THEN
+      r = self%free_ref
+      RETURN
+    END IF
+    IF (self%line%torsion%active) THEN
+      r = self%line%torsion%ends(:, 4)
+      RETURN
+    END IF
+    IF (self%has_parent_endconn) THEN
+      r = MATMUL(TRANSPOSE(self%parent_dcm), self%sect_ref_parent)
+    ELSE
+      r = self%sect_ref_global
+    END IF
+    r = frame_to_local(self, r)
+  END FUNCTION section_reference
+
   SUBROUTINE CD_HFMF_Snapshot(self, ErrStat, ErrMsg)
     !! Capture the cable's committed step state (q, v, a, t) for the aggregate
     !! stage-then-commit contract (delegates to CD_HermiteCable_Dyn_Snapshot).
@@ -1143,6 +1369,9 @@ CONTAINS
       self%snap_parent_dcm_b = self%parent_dcm_b
       self%snap_parent_omega_b = self%parent_omega_b
       self%snap_parent_alpha_b = self%parent_alpha_b
+      self%snap_host_end = self%host_end
+      self%snap_free_ref = self%free_ref
+      self%snap_free_ref_tangent = self%free_ref_tangent
     END IF
   END SUBROUTINE CD_HFMF_Snapshot
 
@@ -1168,6 +1397,10 @@ CONTAINS
       self%parent_dcm_b = self%snap_parent_dcm_b
       self%parent_omega_b = self%snap_parent_omega_b
       self%parent_alpha_b = self%snap_parent_alpha_b
+      self%host_end = self%snap_host_end
+      self%free_ref = self%snap_free_ref
+      self%free_ref_tangent = self%snap_free_ref_tangent
+      CALL apply_release_flags(self)
     END IF
   END SUBROUTINE CD_HFMF_Restore
 
@@ -1289,8 +1522,9 @@ CONTAINS
     IF (self%has_parent_endconn_b .AND. PRESENT(tangent_q_b)) THEN
       IF (self%line%endconn_mode(1) == CD_ENDCONN_RIGID) qc(4:6) = tangent_q_b
     END IF
-    qc(self%pdof) = frame_to_local(self, u_pos)
-    IF (self%moving_b .AND. PRESENT(ub_pos)) qc(self%pdof_b) = frame_to_local(self, ub_pos)
+    IF (.NOT. self%line%released(coupled_end(self))) qc(self%pdof) = frame_to_local(self, u_pos)
+    IF (self%moving_b .AND. PRESENT(ub_pos) .AND. .NOT. self%line%released(1)) &
+      qc(self%pdof_b) = frame_to_local(self, ub_pos)
   END SUBROUTINE coupled_candidate_q
 
   SUBROUTINE CD_HFMF_SetCoupledKinematics(self, u_pos, u_vel, u_acc, ErrStat, ErrMsg, u_orientation, &
@@ -1359,8 +1593,9 @@ CONTAINS
       IF (self%has_parent_endconn_b) THEN
         IF (self%line%endconn_mode(1) == CD_ENDCONN_RIGID) self%line%ws_qtrial(4:6) = tangent_b(:, 1)
       END IF
-      self%line%ws_qtrial(self%pdof) = frame_to_local(self, u_pos)
-      IF (self%moving_b) self%line%ws_qtrial(self%pdof_b) = frame_to_local(self, ub_pos)
+      IF (.NOT. self%line%released(coupled_end(self))) self%line%ws_qtrial(self%pdof) = frame_to_local(self, u_pos)
+      IF (self%moving_b .AND. .NOT. self%line%released(1)) &
+        self%line%ws_qtrial(self%pdof_b) = frame_to_local(self, ub_pos)
       CALL CD_HermiteCable_Dyn_Set_Torsion_Frames(self%line, tors_ends, es, em, q_check=self%line%ws_qtrial)
       IF (es /= CD_HCDYN_OK) THEN
         ErrStat = CD_HFMF_SOLVEFAIL
@@ -1397,10 +1632,17 @@ CONTAINS
     END IF
     ! self%pdof holds the coupled node's three translational DOFs in the cable's local
     ! frame; the boundary rotates the caller's global kinematics in.
-    self%line%q(self%pdof) = frame_to_local(self, u_pos)
-    self%line%v(self%pdof) = frame_to_local(self, u_vel)
-    self%line%a(self%pdof) = frame_to_local(self, u_acc)
-    IF (self%moving_b) THEN
+    ! A released end takes no input: its host's kinematics are recorded.
+    IF (self%line%released(coupled_end(self))) THEN
+      CALL record_host(self, coupled_end(self), u_pos, u_vel, u_acc)
+    ELSE
+      self%line%q(self%pdof) = frame_to_local(self, u_pos)
+      self%line%v(self%pdof) = frame_to_local(self, u_vel)
+      self%line%a(self%pdof) = frame_to_local(self, u_acc)
+    END IF
+    IF (self%moving_b .AND. self%line%released(1)) THEN
+      CALL record_host(self, 1, ub_pos, ub_vel, ub_acc)
+    ELSE IF (self%moving_b) THEN
       self%line%q(self%pdof_b) = frame_to_local(self, ub_pos)
       self%line%v(self%pdof_b) = frame_to_local(self, ub_vel)
       self%line%a(self%pdof_b) = frame_to_local(self, ub_acc)
@@ -1610,9 +1852,16 @@ CONTAINS
     IF (.NOT. self%initialized) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_GetCoupledKinematics: module not initialised'; RETURN
     END IF
-    pos = frame_to_global(self, self%line%q(self%pdof))
-    vel = frame_to_global(self, self%line%v(self%pdof))
-    acc = frame_to_global(self, self%line%a(self%pdof))
+    IF (self%line%released(coupled_end(self))) THEN
+      ! a released end no longer follows its host: the host's own last kinematics
+      pos = frame_to_global(self, self%host_end(:, 1, coupled_end(self)))
+      vel = frame_to_global(self, self%host_end(:, 2, coupled_end(self)))
+      acc = frame_to_global(self, self%host_end(:, 3, coupled_end(self)))
+    ELSE
+      pos = frame_to_global(self, self%line%q(self%pdof))
+      vel = frame_to_global(self, self%line%v(self%pdof))
+      acc = frame_to_global(self, self%line%a(self%pdof))
+    END IF
     IF (PRESENT(orientation)) orientation = self%parent_dcm
     IF (PRESENT(angular_velocity)) angular_velocity = self%parent_omega
     IF (PRESENT(angular_acceleration)) angular_acceleration = self%parent_alpha
@@ -1637,9 +1886,16 @@ CONTAINS
     IF (.NOT. self%initialized) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_GetEndBKinematics: module not initialised'; RETURN
     END IF
-    pos = frame_to_global(self, self%line%q(1:3))
-    vel = frame_to_global(self, self%line%v(1:3))
-    acc = frame_to_global(self, self%line%a(1:3))
+    IF (self%line%released(1)) THEN
+      ! as a released coupled end: the host's (or the anchor's) own kinematics
+      pos = frame_to_global(self, self%host_end(:, 1, 1))
+      vel = frame_to_global(self, self%host_end(:, 2, 1))
+      acc = frame_to_global(self, self%host_end(:, 3, 1))
+    ELSE
+      pos = frame_to_global(self, self%line%q(1:3))
+      vel = frame_to_global(self, self%line%v(1:3))
+      acc = frame_to_global(self, self%line%a(1:3))
+    END IF
     IF (PRESENT(orientation)) orientation = self%parent_dcm_b
     IF (PRESENT(angular_velocity)) angular_velocity = self%parent_omega_b
     IF (PRESENT(angular_acceleration)) angular_acceleration = self%parent_alpha_b
@@ -1746,13 +2002,23 @@ CONTAINS
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     INTEGER :: es, pd(6)
     REAL(wp) :: coupled_a(3), pa(6)
+    LOGICAL :: drive_b
     CHARACTER(1024) :: em
 
     ErrStat = CD_HFMF_OK; ErrMsg = ''
     IF (.NOT. self%initialized) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_Refresh_Acceleration: module not initialised'; RETURN
     END IF
-    IF (self%moving_b .AND. .NOT. end_b_at_rest(self)) THEN
+    drive_b = self%moving_b .AND. .NOT. end_b_at_rest(self) .AND. .NOT. self%line%released(1)
+    IF (self%line%released(coupled_end(self))) THEN
+      ! the released End A is a free end; a moving End B is still prescribed
+      IF (drive_b) THEN
+        coupled_a = self%line%a(self%pdof_b)
+        CALL CD_HermiteCable_Dyn_Recompute_Acceleration(self%line, es, em, pres_dofs=self%pdof_b, pres_a=coupled_a)
+      ELSE
+        CALL CD_HermiteCable_Dyn_Recompute_Acceleration(self%line, es, em)
+      END IF
+    ELSE IF (drive_b) THEN
       ! a moving End B's prescribed acceleration enters the consistent-mass solve as End A's does
       pd(1:3) = self%pdof
       pd(4:6) = self%pdof_b
@@ -1805,7 +2071,7 @@ CONTAINS
       RETURN
     END IF
     IF (n == 0) RETURN
-    k0 = CD_HFMF_MirrorSize(self) - CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
+    k0 = CD_HFMF_MirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self) - CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
     k = 0
     DO i = 1, self%line%nn
       IF (.NOT. self%line%tw_free(i)) CYCLE
@@ -2101,12 +2367,16 @@ CONTAINS
     IF (SIZE(kx) /= nn .OR. SIZE(ky) /= nn) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_Section_Curvature: kx, ky must be nn'; RETURN
     END IF
-    IF (self%has_parent_endconn) THEN
-      r = MATMUL(TRANSPOSE(self%parent_dcm), self%sect_ref_parent)
+    IF (self%line%released(2)) THEN
+      r = self%free_ref
     ELSE
-      r = self%sect_ref_global
+      IF (self%has_parent_endconn) THEN
+        r = MATMUL(TRANSPOSE(self%parent_dcm), self%sect_ref_parent)
+      ELSE
+        r = self%sect_ref_global
+      END IF
+      r = frame_to_local(self, r)
     END IF
-    r = frame_to_local(self, r)
     tors = CD_ZERO
     IF (self%line%torsion%active) tors = [RESHAPE(self%line%torsion%ends, [12]), self%line%torsion%theta, &
                                           self%line%torsion%phi, self%line%torsion%torque]
@@ -2240,13 +2510,16 @@ CONTAINS
     !! A cable on a frictional seabed appends its stick-slip friction anchors, (x, y) per
     !! node (CD_HFMF_FrictionMirrorSize slots): they are committed state like q. Then come
     !! the committed boundary (CD_HFMF_BoundaryMirrorSize), the force-blend state, the VIV
-    !! state and the torsion state. Zero if uninitialised.
+    !! state and the torsion state, and on a cable whose ends can be released the release state.
+    !! The release of an end moves its DOFs from the boundary block to the free one; the size
+    !! stays the same. Zero if uninitialised.
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
     n = 0
     IF (.NOT. self%initialized) RETURN
     IF (ALLOCATED(self%line%freemask)) n = 3*COUNT(self%line%freemask)
     n = n + CD_HFMF_FrictionMirrorSize(self) + CD_HFMF_BoundaryMirrorSize(self) + &
-        CD_HFMF_ForceMirrorSize(self) + CD_HFMF_VIVMirrorSize(self) + CD_HFMF_TorsionMirrorSize(self)
+        CD_HFMF_ForceMirrorSize(self) + CD_HFMF_VIVMirrorSize(self) + CD_HFMF_TorsionMirrorSize(self) + &
+        CD_HFMF_ReleaseMirrorSize(self)
   END FUNCTION CD_HFMF_MirrorSize
 
   INTEGER FUNCTION CD_HFMF_BoundaryMirrorSize(self) RESULT(n)
@@ -2274,8 +2547,25 @@ CONTAINS
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
     n = 0
     IF (.NOT. self%initialized) RETURN
-    IF (self%line%torsion%active) n = 14 + CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
+    IF (torsion_slots(self)) n = 14 + CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
   END FUNCTION CD_HFMF_TorsionMirrorSize
+
+  PURE LOGICAL FUNCTION torsion_slots(self) RESULT(has)
+    !! The mirror holds a torsion block: the line is restrained in torsion, or was until an end
+    !! was released (the condensed torsion ends with the release, the block keeps its place).
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    has = self%line%torsion%active .OR. (self%line%rel_base .AND. self%line%rel_torsion)
+  END FUNCTION torsion_slots
+
+  INTEGER FUNCTION CD_HFMF_ReleaseMirrorSize(self) RESULT(n)
+    !! Mirror slots of the release state of a cable whose ends can be released, last: per line end
+    !! (node 1, last node) the released flag (0 or 1), then the release times, the host's last
+    !! kinematics (position, velocity, acceleration, per end) and the carried section reference
+    !! with its tangent; zero on any other cable.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    n = 0
+    IF (self%initialized .AND. self%releasable) n = 28
+  END FUNCTION CD_HFMF_ReleaseMirrorSize
 
   INTEGER FUNCTION CD_HFMF_ForceMirrorSize(self) RESULT(n)
     !! Mirror slots of the force-blended generalised-alpha integrator state beyond the free
@@ -2395,13 +2685,21 @@ CONTAINS
       buf(k + 1:k + SIZE(self%line%wo_s)) = RESHAPE(self%line%wo_s, [SIZE(self%line%wo_s)])
       k = k + SIZE(self%line%wo_s)
     END IF
-    IF (self%line%torsion%active) THEN
+    IF (torsion_slots(self)) THEN
       buf(k + 1) = self%line%torsion%theta
       buf(k + 2) = self%line%torsion%phi
       buf(k + 3:k + 14) = RESHAPE(self%line%torsion%ends, [12])
       IF (self%line%tw_active) &
         CALL CD_HermiteCable_Dyn_Twist_Pack(self%line, buf(k + 15:k + 14 + CD_HermiteCable_Dyn_Twist_Mirror_Size( &
                                                            self%line)))
+    END IF
+    IF (self%releasable) THEN
+      k = SIZE(buf) - CD_HFMF_ReleaseMirrorSize(self)
+      buf(k + 1:k + 2) = MERGE(CD_ONE, CD_ZERO, self%line%released)
+      buf(k + 3:k + 4) = self%line%release_time
+      buf(k + 5:k + 22) = RESHAPE(self%host_end, [18])
+      buf(k + 23:k + 25) = self%free_ref
+      buf(k + 26:k + 28) = self%free_ref_tangent
     END IF
   END SUBROUTINE CD_HFMF_PackMirror
 
@@ -2413,6 +2711,53 @@ CONTAINS
     !! (CD_HFMF_SetCoupledKinematics) continues from the committed boundary bit for bit. The
     !! module must already be initialised from the SAME deck (the rebuild re-runs the
     !! static build first).
+    !! On a cable whose ends can be released, the release state comes first: it decides which DOFs
+    !! the other blocks hold.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    REAL(wp), INTENT(IN) :: buf(:)
+    REAL(wp), INTENT(IN) :: t
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: k, es
+    LOGICAL :: released_old(2)
+    REAL(wp) :: time_old(2)
+    CHARACTER(1024) :: em
+    ErrStat = CD_HFMF_OK; ErrMsg = ''
+    IF (.NOT. self%initialized) THEN
+      ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: module not initialised'; RETURN
+    END IF
+    IF (.NOT. self%releasable) THEN
+      CALL unpack_state(self, buf, t, ErrStat, ErrMsg)
+      RETURN
+    END IF
+    IF (SIZE(buf) /= CD_HFMF_MirrorSize(self)) THEN
+      ErrStat = CD_HFMF_BADINPUT
+      ErrMsg = 'CD_HFMF_UnpackMirror: buffer must be sized CD_HFMF_MirrorSize'
+      RETURN
+    END IF
+    IF (.NOT. CD_All_Finite(buf)) THEN
+      ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: mirror must be finite'; RETURN
+    END IF
+    k = SIZE(buf) - CD_HFMF_ReleaseMirrorSize(self)
+    released_old = self%line%released
+    time_old = self%line%release_time
+    CALL CD_HermiteCable_Dyn_Set_Released(self%line, buf(k + 1:k + 2) > 0.5_wp, buf(k + 3:k + 4), es, em)
+    IF (es /= CD_HCDYN_OK) THEN
+      ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: '//TRIM(em); RETURN
+    END IF
+    CALL unpack_state(self, buf(1:k), t, ErrStat, ErrMsg)
+    IF (ErrStat /= CD_HFMF_OK) THEN
+      CALL CD_HermiteCable_Dyn_Set_Released(self%line, released_old, time_old, es, em)
+      RETURN
+    END IF
+    self%host_end = RESHAPE(buf(k + 5:k + 22), [3, 3, 2])
+    self%free_ref = buf(k + 23:k + 25)
+    self%free_ref_tangent = buf(k + 26:k + 28)
+    CALL apply_release_flags(self)
+  END SUBROUTINE CD_HFMF_UnpackMirror
+
+  SUBROUTINE unpack_state(self, buf, t, ErrStat, ErrMsg)
+    !! The reload of CD_HFMF_UnpackMirror for the blocks before the release state.
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
     REAL(wp), INTENT(IN) :: buf(:)
     REAL(wp), INTENT(IN) :: t
@@ -2422,14 +2767,11 @@ CONTAINS
     LOGICAL :: bad_viv
     CHARACTER(1024) :: em
     ErrStat = CD_HFMF_OK; ErrMsg = ''
-    IF (.NOT. self%initialized) THEN
-      ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: module not initialised'; RETURN
-    END IF
     IF (.NOT. CD_Is_Finite(t)) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: restart time must be finite'; RETURN
     END IF
     nf = COUNT(self%line%freemask)
-    IF (SIZE(buf) /= CD_HFMF_MirrorSize(self)) THEN
+    IF (SIZE(buf) /= CD_HFMF_MirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self)) THEN
       ErrStat = CD_HFMF_BADINPUT
       ErrMsg = 'CD_HFMF_UnpackMirror: buffer must be sized CD_HFMF_MirrorSize'
       RETURN
@@ -2437,7 +2779,7 @@ CONTAINS
     IF (.NOT. CD_All_Finite(buf)) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: mirror must be finite'; RETURN
     END IF
-    IF (self%line%torsion%active) THEN
+    IF (torsion_slots(self)) THEN
       ! the torsion block (the last CD_HFMF_TorsionMirrorSize values) is checked before anything
       ! is written: each end's director and reference normal must be orthonormal, as
       ! Set_Torsion_Drive requires, and the nodal twist's directors unit vectors
@@ -2599,12 +2941,14 @@ CONTAINS
       self%line%ws_recovery_wo_s = self%line%wo_s
       k = k + SIZE(self%line%wo_s)
     END IF
-    IF (self%line%torsion%active) THEN
+    IF (torsion_slots(self)) THEN
       self%line%torsion%theta = buf(k + 1)
       self%line%torsion%phi = buf(k + 2)
       self%line%torsion%ends = RESHAPE(buf(k + 3:k + 14), [3, 4])
-      self%line%torsion%torque = (self%line%torsion%phi - self%line%torsion%theta)/ &
-                                 CD_HermiteTorsion_Compliance(self%line%torsion, self%line%l0)
+      self%line%torsion%torque = CD_ZERO
+      IF (self%line%torsion%active) &
+        self%line%torsion%torque = (self%line%torsion%phi - self%line%torsion%theta)/ &
+                                   CD_HermiteTorsion_Compliance(self%line%torsion, self%line%l0)
       self%line%tors_drive_set = .FALSE.
       ! the nodal twist, checked above (its force-cache part rides with the cable's); it brings
       ! back the committed torque as it was formed (a summed twist over the compliance)
@@ -2612,7 +2956,7 @@ CONTAINS
       ! (a parent-attached torsion frame turns with the parent orientation, which the boundary
       ! block restored as committed, so a later step without u_orientation holds it)
     END IF
-  END SUBROUTINE CD_HFMF_UnpackMirror
+  END SUBROUTINE unpack_state
 
   SUBROUTINE CD_HFMF_End(self)
     !! Release the module and its line model.
@@ -2643,6 +2987,14 @@ CONTAINS
     self%tors_parent = .FALSE.
     self%tors_index = 0
     self%tors_frame_parent = CD_ZERO
+    self%releasable = .FALSE.
+    self%cfg_parent = .FALSE.
+    self%host_end = CD_ZERO
+    self%snap_host_end = CD_ZERO
+    self%free_ref = CD_ZERO
+    self%free_ref_tangent = CD_ZERO
+    self%snap_free_ref = CD_ZERO
+    self%snap_free_ref_tangent = CD_ZERO
     self%moving_b = .FALSE.
     self%pdof_b = 0
     self%has_parent_endconn_b = .FALSE.

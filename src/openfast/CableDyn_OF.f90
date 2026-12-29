@@ -89,7 +89,7 @@ MODULE CableDyn
                                           CD_AGG_Snapshot, CD_AGG_Restore, &
                                           CD_AGG_NMovingPoints, CD_AGG_NDynamicPoints, CD_AGG_Refresh_PointMesh, &
                                           CD_AGG_NFailures, CD_AGG_NFired, CD_AGG_Get_Substep_Counts, &
-                                          CD_AGG_Report_Unfired_Failures, &
+                                          CD_AGG_Report_Unfired_Failures, CD_AGG_Cable_Note, &
                                           CD_AGG_HasRigid6, CD_AGG_HasRod, CD_AGG_HasPoint3, &
                                           CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &
                                           CD_AGG_Set_Rigid6_States, &
@@ -108,6 +108,7 @@ MODULE CableDyn
    USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_MirrorSize, CD_HFMF_PackMirror, CD_HFMF_UnpackMirror, &
                                            CD_HFMF_FrictionMirrorSize, CD_HFMF_BoundaryMirrorSize, &
                                            CD_HFMF_ForceMirrorSize, CD_HFMF_TorsionMirrorSize, CD_HFMF_VIVMirrorSize, &
+                                           CD_HFMF_ReleaseMirrorSize, &
                                            CD_HFMF_Refresh_Acceleration, CD_HFMF_OK, &
                                            CD_HFMF_Twist_Lin_Count, CD_HFMF_Twist_Lin_Slots, &
                                            CD_HFMF_Set_Twist_Frame_Rates
@@ -1026,6 +1027,13 @@ CONTAINS
                           'linearize).', ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
+      IF (InitInp%Linearize .AND. CD_AGG_NFailures( Inst(id)%agg ) > 0) THEN
+         CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: formal OpenFAST linearization '// &
+                          'with a FAILURE section is not supported: the release of a cable end changes the '// &
+                          'number of states (linearize a deck without FAILURE rows).', &
+                          ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
       IF (InitInp%Linearize .AND. Inst(id)%agg%ncable > 0) THEN
          DO ic = 1, Inst(id)%agg%ncable
             ! a rigid end connection holds the end tangent on the parent's direction, so only
@@ -1432,11 +1440,10 @@ CONTAINS
       END IF
       IF (CD_AGG_NDynamicPoints( Inst(id)%agg ) > 0 .AND. Inst(id)%agg%has_sys) THEN
          nstates = nstates + 9*CD_AGG_NDynamicPoints( Inst(id)%agg )
-         ! FAILURE rows: one fired flag per row at the mirror tail (0/1). A failure
-         ! deck always carries dynamic points (its reserves are Free points), so this
-         ! block lives inside the dynamic-point mirror gate.
-         nstates = nstates + CD_AGG_NFailures( Inst(id)%agg )
       END IF
+      ! FAILURE rows: one fired flag per row at the mirror tail (0/1), after the dynamic points of
+      ! a deck whose rows list EI=0 lines (their reserves are Free points)
+      nstates = nstates + CD_AGG_NFailures( Inst(id)%agg )
       m%Nx    = nstates
       m%Nxtra = nstates
       ALLOCATE (x%states(MAX(nstates, 1)), STAT=ErrStat2)
@@ -4807,6 +4814,7 @@ CONTAINS
       INTEGER(IntKi)          :: range_es
       CHARACTER(ErrMsgLen)    :: range_em
       CHARACTER(24)           :: sb_txt(5)
+      CHARACTER(512)          :: cable_note
       REAL(wp)                :: ht_step, ht_resid, ht_eff, ht_solve, ht_am, ht_tan
       CHARACTER(ErrMsgLen)    :: ErrMsg2
 
@@ -4855,6 +4863,11 @@ CONTAINS
                               ' needed more than ei0_substep_max; '//TRIM(sb_txt(5))// &
                               ' kept the whole step after a sub-step did not converge.' )
                END IF
+               ! what became of the finite-EI cables a FAILURE row released
+               DO k_i = 1, Inst(m%CDInst)%agg%ncable
+                  CALL CD_AGG_Cable_Note( Inst(m%CDInst)%agg, k_i, cable_note )
+                  IF (LEN_TRIM(cable_note) > 0) CALL WrScr( '   CableDyn: '//TRIM(cable_note) )
+               END DO
                IF (Inst(m%CDInst)%prof_enabled) THEN
                   CALL WrScr( '    CableDyn profile: init_s='// &
                               TRIM(Num2LStr(REAL(Inst(m%CDInst)%prof_t_init, DbKi)))// &
@@ -5689,7 +5702,8 @@ CONTAINS
                CD_HFMF_BoundaryMirrorSize( inst_%agg%cables(ic) ) - &
                CD_HFMF_ForceMirrorSize( inst_%agg%cables(ic) ) - &
                CD_HFMF_VIVMirrorSize( inst_%agg%cables(ic) ) - &
-               CD_HFMF_TorsionMirrorSize( inst_%agg%cables(ic) ))/3
+               CD_HFMF_TorsionMirrorSize( inst_%agg%cables(ic) ) - &
+               CD_HFMF_ReleaseMirrorSize( inst_%agg%cables(ic) ))/3
          LinStr = 'Cable '//TRIM(Num2LStr(ic))
          ! Build the per-DOF linearization names in an explicit pre-allocated loop, NOT an
          ! inline implied-do array constructor: an impure function (Num2LStr) evaluated inside
@@ -6195,9 +6209,25 @@ CONTAINS
          END IF
          koff = koff + 3*ncd
       END IF
+      nfl = CD_AGG_NFailures( inst_%agg )
+      IF (npd == 0 .AND. nfl > 0) THEN
+         ! FAILURE rows of finite-EI cables alone: only the fired flags, since a cable's released
+         ! ends came back with its own mirror above
+         IF (koff + nfl > SIZE(states)) THEN
+            CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the failure-flag mirror extends '// &
+                             'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
+         END IF
+         BLOCK
+            LOGICAL :: flg(nfl)
+            flg = states(koff + 1:koff + nfl) > 0.5_DbKi
+            CALL CD_AGG_Set_Failure_Flags( inst_%agg, flg, es, em )
+            IF (es /= CD_AGG_OK) THEN
+               CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
+            END IF
+         END BLOCK
+      END IF
       IF (npd > 0 .AND. inst_%agg%has_sys) THEN
          ncd = CD_System_NSystemCoupledDOF( inst_%agg%sys%fast%system )
-         nfl = CD_AGG_NFailures( inst_%agg )
          IF (koff + 3*ncd + npd + nfl > SIZE(states)) THEN
             CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the dynamic-point mirror extends '// &
                              'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
@@ -6245,9 +6275,10 @@ CONTAINS
    SUBROUTINE reload_cable_mirrors(inst_, m, states, t_clock, torsion_only, koff, ErrStat, ErrMsg)
       !! Unpack each cable's [v; q; a] free-DOF mirror (with its torsion tail) from the
       !! checkpoint x%states layout. koff returns the offset past the cable block. With
-      !! torsion_only, only the cables restrained in torsion are unpacked: the checkpoint
-      !! rebuild restores their committed twist before it moves the fairlead to the restart
-      !! pose, whose preflight bounds the twist change against that committed value.
+      !! torsion_only, only the cables restrained in torsion and those a FAILURE row can release
+      !! are unpacked: the checkpoint rebuild restores their committed twist and released ends
+      !! before it moves the fairlead to the restart pose, whose preflight bounds the twist change
+      !! against that committed value and which a released end no longer follows.
       TYPE(CD_OF_Instance),         INTENT(INOUT) :: inst_
       TYPE(CD_MiscVarType),         INTENT(IN)    :: m
       REAL(R8Ki),                   INTENT(IN)    :: states(:)
@@ -6273,7 +6304,8 @@ CONTAINS
                              ' mirror extends past the state vector.', ErrStat, ErrMsg, RoutineName )
             RETURN
          END IF
-         IF (torsion_only .AND. .NOT. inst_%agg%cables(ic)%line%torsion%active) THEN
+         IF (torsion_only .AND. .NOT. (inst_%agg%cables(ic)%line%torsion%active .OR. &
+                                       inst_%agg%cables(ic)%releasable)) THEN
             koff = koff + csz
             CYCLE
          END IF
@@ -6534,22 +6566,22 @@ CONTAINS
          END IF
          states(koff + 1:koff + npd) = REAL(inst_%ws_cbuf(1:npd), DbKi)
          koff = koff + npd
-         ! FAILURE fired flags at the mirror tail (0/1 per row)
-         nfl = CD_AGG_NFailures( inst_%agg )
-         IF (nfl > 0) THEN
-            IF (koff + nfl > SIZE(states)) THEN
-               CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the failure-flag mirror extends '// &
-                                'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
-            END IF
-            BLOCK
-               LOGICAL :: flg(nfl)
-               CALL CD_AGG_Get_Failure_Flags( inst_%agg, flg, es, em )
-               IF (es /= CD_AGG_OK) THEN
-                  CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
-               END IF
-               states(koff + 1:koff + nfl) = MERGE(1.0_DbKi, 0.0_DbKi, flg)
-            END BLOCK
+      END IF
+      ! FAILURE fired flags at the mirror tail (0/1 per row)
+      nfl = CD_AGG_NFailures( inst_%agg )
+      IF (nfl > 0) THEN
+         IF (koff + nfl > SIZE(states)) THEN
+            CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the failure-flag mirror extends '// &
+                             'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
          END IF
+         BLOCK
+            LOGICAL :: flg(nfl)
+            CALL CD_AGG_Get_Failure_Flags( inst_%agg, flg, es, em )
+            IF (es /= CD_AGG_OK) THEN
+               CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
+            END IF
+            states(koff + 1:koff + nfl) = MERGE(1.0_DbKi, 0.0_DbKi, flg)
+         END BLOCK
       END IF
    END SUBROUTINE pack_state_mirror_ary
 
