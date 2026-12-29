@@ -126,7 +126,7 @@ on the seabed.
 
 To break the line inside instead, for example 160 m along it from the fairlead, write
 `1 L1@160 1 100.0 0`: the upper piece keeps hanging on the platform and the lower one stays on the
-anchor. The seabed friction may then stay on.
+anchor.
 
 The channels to read for an ALS check:
 
