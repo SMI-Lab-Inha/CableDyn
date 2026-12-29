@@ -69,7 +69,7 @@ MODULE CableDyn_OpenFAST_Aggregate
                                  CD_ChannelRow, CD_Channel_Row_Reset, CD_Cable_Deck_Node, &
                                  CD_Channel_Unit, CD_DECK_NAMELEN, CD_LineInitSummary, &
                                  DeckFailure, DeckLine, DeckPoint, CD_Fire_Deck_Failures, &
-                                 CD_Replay_Deck_Failures, CD_Check_System_Plausibility, &
+                                 CD_Replay_Deck_Failures, CD_Report_Unfired_Failures, CD_Check_System_Plausibility, &
                                  CD_Rigid6RuntimeType, CD_Step_Aggregate_Rigid6, CD_Rigid6_NBodies, &
                                  CD_Rigid6_Snapshot, CD_Rigid6_Restore, CD_Rigid6_End, &
                                  CD_Rigid6_MirrorSize, CD_Rigid6_Get_States, CD_Rigid6_Set_States, &
@@ -129,6 +129,7 @@ MODULE CableDyn_OpenFAST_Aggregate
   PUBLIC :: CD_AGG_End
   PUBLIC :: CD_AGG_NFailures
   PUBLIC :: CD_AGG_NFired
+  PUBLIC :: CD_AGG_Report_Unfired_Failures
   PUBLIC :: CD_AGG_Get_Substep_Counts
   PUBLIC :: CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags
   PUBLIC :: CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl
@@ -2550,6 +2551,12 @@ CONTAINS
     n = 0
     IF (ALLOCATED(self%failures)) n = COUNT(self%failures%failed)
   END FUNCTION CD_AGG_NFired
+
+  SUBROUTINE CD_AGG_Report_Unfired_Failures(self)
+    !! The end-of-run lines on FAILURE rows that never fired (nothing without such rows).
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    IF (ALLOCATED(self%failures)) CALL CD_Report_Unfired_Failures(self%failures)
+  END SUBROUTINE CD_AGG_Report_Unfired_Failures
 
   SUBROUTINE CD_AGG_Get_Substep_Counts(self, calls, events, max_used, capped, fallbacks)
     !! The rotation- and snap-resolved sub-stepping diagnostics of the EI=0 lines of the

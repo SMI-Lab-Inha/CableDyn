@@ -17,6 +17,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - `maxStrain` also guards the finite-EI cables of coupled and mixed decks. Before, a cable drawn far
   beyond its length by a drifting platform was never stopped.
 - Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: a chain breaks beside a power cable.
+- A completed run names every `FAILURE` row that never fired. A `FailTime` after `TMax` or a
+  `FailTen` that was not reached gave an intact-line run without a word.
 
 ### Fixed
 

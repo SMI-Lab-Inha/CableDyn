@@ -89,6 +89,7 @@ MODULE CableDyn
                                           CD_AGG_Snapshot, CD_AGG_Restore, &
                                           CD_AGG_NMovingPoints, CD_AGG_NDynamicPoints, CD_AGG_Refresh_PointMesh, &
                                           CD_AGG_NFailures, CD_AGG_NFired, CD_AGG_Get_Substep_Counts, &
+                                          CD_AGG_Report_Unfired_Failures, &
                                           CD_AGG_HasRigid6, CD_AGG_HasRod, CD_AGG_HasPoint3, &
                                           CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &
                                           CD_AGG_Set_Rigid6_States, &
@@ -4816,6 +4817,7 @@ CONTAINS
                ! the provenance record: complete, or stopped when the run ended on an error
                IF (m%HostComplete) THEN
                   CALL prov_write( Inst(m%CDInst), 'complete' )
+                  CALL CD_AGG_Report_Unfired_Failures( Inst(m%CDInst)%agg )
                ELSE
                   CALL prov_write( Inst(m%CDInst), 'stopped' )
                END IF

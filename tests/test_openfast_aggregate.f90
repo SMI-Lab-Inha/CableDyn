@@ -34,7 +34,8 @@ PROGRAM test_openfast_aggregate
                                          CD_AGG_SOLVEFAIL, &
                                          CD_AGG_NumChannels, CD_AGG_ChannelHeader, CD_AGG_EvalChannel, &
                                          CD_AGG_WriteStaticProfile, CD_AGG_GetInitMetadata, CD_AGG_GetInitLine, &
-                                         CD_AGG_NFailures, CD_AGG_NFired, CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags, &
+                                         CD_AGG_NFailures, CD_AGG_NFired, &
+                                         CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags, &
                                          CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl, &
                                          CD_AGG_Refresh_PointMesh, CD_AGG_HasRigid6, CD_AGG_HasRod, &
                                          CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &

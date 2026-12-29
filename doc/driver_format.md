@@ -1554,15 +1554,28 @@ FailID  Point  Line(s)  FailTime  FailTen
 | `FailID` | integer; rows are numbered 1, 2, 3, … in order |
 | `Point` | the point the lines detach from: `P<n>` or a positive integer id. Rod ends (`R<n>A`/`R<n>B`) are rejected |
 | `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point` |
-| `FailTime` | trigger time [s]; `0` disables the time trigger |
-| `FailTen` | trigger tension [N] at the attached line end, compared with the line's `FairTen<L>` or `AnchTen<L>` there; `0` disables the tension trigger |
+| `FailTime` | trigger time [s]; `0` (or a negative value) disables the time trigger |
+| `FailTen` | trigger tension [N] at the attached line end, compared with the line's `FairTen<L>` or `AnchTen<L>` there; `0` (or a negative value) disables the tension trigger |
 
 At least one of `FailTime > 0` or `FailTen > 0` is required; both must be finite. At each
 committed step an unfailed row fires when `t >= FailTime` (if positive) or when the attached-end
 tension of any listed line reaches `FailTen` (if positive). Firing moves the listed line ends onto
 a new free point with id = largest deck point id + row number, and prints
 `CableDyn: FAILURE <id> triggered at t = ...`. A row whose lines were already detached by an
-earlier row has no effect.
+earlier row has no effect. At the end of a completed run a row that never fired is reported with
+`CableDyn: FAILURE <id> did not trigger during the run`.
+
+After the break the tension at the released end is zero, and its load leaves the point at once
+(`Point<P>F`). The end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), the end
+node of its range graph and its node-tension channel still report the force on the lumped end node:
+inertia, damping and seabed contact of half an element. It peaks when the end hits the seabed, where
+the contact damping `cBot` on half an element times the impact speed can reach several MN on a chain.
+The peak falls with the element length instead of converging, and it is no tension in the line. Do
+not use these values after the break, or leave the broken line out of the range graphs. The segments
+next to the end, the other end of the line and all other lines are not affected.
+Where the free end comes to rest on the seabed depends on `dtM` and the mesh (tens of metres for an
+850 m chain), so do not read a clearance from one run. A stiff, taut rope that snaps back needs a
+smaller `dtM` than the intact line; compare two steps.
 
 FAILURE rows are used by three routes: the standalone EI = 0 dynamic point-system run, the
 standalone Rigid6 body run, and the OpenFAST aggregate for non-FAST.Farm decks without Rigid6

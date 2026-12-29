@@ -259,6 +259,7 @@ MODULE CableDyn_DeckDriver
   PUBLIC :: CD_Attachment_Discrete_Verdict
   PUBLIC :: CD_Check_System_Plausibility
   PUBLIC :: CD_Replay_Deck_Failures
+  PUBLIC :: CD_Report_Unfired_Failures
   PUBLIC :: CD_Classify_Dynamic_Completion
   ! Geometric output-channel helpers, exposed so the channel gate (test_driver_channels)
   ! can verify curvature/bend-moment/declination/azimuth against hand-computed geometry.
@@ -22495,6 +22496,7 @@ CONTAINS
     CALL CD_Classify_Dynamic_Completion('dynamic point-system run', nstep, miss_count, max_consecutive_miss, &
                                         first_miss_time, last_miss_time, converged, ErrStat, ErrMsg)
     IF (ErrStat == CD_DECKDRV_OK) CALL report_system_line_audits(system, lines, opts%dtM)
+    IF (ErrStat == CD_DECKDRV_OK .AND. PRESENT(failures)) CALL CD_Report_Unfired_Failures(failures)
     IF (ErrStat == CD_DECKDRV_OK .AND. converged) CALL range_write(output_work%rset, out_root, ErrStat, ErrMsg)
   END SUBROUTINE write_system_dynamic_out
 
@@ -22576,6 +22578,17 @@ CONTAINS
     END DO
   END SUBROUTINE CD_Replay_Deck_Failures
 
+  SUBROUTINE CD_Report_Unfired_Failures(failures)
+    !! At the end of a run, one line per FAILURE row that never fired (a FailTime after the end
+    !! or a FailTen that was not reached): such a run is an intact-line run.
+    TYPE(DeckFailure), INTENT(IN) :: failures(:)
+    INTEGER :: k
+    DO k = 1, SIZE(failures)
+      IF (.NOT. failures(k)%failed) WRITE (*, '(A,I0,A)') 'CableDyn: FAILURE ', failures(k)%fail_id, &
+        ' did not trigger during the run -- its line end(s) stayed attached'
+    END DO
+  END SUBROUTINE CD_Report_Unfired_Failures
+
   PURE SUBROUTINE drop_seabed_friction(opts)
     !! The options without seabed friction: those of the EI = 0 lines of a coupled FAILURE deck,
     !! whose reserve points make them a dynamic-point system.
@@ -22592,8 +22605,8 @@ CONTAINS
     !! ANY listed line >= FailTen (when > 0). That tension is the force of the line on its
     !! point, the FairTen/AnchTen channel value; the end segment's tension differs from it
     !! by the load on half an element and would fire late or, near a peak, not at all. Firing
-    !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max deck point id +
-    !! row index, the init rule).
+    !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max
+    !! deck point id + row index, the init rule).
     TYPE(CD_SystemType), INTENT(INOUT) :: system
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     TYPE(DeckPoint), INTENT(IN) :: points(:)
@@ -22886,6 +22899,7 @@ CONTAINS
     CALL CD_Classify_Dynamic_Completion('Rigid6 dynamic run', nstep, miss_count, max_consecutive_miss, &
                                         first_miss_time, last_miss_time, converged, ErrStat, ErrMsg)
     IF (ErrStat == CD_DECKDRV_OK) CALL report_system_line_audits(system, lines, opts%dtM)
+    IF (ErrStat == CD_DECKDRV_OK .AND. PRESENT(failures)) CALL CD_Report_Unfired_Failures(failures)
     IF (ErrStat == CD_DECKDRV_OK .AND. converged) CALL range_write(output_work%rset, out_root, ErrStat, ErrMsg)
   END SUBROUTINE write_rigid6_dynamic_out
 
