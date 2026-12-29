@@ -6843,7 +6843,7 @@ CONTAINS
     spring%aniso = model%seabed_friction_aniso
     IF (spring%aniso) THEN
       spring%mu_axial = model%seabed_mu_axial
-      spring%axis = friction_axis(model%q, node)
+      spring%axis = friction_axis(model, model%q, node)
     END IF
     spring%d = model%q(d0:d0 + 1) - model%fr_anchor(:, node)
     spring%normal = seabed_normal_reaction(model, model%q(d0), model%q(d0 + 1), model%q(d0 + 2), &
