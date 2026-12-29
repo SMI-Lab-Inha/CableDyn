@@ -64,7 +64,7 @@ staggered    bodyScheme - Bodies with their lines {monolithic=implicit; staggere
 False     modified_newton  - Tangent-reuse mode {False=full Newton; True=guarded reuse} [default: False]
 False     adaptive_mesh    - Automatic finite-EI refinement {False; True} [default: False]
 dynamic_solver 1.0e-8 1.0e-14 30 12 - Relative tolerance, absolute tolerance, max iterations, backtracks [defaults shown]
-none      frictionMu       - Seabed friction coefficient {none; value>=0; FAILURE decks: none} [default: none]
+none      frictionMu       - Seabed friction coefficient {none; value>=0} [default: none]
 none      current          - Current model and velocity (m/s) {none; uniform; profile} [default: none]
 0         WaterKin         - Water-kinematics source {0/none; file; SEASTATE coupled only} [default: no policy]
 -- Complete option/default reference: cabledyn_options_reference.dat and doc/options.rst.

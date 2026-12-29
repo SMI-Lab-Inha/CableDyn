@@ -1015,9 +1015,6 @@ The deck is validated under the standalone-deck rules:
        deck through ``CableDyn_UpdatePointFluidFields``
    * - FAST.Farm ``Turbine<J>`` points
      - the OpenFAST module in FAST.Farm
-   * - ``frictionMu`` in a deck that has ``Free`` or ``Connect`` points
-     - the point-system solver does not combine seabed friction with ``Free`` or ``Connect``
-       points. Friction is available in decks without them.
 
 .. important::
 

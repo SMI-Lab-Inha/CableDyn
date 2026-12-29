@@ -243,7 +243,9 @@ Seabed
   reaction (spring plus damper). It is isotropic by default (``frictionMu``);
   ``frictionMuAxial`` and ``frictionMuLateral`` (the OrcaFlex axial and normal coefficients)
   make the capacity depend on the slip direction relative to the line (:doc:`theory`). It holds
-  its force at rest, and in a deck current the static solve includes it. Rigid rods and Rigid6
+  its force at rest, and in a deck current the static solve includes it. A ``Connect``/``Free``
+  point or ``Point3`` buoy with ``Mass`` or ``Vol`` has the same spring under its footprint, with
+  the lateral coefficient. Rigid rods and Rigid6
   bodies use isotropic Coulomb friction on the horizontal velocity with the lateral coefficient,
   regularised over :math:`10^{-3}` m/s and bounded the same way. Friction requires a dynamic run
   with a declared seabed.

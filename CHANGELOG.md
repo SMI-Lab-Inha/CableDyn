@@ -14,8 +14,15 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 - In OpenFAST (`CompMooring = 5`) a `FAILURE` row can break an `EI = 0` line on a deck that also
   holds finite-EI cables, wherever the cables stand in the deck. A row that lists a cable is refused
-  by name. The `EI = 0` lines of such a deck run without seabed friction, `frictionMu` acts on the
-  cables alone, and a note says so.
+  by name.
+- Seabed friction (`frictionMu`, `frictionMuAxial`, `frictionMuLateral`) on decks with `Connect` or
+  `Free` points, `Point3` buoys or a `FAILURE` section, standalone and in OpenFAST, and on `Rigid6`
+  and rod decks in the staggered march and in OpenFAST. These decks refused it. A broken line now
+  sticks and slips on the seabed, and a `FAILURE` row that never fires leaves the results of the deck
+  unchanged. A point with `Mass` or `Vol` has friction under its own footprint, with the lateral
+  coefficient. In a current the static balance of `Connect`/`Free` points includes the friction of
+  the points and of their lines, so the run starts at rest. The balance of bodies and free rods does
+  not. `staticsFriction asLaid` still needs line ends that the static solve holds.
 - `maxStrain` also guards the finite-EI cables of coupled and mixed decks. Before, a cable drawn far
   beyond its length by a drifting platform was never stopped.
 - Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: a chain breaks beside a power cable.

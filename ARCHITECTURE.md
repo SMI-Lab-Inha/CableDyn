@@ -352,7 +352,10 @@ depends on the slip direction relative to the horizontal line axis (the OrcaFlex
 axial and normal coefficients); an equal pair is the isotropic law. In a deck
 current the static solve holds the line with smoothly capped friction springs from
 its still-water laid shape and seeds the anchors with their forces. All terms have
-analytic Jacobians.
+analytic Jacobians. A `Connect`/`Free` point or `Point3` buoy with a footprint has the
+same spring (lateral coefficient) on its own contact force. In the staggered point step
+the springs at a point, its own and those of the line end nodes on it, are solved with
+the point's end-of-step position (`solve_point_friction` in `CableDyn_System`).
 
 ### Modal analysis
 

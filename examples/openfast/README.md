@@ -121,7 +121,8 @@ At the break the log prints `CableDyn: FAILURE 1 triggered at t = 100.0000 s, de
 end(s) onto reserve point 7`; the detached end then moves freely and OpenFAST carries on with the
 platform on lines 2 and 3. Set `FailTime` to `0` and `FailTen` to a tension in N to break the line
 the first time its fairlead tension reaches that value instead. `FAILURE` breaks `EI = 0` lines, on
-decks without Rigid6 bodies or FAST.Farm turbines; those lines run without seabed friction.
+decks without Rigid6 bodies or FAST.Farm turbines. `frictionMu` holds the intact and the broken lines
+on the seabed.
 
 The channels to read for an ALS check:
 
@@ -149,8 +150,7 @@ takes about 60 s.
 `"CableDyn_UMaine_line_failure_cable.dat"`. The 400 s run takes about 90 s.
 
 - Only the chains can break. A `FAILURE` row that lists line 4 stops the run at initialisation.
-- The chains run without seabed friction from the static start on. `frictionMu` holds the cable
-  alone, and an initialisation note says so.
+- `frictionMu` holds the cable and the chains on the seabed, the broken chain included.
 - In the same sea the platform drifts down-wave towards the seabed end of the cable (`PtfmSurge`
   147 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.7 and
   13.6 kN, while `Curv4N38` at its sag bend rises from 0.10 to 0.32 1/m. Compare it with the

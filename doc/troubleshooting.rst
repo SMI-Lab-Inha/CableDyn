@@ -192,10 +192,6 @@ Clock, motion, and environment
        need no ``dtM`` there.
    * - ``OPTION waves requires WtrDpth``
      - waves need a flat depth; a ``bathymetryFile`` alone does not satisfy the wave model.
-   * - ``seabed friction is not supported on decks with Connect/Free points, bodies or rods on
-       this route (coupled Rigid6/ROD decks, point decks and the staggered body scheme)``
-     - these routes have no seabed friction. Remove ``frictionMu``, or run a standalone body or
-       rod deck on the default ``monolithic`` body scheme.
    * - ``OPTION nModes is not supported for mixed EI=0/finite-EI decks; remove it or set it to 0``
      - a deck that mixes ``EI = 0`` and finite-EI lines writes no modal files. Run the modal
        analysis on a deck whose lines are all ``EI = 0`` or all finite-EI.
@@ -477,9 +473,8 @@ FAILURE and CONTROL sections
      - failures act on POINTS; name the point id (``P<n>`` or an integer).
    * - ``FAILURE requires a dynamic deck`` / ``FAILURE is not supported on finite-EI decks`` /
        ``... on ROD decks`` / ``FAILURE deck does not support motionFile coupling``
-       / ``... seabed friction``
-     - FAILURE runs on the ``EI = 0`` point-system and Rigid6 dynamic routes without rods,
-       ``motionFile``, or ``frictionMu``. A deck with finite-EI cables runs it in OpenFAST only.
+     - FAILURE runs on the ``EI = 0`` point-system and Rigid6 dynamic routes without rods or
+       ``motionFile``. A deck with finite-EI cables runs it in OpenFAST only.
    * - ``FAILURE N lists line L, a finite-EI cable``
      - only ``EI = 0`` lines can be detached; remove the cable from the row.
    * - ``FAILURE on a Rigid6 BODY deck does not support Connect/Free or Point3 body points``
@@ -766,8 +761,8 @@ Warnings and notes that do not stop a run
        deck current only, so a current points to ``frictionMu`` and a slope to
        ``staticsFriction asLaid``, which holds the run toward its as-laid position; a run without
        ``dtM`` and ``TMax`` has no seabed friction in its static solve at all; where friction
-       already acts, or the deck's route rejects it (``frictionMu`` beside ``Connect``/``Free``
-       points or ``Point3`` buoys, ``asLaid`` on the multibody march), it points to a shorter
+       already acts, or the deck's route rejects it (``asLaid`` beside ``Connect``/``Free``
+       points or ``Point3`` buoys and on the multibody march), it points to a shorter
        line. A run that the ``staticsFriction asLaid`` reference itself lays past the anchor is
        the deck's own layout and is not noted.
    * - ``Note: line ...: the static layout folds the grounded run back on itself (a ... deg turn
@@ -780,8 +775,7 @@ Warnings and notes that do not stop a run
    * - ``Note: line(s) ... on the seabed at the static start with no seabed friction``
      - a dynamic deck with a current and interior line nodes in seabed contact at the static
        start: nothing holds those nodes against the current, so the layout can drift along the
-       seabed through the run. Set ``frictionMu``; the note says so where the deck's route rejects
-       it. It is printed
+       seabed through the run. Set ``frictionMu``. It is printed
        once per run, and nothing in the solution changes. On the coupled route it takes the
        current known at initialisation (the deck's, or the host's steady current).
    * - ``Note: line ...: the equilibrium in the current is held in the vertical plane of the line; it
