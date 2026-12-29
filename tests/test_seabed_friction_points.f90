@@ -19,7 +19,8 @@ PROGRAM test_seabed_friction_points
   !!   * a FAILURE row that never fires leaves the output of a deck with friction unchanged, bit
   !!     for bit, in waves and a current;
   !!   * a clump that slides on its footprint decelerates by mu N/m (N its normal reaction) and
-  !!     stops after v^2 m/(2 mu N), and the stick spring's share mu N/(2 k);
+  !!     stops after v^2 m/(2 mu N), and the stick spring's share mu N/(2 k). Restored from a
+  !!     snapshot, or with its anchor put back as a checkpoint does, it repeats bit for bit;
   !!   * in a deck current the clump and its chains start at rest, held by friction: both marches
   !!     keep the static start, where a balance without friction starts with a transient;
   !!   * a clump that waves drive over the seabed slides alike in the monolithic and the staggered
@@ -28,6 +29,8 @@ PROGRAM test_seabed_friction_points
   USE CableDyn_DeckDriver, ONLY: CD_Run_Deck_Driver, CD_DECKDRV_OK, CD_Init_Deck_System
   USE CableDyn_System, ONLY: CD_SystemType, CD_End_System, CD_SYSTEM_OK, CD_Step_System_DynamicPoints, &
                              CD_System_Point_Base, CD_System_NFrictionPoints, &
+                             CD_System_Snapshot, CD_System_Restore, CD_Get_System_Point_Friction_Anchors, &
+                             CD_Set_System_Point_Friction_Anchors, &
                              CD_System_NSystemCoupledDOF, CD_Get_System_CoupledMotion, &
                              CD_Update_System_CoupledMotion, CD_System_Point_Friction
   USE CableDyn_Model, ONLY: CD_FrictionSpringType
@@ -241,6 +244,7 @@ CONTAINS
     system%points(p)%v = [0.0_wp, V0, 0.0_wp]
     y_max = 0.0_wp
     DO s = 1, 2000
+      IF (s == 100) CALL check_rewind(system, p, DT)
       CALL CD_Step_System_DynamicPoints(system, DT, cv, st, ni, es, em)
       IF (es /= CD_SYSTEM_OK .OR. .NOT. cv) THEN
         CALL require(.FALSE., 'clump slide: step: '//TRIM(em))
@@ -257,8 +261,8 @@ CONTAINS
     stop_exact = V0**2/(2.0_wp*MU*G) + 0.5_wp*MU*M*G/k_all
     WRITE (*, '(A,F8.5,A,F8.5,A,F8.5,A)') '  clump slide: farthest ', y_max, ' m (exact ', stop_exact, &
       ' m), end ', run, ' m'
-    WRITE (*, '(A,F10.2,A,F10.2,A,F7.4)') '    N ', spring%normal*k_all/spring%k, ' N (M g ', M*G, ' N), friction/(mu N) ', &
-      NORM2(frc)/(spring%mu*spring%normal)
+    WRITE (*, '(A,F10.2,A,F10.2,A,F7.4)') '    N ', spring%normal*k_all/spring%k, ' N (M g ', M*G, &
+      ' N), friction/(mu N) ', NORM2(frc)/(spring%mu*spring%normal)
     CALL require(ABS(y_max - stop_exact) < 0.01_wp*stop_exact, 'clump slide: it stops after v^2/(2 mu g)')
     ! it swings back by its stick spring, and never out of the reach of that
     CALL require(stop_exact - run <= 2.0_wp*MU*M*G/k_all, 'clump slide: it stays where it stopped')
@@ -267,6 +271,44 @@ CONTAINS
                  'clump slide: the footprint and the line ends carry the clump')
     CALL CD_End_System(system, es, em)
   END SUBROUTINE case_clump_slide
+
+  SUBROUTINE check_rewind(system, p, dt)
+    !! 20 steps of the slide, repeated from a snapshot, and once more from a snapshot whose
+    !! anchor has been lost and set again.
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    INTEGER, INTENT(IN) :: p
+    REAL(wp), INTENT(IN) :: dt
+    REAL(wp) :: anchor(2, 1), q_ref(3), anchor_ref(2, 1), anchor_end(2, 1)
+    INTEGER :: pass, i, es, ni
+    LOGICAL :: cv, st
+    CHARACTER(512) :: em
+    CALL CD_System_Snapshot(system, es, em)
+    CALL require(es == CD_SYSTEM_OK, 'clump rewind: snapshot: '//TRIM(em))
+    CALL CD_Get_System_Point_Friction_Anchors(system, anchor, es, em)
+    CALL require(ABS(anchor(2, 1) - system%points(p)%q(2)) > 1.0e-3_wp, 'clump rewind: the spring is stretched')
+    DO pass = 1, 3
+      IF (pass == 3) THEN
+        system%points(p)%fr_anchor = 0.0_wp
+        CALL CD_Set_System_Point_Friction_Anchors(system, anchor, es, em)
+        CALL require(es == CD_SYSTEM_OK, 'clump rewind: anchors: '//TRIM(em))
+      END IF
+      DO i = 1, 20
+        CALL CD_Step_System_DynamicPoints(system, dt, cv, st, ni, es, em)
+        CALL require(es == CD_SYSTEM_OK .AND. cv, 'clump rewind: step: '//TRIM(em))
+      END DO
+      CALL CD_Get_System_Point_Friction_Anchors(system, anchor_end, es, em)
+      IF (pass == 1) THEN
+        q_ref = system%points(p)%q
+        anchor_ref = anchor_end
+        CALL require(ABS(anchor_ref(2, 1) - anchor(2, 1)) > 1.0e-3_wp, 'clump rewind: the anchor is dragged along')
+      ELSE
+        CALL require(ALL(ABS(system%points(p)%q - q_ref) <= 0.0_wp) .AND. &
+                     ALL(ABS(anchor_end - anchor_ref) <= 0.0_wp), 'clump rewind: the steps repeat bit for bit')
+      END IF
+      CALL CD_System_Restore(system, es, em)
+      CALL require(es == CD_SYSTEM_OK, 'clump rewind: restore: '//TRIM(em))
+    END DO
+  END SUBROUTINE check_rewind
 
   SUBROUTINE case_static_start()
     !! The clump of case_clump_waves, lighter, in a current oblique to its two chains. The static
