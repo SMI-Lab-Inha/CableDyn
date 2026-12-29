@@ -326,8 +326,8 @@ CONTAINS
     CALL run_deck('frpt_start_n', 4, n0, ok)
     IF (.NOT. ok) RETURN
     DO k = 1, 2
-      CALL write_clump('frpt_start_'//SCHEME(k)(1:1)//'.dat', CL, S1C, S2C, CUR, TRIM(SCHEME(k)), 0.02_wp, 20.0_wp)
-      CALL run_deck('frpt_start_'//SCHEME(k)(1:1), 4, r, ok)
+      CALL write_clump('frpt_start_'//SCHEME(k) (1:1)//'.dat', CL, S1C, S2C, CUR, TRIM(SCHEME(k)), 0.02_wp, 20.0_wp)
+      CALL run_deck('frpt_start_'//SCHEME(k) (1:1), 4, r, ok)
       IF (.NOT. ok) RETURN
       moved = MAX(MAXVAL(ABS(r(3, :) - r(3, 1))), MAXVAL(ABS(r(4, :) - r(4, 1))))
       dten = MAXVAL(ABS(r(2, :) - r(2, 1)))/r(2, 1)
