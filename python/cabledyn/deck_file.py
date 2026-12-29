@@ -762,6 +762,42 @@ def _native_int(token: str) -> int:
     return value
 
 
+def _is_line_break(row: DeckRecord) -> bool:
+    """Whether a FAILURE row breaks a line at an arc length (``L<line>@<s>``)."""
+    return len(row.tokens) > 1 and row.tokens[1][:1].lower() == "l"
+
+
+def _line_break_segment(arc_length: float, sections: list[tuple[float, int]], where: str) -> int:
+    """Mirror the native ``resolve_line_breaks``: the segment, from End A, that a break cuts.
+
+    ``sections`` holds ``(length, NumSegs)`` from End A.
+    """
+    lengths = [length / count for length, count in sections for _ in range(count)]
+    total = math.fsum(lengths)
+    tolerance = 1.0e-9 * total
+    if not tolerance < arc_length < total - tolerance:
+        raise DeckFormatError(
+            f"{where}: FAILURE arc length must lie inside the line, whose unstretched length is "
+            f"{total:.10g} m; a break at an end is a FAILURE row at the point of that end"
+        )
+    if len(lengths) < 3:
+        raise DeckFormatError(f"{where}: a line that breaks inside needs at least 3 segments")
+    top = 0.0
+    segment = len(lengths)
+    for number, length in enumerate(lengths, start=1):
+        top += length
+        if arc_length < top - tolerance:
+            segment = number
+            break
+    if segment in (1, len(lengths)):
+        raise DeckFormatError(
+            f"{where}: FAILURE position is in the {'first' if segment == 1 else 'last'} segment of "
+            f"the line; give an arc length from {lengths[0]:.10g} m to less than "
+            f"{total - lengths[-1]:.10g} m, or a FAILURE row at the point of that end"
+        )
+    return segment
+
+
 def _native_id_suffix(text: str) -> int:
     """Mirror the native ``int_suffix``: all digits, positive, 32-bit; else 0."""
     if not text or not text.isascii() or not text.isdigit():
@@ -2803,6 +2839,38 @@ class DeckFile:
     def _label(self) -> str:
         return f"edited copy of {self._source_label}" if self._edited else self._source_label
 
+    def _check_line_break(self, row: DeckRecord, expected_id: int, line_ids: set[str]) -> str:
+        """Check a FAILURE row whose Point field is ``L<line>@<s>``; return its line id."""
+        line_token, separator, arc_token = row.tokens[1][1:].partition("@")
+        try:
+            failure_id = _native_int(row.tokens[0])
+            line_id = str(_native_int(line_token))
+            arc_length = _native_float(arc_token)
+            if not separator or not math.isfinite(arc_length):
+                raise ValueError
+        except ValueError as exc:
+            raise DeckFormatError(
+                f"{self._at(row)}: a FAILURE break inside a line is L<line>@<arc length>, the "
+                "unstretched arc length in m from End A (L1@250)"
+            ) from exc
+        if failure_id != expected_id or line_id not in line_ids:
+            raise DeckFormatError(
+                f"{self._at(row)}: FAILURE IDs must be sequential and reference a line"
+            )
+        try:
+            listed = [str(_native_int(value)) for value in row.tokens[2].split(",")]
+            triggers = [_native_float(value) for value in row.tokens[3:5]]
+        except ValueError as exc:
+            raise DeckFormatError(f"{self._at(row)}: malformed FAILURE identifiers") from exc
+        if listed != [line_id]:
+            raise DeckFormatError(
+                f"{self._at(row)}: FAILURE at an arc length breaks line {line_id} alone: its "
+                f"Line(s) field must be {line_id}"
+            )
+        if not all(math.isfinite(value) for value in triggers) or max(triggers) <= 0.0:
+            raise DeckFormatError(f"{self._at(row)}: FAILURE needs FailTime > 0 or FailTen > 0")
+        return line_id
+
     def _at(self, row: DeckRecord) -> str:
         """Return the ``<source>:<line>`` location of ``row`` for error messages."""
         return f"{self._label}:{row.index + 1}"
@@ -4748,6 +4816,8 @@ class DeckFile:
         section_types_by_line: dict[str, list[str]] = {line_id: [] for line_id in line_ids}
         line_nelems: dict[str, int] = dict.fromkeys(line_ids, 0)
         line_lengths: dict[str, float] = dict.fromkeys(line_ids, 0.0)
+        # (length, NumSegs) of the sections in the order of the rows
+        line_sections: dict[str, list[tuple[float, int]]] = {key: [] for key in line_ids}
         normalized_line_endpoints: dict[str, tuple[str, str]] = {}
         # lines whose stock anchor-first row the native reader turns around (its ends swap)
         swapped_lines: set[str] = set()
@@ -4813,6 +4883,7 @@ class DeckFile:
                 section_types_by_line[str(_native_int(row.tokens[0]))].append(line_type.lower())
                 line_nelems[str(_native_int(row.tokens[0]))] += segments
                 line_lengths[str(_native_int(row.tokens[0]))] += length
+                line_sections[str(_native_int(row.tokens[0]))].append((length, segments))
             else:
                 endpoints = row.tokens[1:3]
             try:
@@ -4911,6 +4982,7 @@ class DeckFile:
             section_types_by_line[line_id].append(line_type.lower())
             line_nelems[line_id] += segments
             line_lengths[line_id] += length
+            line_sections[line_id].append((length, segments))
         uncovered = line_ids.difference(section_lines)
         if uncovered:
             raise DeckFormatError(
@@ -5831,9 +5903,30 @@ class DeckFile:
                 raise DeckFormatError(f"{self._label}: duplicate SYROPE IC line assignment")
             assigned_syrope.update(ids)
 
+        broken_segments: dict[str, list[int]] = {}
         for expected_id, row in enumerate(self._rows("FAILURE"), start=1):
             if len(row.tokens) != 5:
                 raise DeckFormatError(f"{self._at(row)}: FAILURE row needs 5 fields")
+            if _is_line_break(row):
+                line_id = self._check_line_break(row, expected_id, line_ids)
+                if finite_ei_lines.intersection({line_id}) or line_id in finite_line_ids:
+                    raise DeckFormatError(
+                        f"{self._at(row)}: FAILURE can break EI = 0 lines only, line {line_id} is "
+                        "a finite-EI cable"
+                    )
+                sections = line_sections[line_id]
+                if line_id in swapped_lines:
+                    sections = sections[::-1]
+                segment = _line_break_segment(
+                    _native_float(row.tokens[1].split("@", 1)[1]), sections, self._at(row)
+                )
+                if any(abs(segment - other) == 1 for other in broken_segments.get(line_id, [])):
+                    raise DeckFormatError(
+                        f"{self._at(row)}: another FAILURE row breaks the neighbouring segment of "
+                        f"line {line_id}; leave at least one whole segment between two breaks"
+                    )
+                broken_segments.setdefault(line_id, []).append(segment)
+                continue
             try:
                 failure_id = _native_int(row.tokens[0])
                 point_token = row.tokens[1]

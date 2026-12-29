@@ -3615,6 +3615,37 @@ def test_failure_rows_fail_closed(row, message):
         DeckFile.from_text(text)
 
 
+def test_failure_rows_accept_an_arc_length():
+    rows = ("1 L1@160 1 10.0 0", "2 l1@2.5e2 1 0 5e5")
+    text = _with_section(_TIMED, "FAILURE", _FAILURE_HEADER, *rows)
+    assert DeckFile.from_text(text).text() == text
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (("1 L1@0 1 10.0 0",), "must lie inside the line"),
+        (("1 L1@-4 1 10.0 0",), "must lie inside the line"),
+        (("1 L1@410 1 10.0 0",), "must lie inside the line"),
+        (("1 L1@9.9 1 10.0 0",), "in the first segment"),
+        (("1 L1@400 1 10.0 0",), "in the last segment"),
+        (("1 L1 1 10.0 0",), "break inside a line is L<line>@<arc length>"),
+        (("1 L1@x 1 10.0 0",), "break inside a line is L<line>@<arc length>"),
+        (("1 L1@inf 1 10.0 0",), "break inside a line is L<line>@<arc length>"),
+        (("1 L9@100 9 10.0 0",), "FAILURE IDs must be sequential and reference a line"),
+        (("2 L1@100 1 10.0 0",), "FAILURE IDs must be sequential and reference a line"),
+        (("1 L1@100 2 10.0 0",), "breaks line 1 alone"),
+        (("1 L1@100 1,1 10.0 0",), "breaks line 1 alone"),
+        (("1 L1@100 1 0 0",), "FAILURE needs FailTime > 0 or FailTen > 0"),
+        (("1 L1@105 1 1 0", "2 L1@115 1 1 0"), "neighbouring segment"),
+    ],
+)
+def test_failure_rows_at_an_arc_length_fail_closed(rows, message):
+    text = _with_section(_TIMED, "FAILURE", _FAILURE_HEADER, *rows)
+    with pytest.raises(DeckFormatError, match=message):
+        DeckFile.from_text(text)
+
+
 def test_control_rows_accept_repeated_assignment_to_one_channel():
     text = _with_section(_STATIC, "CONTROL", "Channel Lines", "1 1", "1 1")
     assert DeckFile.from_text(text).text() == text

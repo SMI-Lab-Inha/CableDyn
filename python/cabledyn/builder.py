@@ -794,23 +794,31 @@ class SyropeIC:
 class Failure:
     """One ``FAILURE`` row. Its ``FailID`` is its position in :attr:`DeckModel.failures`.
 
+    Lines detach from a point (:attr:`point`), or one line breaks inside
+    (:attr:`arc_length`); a row has one of the two.
+
     Attributes
     ----------
-    point : Point
-        The point the lines detach from.
+    point : Point | None
+        The point the lines detach from; ``None`` for a break inside a line.
     lines : list[Line]
-        The lines that detach; each must attach to :attr:`point`. A finite-EI line keeps its
-        mesh and its end becomes free.
+        The lines that detach, each attached to :attr:`point` (a finite-EI
+        line keeps its mesh and its end becomes free), or the one ``EI = 0``
+        line that breaks inside.
     fail_time : float
         Trigger time in s; ``0`` disables the time trigger.
     fail_tension : float
-        Trigger tension in N; ``0`` disables the tension trigger.
+        Trigger tension in N, at the line end or in the segment that breaks;
+        ``0`` disables the tension trigger.
+    arc_length : float | None
+        Unstretched arc length from End A in m at which the line breaks.
     """
 
-    point: Point
+    point: Point | None
     lines: list[Line]
     fail_time: float = 0.0
     fail_tension: float = 0.0
+    arc_length: float | None = None
 
 
 @dataclass(eq=False)
@@ -2283,7 +2291,10 @@ class DeckModel:
         fail_time: float = 0.0,
         fail_tension: float = 0.0,
     ) -> Failure:
-        """Add a ``FAILURE`` row; its ``FailID`` is its position in :attr:`failures`.
+        """Add a ``FAILURE`` row that detaches line ends from a point.
+
+        Its ``FailID`` is its position in :attr:`failures`. See
+        :meth:`add_line_break` for a break inside a line.
 
         Returns
         -------
@@ -2291,6 +2302,38 @@ class DeckModel:
             The new row.
         """
         item = Failure(self._point(point), self._lines_of(lines), fail_time, fail_tension)
+        self._failures.append(item)
+        return item
+
+    def add_line_break(
+        self,
+        line: Line | int,
+        arc_length: float,
+        *,
+        fail_time: float = 0.0,
+        fail_tension: float = 0.0,
+    ) -> Failure:
+        """Add a ``FAILURE`` row that breaks a line at an arc length.
+
+        Parameters
+        ----------
+        line : Line | int
+            An ``EI = 0`` line of at least three segments.
+        arc_length : float
+            Unstretched arc length from End A in m. The segment that holds it
+            breaks, at its middle; it may not be the first or last segment.
+        fail_time : float
+            Trigger time in s; ``0`` disables the time trigger.
+        fail_tension : float
+            Trigger tension of the segment in N; ``0`` disables the tension
+            trigger.
+
+        Returns
+        -------
+        Failure
+            The new row.
+        """
+        item = Failure(None, [self._line(line)], fail_time, fail_tension, arc_length)
         self._failures.append(item)
         return item
 
@@ -2676,7 +2719,8 @@ class DeckModel:
             for line in multi.lines:
                 self._member(line, self._lines, "line")
         for failure in self._failures:
-            self._member(failure.point, self._points, "point")
+            if failure.point is not None:
+                self._member(failure.point, self._points, "point")
         for load in self._external_loads:
             self._member(load.body, self._bodies, "body")
 
@@ -3242,7 +3286,7 @@ class DeckModel:
         rows = [
             [
                 str(number),
-                f"P{_int(row.point.id, 'failure point')}",
+                _failure_place(row),
                 _line_list(row.lines),
                 _num(row.fail_time, "FAILURE"),
                 _num(row.fail_tension, "FAILURE"),
@@ -3294,6 +3338,17 @@ def _describe(obj: object) -> str:
     if isinstance(object_id, int):
         return f"{type(obj).__name__} {object_id}"
     return type(obj).__name__
+
+
+def _failure_place(row: Failure) -> str:
+    """The ``Point`` field of a ``FAILURE`` row: ``P<n>``, or ``L<line>@<s>`` inside a line."""
+    if (row.point is None) == (row.arc_length is None):
+        raise ValueError("a FAILURE row needs either a point or an arc length")
+    if row.point is not None:
+        return f"P{_int(row.point.id, 'failure point')}"
+    if len(row.lines) != 1:
+        raise ValueError("a FAILURE row at an arc length breaks one line")
+    return f"L{_int(row.lines[0].id, 'line id')}@{_num(row.arc_length, 'FAILURE arc length')}"
 
 
 def _heading(name: str) -> str:
@@ -3484,6 +3539,12 @@ class _Loader:
             model.add_syrope_ic(_ids("".join(t[:-2])), _f(t[-2]), _f(t[-1]))
         for row in self.rows("FAILURE"):
             t = row.tokens
+            if t[1][:1].lower() == "l":
+                line, arc_length = t[1][1:].split("@", 1)
+                model.add_line_break(
+                    _native_int(line), _f(arc_length), fail_time=_f(t[3]), fail_tension=_f(t[4])
+                )
+                continue
             point = t[1][1:] if t[1][:1].lower() == "p" else t[1]
             model.add_failure(
                 _native_int(point), _ids(t[2]), fail_time=_f(t[3]), fail_tension=_f(t[4])

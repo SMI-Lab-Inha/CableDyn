@@ -1341,6 +1341,28 @@ def test_limits_need_a_finite_ei_line():
     _rejects(text, "LIMITS name line 1, which is not a finite-EI line")
 
 
+def test_failure_at_an_arc_length_needs_no_point():
+    """A break inside a line has no reserve point: the seabed friction may stay."""
+    row = (*_FAILURE[:2], "1 L1@160 1 10.0 0")
+    DeckFile.from_text(_section(_options(_HELD, "0.5 frictionMu"), *row))
+    _rejects(_section(_STATIC, *row), r"FAILURE requires a dynamic deck \(dtM and TMax\)")
+    DeckFile.from_text(_section(_options(_HELD, "0.5 frictionMu"), *row, "2 1 1 10.0 0"))
+    finite = _edit(_HELD, ("1.674e9 -1.0 0.0", "1.674e9 -1.0 1.0e4"))
+    _rejects(_section(finite, *row), "FAILURE can break EI = 0 lines only", caller_driven=True)
+    short = _edit(_HELD, ("1 chain 410.0 41", "1 chain 410.0 2"))
+    _rejects(_section(short, *row), "needs at least 3 segments")
+    # the arc length counts from End A also on a line written from its anchor, whose sections
+    # the reader turns around: 100 m from the fairlead is in the coarse section
+    stock = _edit(
+        _HELD,
+        ("1 2 1 -", "1 1 2 -"),
+        ("1 chain 410.0 41", "1 chain 210.0 21\n1 chain 200.0 2"),
+    )
+    _rejects(_section(stock, *row[:2], "1 L1@99 1 10.0 0"), "in the first segment")
+    DeckFile.from_text(_section(stock, *row[:2], "1 L1@101 1 10.0 0"))
+    _rejects(_section(stock, *row[:2], "1 L1@401 1 10.0 0"), "in the last segment")
+
+
 def test_failure_on_rigid6_decks_takes_no_other_dynamic_point_or_motion():
     free = _buoy(
         ("4     Fixed     40.0", "7 Connect 20 0 -60 0 0 0 0\n4     Fixed     40.0"),
