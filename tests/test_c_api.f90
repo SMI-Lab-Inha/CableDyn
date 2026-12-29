@@ -28,6 +28,7 @@ PROGRAM test_c_api
   CALL case_deck_dynamic_point_fluid()
   CALL case_deck_current_in_time()
   CALL case_deck_range_flag()
+  CALL case_deck_cable_sections()
   CALL case_deck_bodies_rods()
   CALL case_init_update_output_step()
   CALL case_multiline_shared_map()
@@ -257,6 +258,68 @@ CONTAINS
     CALL CableDyn_Close(handle, es)
     CALL require(es == 0_C_INT .AND. .NOT. C_ASSOCIATED(handle), 'c-api-range-flag:close')
   END SUBROUTINE case_deck_range_flag
+
+  SUBROUTINE case_deck_cable_sections()
+    !! The C ABI has no end of run: the LIMITS section of a finite-EI cable, whose record a run prints
+    !! there, is refused by name, and so is a FAILURE row on the cable.
+    CHARACTER(*), PARAMETER :: DECK_PATH = 'capi_cable_sections_deck.dat'
+    CHARACTER(KIND=C_CHAR), TARGET :: c_path(LEN(DECK_PATH))
+    CHARACTER(KIND=C_CHAR), TARGET :: msg(400)
+    TYPE(C_PTR) :: handle
+    INTEGER(C_INT) :: es
+    INTEGER :: i, k, u
+
+    DO i = 1, LEN(DECK_PATH)
+      c_path(i) = DECK_PATH(i:i)
+    END DO
+    DO k = 1, 3
+      OPEN (NEWUNIT=u, FILE=DECK_PATH, STATUS='REPLACE', ACTION='WRITE')
+      WRITE (u, '(A)') 'C API cable deck'
+      WRITE (u, '(A)') '--- LINE TYPES ---'
+      WRITE (u, '(A)') 'Name Diam Mass EA BA EI Cdn Cdt Can Cat'
+      WRITE (u, '(A)') '(-) (m) (kg/m) (N) (-) (Nm2) (-) (-) (-) (-)'
+      WRITE (u, '(A)') 'cable 0.2 70.0 5.0e8 0.0 2.0e4 1.2 0.05 1.0 0.0'
+      WRITE (u, '(A)') '--- POINTS ---'
+      WRITE (u, '(A)') 'ID Type X Y Z'
+      WRITE (u, '(A)') '(-) (-) (m) (m) (m)'
+      WRITE (u, '(A)') '1 Coupled 0.0 0.0 -10.0'
+      WRITE (u, '(A)') '2 Fixed 30.0 0.0 -40.0'
+      WRITE (u, '(A)') '--- LINES ---'
+      WRITE (u, '(A)') 'ID NodeA NodeB Outputs'
+      WRITE (u, '(A)') '(-) (-) (-) (-)'
+      WRITE (u, '(A)') '1 1 2 -'
+      WRITE (u, '(A)') '--- SECTIONS ---'
+      WRITE (u, '(A)') 'LineID LineType Length NumSegs'
+      WRITE (u, '(A)') '(-) (-) (m) (-)'
+      WRITE (u, '(A)') '1 cable 45.0 18'
+      IF (k == 2) THEN
+        WRITE (u, '(A)') '--- LIMITS ---'
+        WRITE (u, '(A)') '1 1.0e6 2.0'
+      ELSE IF (k == 3) THEN
+        WRITE (u, '(A)') '--- FAILURE ---'
+        WRITE (u, '(A)') '1 P1 1 1.0 0.0'
+      END IF
+      WRITE (u, '(A)') '--- OPTIONS ---'
+      WRITE (u, '(A)') '9.80665 g'
+      WRITE (u, '(A)') '1025.0 rhoW'
+      WRITE (u, '(A)') '100.0 WtrDpth'
+      WRITE (u, '(A)') '0.01 dtM'
+      WRITE (u, '(A)') '1.0 TMax'
+      WRITE (u, '(A)') '--- end ---'
+      CLOSE (u)
+      CALL CableDyn_Create(handle, es)
+      CALL require(es == 0_C_INT .AND. C_ASSOCIATED(handle), 'c-api-cable-sections:create')
+      CALL CableDyn_InitDeck(handle, C_LOC(c_path), INT(LEN(DECK_PATH), C_INT), es)
+      CALL CableDyn_GetLastError(handle, C_LOC(msg), INT(SIZE(msg), C_INT))
+      IF (k == 1) THEN
+        CALL require(es == 0_C_INT, 'c-api-cable-sections:the plain cable runs: '//TRIM(c_text(msg)))
+      ELSE
+        CALL require(es == 3_C_INT .AND. INDEX(c_text(msg), TRIM(MERGE('LIMITS ', 'FAILURE', k == 2))) > 0, &
+                     'c-api-cable-sections:refused by name: '//TRIM(c_text(msg)))
+      END IF
+      CALL CableDyn_Close(handle, es)
+    END DO
+  END SUBROUTINE case_deck_cable_sections
 
   SUBROUTINE write_capi_currents_deck(path, row_later, line_outputs)
     !! The smoke deck with Currents 2 and its current_profile_dynamic.txt: x velocities
