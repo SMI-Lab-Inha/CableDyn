@@ -1741,6 +1741,7 @@ PROGRAM test_deck_driver
   ! --- (7) line FAILURE on a free Rigid6 body (the staggered body march) ---
   CALL check_rigid6_failure()
   CALL check_failure_trigger_tension()
+  CALL check_failure_rope_end()
 
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
@@ -2353,6 +2354,44 @@ CONTAINS
       END DO
     END DO
   END SUBROUTINE check_failure_trigger_tension
+
+  SUBROUTINE check_failure_rope_end()
+    !! The released end of a taut viscoelastic or Syrope rope at an ordinary mooring step. Its
+    !! node weighs a few kN on an axial spring of some MN/m, so the end-node update needs the
+    !! rope's own stiffness implicitly; without it the run diverged within a few steps. The end
+    !! follows the run with a tenth of the step.
+    CHARACTER(120) :: types(2)
+    CHARACTER(6), PARAMETER :: NAME(2) = ['visco ', 'syrope'], STEP(2) = ['0.05  ', '0.005 ']
+    REAL(wp) :: v(6, 2)
+    INTEGER :: es_l, ios, k, i, p
+    LOGICAL :: conv_l
+    CHARACTER(512) :: em_l
+    CHARACTER(40) :: root
+    CHARACTER(1), PARAMETER :: PT(2) = ['1', '2']
+
+    CALL write_syrope_files('failrope_settings.dat', 'failrope_owc.dat')
+    ! an exponential working curve, admissible at the resting tension of this rig
+    CALL write_text_file('failrope_settings.dat', 'failrope_owc.dat OWC'//NEW_LINE('a')//'EXP WCType'//NEW_LINE('a')// &
+                         '0.20 k1'//NEW_LINE('a')//'1.50 k2')
+    types(1) = 'line 0.1438 22.42 1.424e8|2.50e8 4.0e9|1.1e7 0.0 1.2 0.2 1.0 0.0'
+    types(2) = 'line 0.1438 22.42 "SYROPE:failrope_settings.dat|1.53e8|23.12" 5.0e10|1.0e5 0.0 1.2 0.2 1.0 0.0'
+    DO k = 1, 2
+      DO p = 1, 2
+        DO i = 1, 2
+          root = 'deck_fail_'//TRIM(NAME(k))//PT(p)//MERGE('a', 'b', i == 1)
+          CALL write_text_file(TRIM(root)//'.dat', &
+                               hanging_failure_deck(TRIM(types(k)), '1 P'//PT(p)//' 1 0.5 0', TRIM(STEP(i)), &
+                                                    '-14.0', '404.0'))
+          CALL CD_Run_Deck_Driver(TRIM(root)//'.dat', TRIM(root), conv_l, es_l, em_l)
+          CALL require(es_l == CD_DECKDRV_OK .AND. conv_l, 'broken rope '//TRIM(root)//' completes: '//TRIM(em_l))
+          CALL read_last_row(TRIM(root)//'.out', v(:, i), ios)
+          CALL require(ios == 0, 'read '//TRIM(root))
+        END DO
+        CALL require(NORM2(v(3:6, 1) - v(3:6, 2)) < 1.0_wp, 'broken rope end at 3 s, dtM 0.05 against 0.005: '// &
+                     TRIM(NAME(k))//PT(p))
+      END DO
+    END DO
+  END SUBROUTINE check_failure_rope_end
 
   SUBROUTINE check_rigid6_failure()
     !! Line FAILURE on a free Rigid6 body. (a) A row that never fires leaves the staggered march

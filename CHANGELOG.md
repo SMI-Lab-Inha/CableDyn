@@ -24,6 +24,10 @@ All notable changes to CableDyn are recorded in this file. The format follows
   `AnchTen` channel, as MoorDyn does. It read the tension of the end segment, which misses the load
   on half an element: on a chain a row fired late, or not at all when the peak was close to
   `FailTen`.
+- The free end of a broken viscoelastic or Syrope line no longer diverges. The end node was
+  integrated without the stiffness of these elements, so the run stopped on the plausibility guard
+  within a second at `dtM` 0.025 s and above. `Connect` and `Free` points that carry such lines on
+  the staggered scheme (every coupled run) diverged from rest in the same way and now hold.
 
 ## [0.5.2] - 2026-12-29
 

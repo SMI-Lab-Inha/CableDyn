@@ -2118,7 +2118,7 @@ CONTAINS
         ! cross terms (m/6, added-mass and stiffness coupling to the first interior node)
         ! stay at the step-start state inside L; the dissipative implicit-Euler point
         ! kinematics keep that one-step lag from exciting the stiff end-segment mode.
-        CALL point_line_end_blocks(system, p, ma_blk, k_blk, c_blk, kv_nbr, es, em)
+        CALL point_line_end_blocks(system, p, dt, ma_blk, k_blk, c_blk, kv_nbr, es, em)
         IF (es /= CD_SYSTEM_OK) THEN
           CALL restore_failed_dynamic_points(system, system%point_rollback, es, em, ErrStat, ErrMsg)
           RETURN
@@ -2184,13 +2184,14 @@ CONTAINS
     IF (ErrStat /= CD_SYSTEM_OK) system%points = system%point_rollback
   END SUBROUTINE CD_Step_System_DynamicPoints
 
-  SUBROUTINE point_line_end_blocks(system, point_index, ma_block, k_block, c_block, kv_neighbour, ErrStat, ErrMsg)
+  SUBROUTINE point_line_end_blocks(system, point_index, dt, ma_block, k_block, c_block, kv_neighbour, ErrStat, ErrMsg)
     !! Sum the attached end nodes' Morison added-mass self blocks over every line end
     !! bound to one point, together with the end-element stiffness and axial-damping
     !! self blocks and the stiffness-weighted neighbour velocity sum K_e v_o, at the
-    !! lines' current configuration.
+    !! lines' current configuration, for a step of dt.
     TYPE(CD_SystemType), INTENT(IN) :: system
     INTEGER, INTENT(IN) :: point_index
+    REAL(wp), INTENT(IN) :: dt
     REAL(wp), INTENT(OUT) :: ma_block(3, 3), k_block(3, 3), c_block(3, 3), kv_neighbour(3)
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
@@ -2209,7 +2210,7 @@ CONTAINS
       CALL CD_Get_Model_EndNodeAddedMass(system%lines(system%bindings(k)%line_index), &
                                          system%bindings(k)%line_end, blk, es, em)
       IF (es == CD_MODEL_OK) CALL CD_Get_Model_EndNodeTangent(system%lines(system%bindings(k)%line_index), &
-                                                              system%bindings(k)%line_end, kb, cb, es, em, kv)
+                                                              system%bindings(k)%line_end, kb, cb, es, em, kv, dt)
       IF (es /= CD_MODEL_OK) THEN
         CALL fail(ErrStat, ErrMsg, 'end-node implicit blocks failed: '//TRIM(em))
         ma_block = CD_ZERO
