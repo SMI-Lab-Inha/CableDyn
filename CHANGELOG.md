@@ -13,7 +13,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - The OpenFAST integration targets OpenFAST v5.0.1 (`190ed7ec`) and its r-test (`63be288b`); the
   patches no longer apply to v5.0.0. OpenFAST 5.0.1 changes its own tight-coupling solver, so a
   `CompMooring = 5` and a `CompMooring = 3` model both give slightly different histories than with
-  5.0.0; CableDyn's own solution is unchanged.
+  5.0.0; CableDyn's own solution is unchanged. In wind the change can be larger, because 5.0.1 also
+  corrects an AeroDyn error (see "Moving from OpenFAST v5.0.0" in the manual).
 - The Visual Studio project of the OpenFAST module compiles without `/MP`, as OpenFAST's own
   projects do since v5.0.1.
 - MoorDyn-F's `WAVEKIN_RAMPT` option (OpenFAST v5.0.1) is recognised: `0` is accepted, any other

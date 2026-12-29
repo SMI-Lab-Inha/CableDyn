@@ -179,7 +179,7 @@ IEA-15MW case of :doc:`tutorial_openfast` (Hs 6 m, Tp 12 s, ``WaveTMax = 4800 s`
 (25 m spacing), ``NY = 2`` and ``NZ = 11`` needs about 4.6 GB. Halving the spacing (``NX = 73``)
 or using ``NZ = 16`` changes the 10–70 s platform and fairlead-tension statistics by less than
 0.1 %. The ``MD_Shared`` grid gives a line-1 fairlead tension standard deviation 18 % too high
-(0.136 MN instead of 0.115 MN).
+(0.136 MN instead of 0.116 MN).
 
 CableDyn compares its nodes with the grid at the static equilibrium and at every CableDyn step,
 and by default (``OPTIONS waveGridCheck error``) stops the run at the first step that finds a
@@ -760,6 +760,14 @@ MoorDyn and CableDyn decks are the same in v5.0.1, and the turbine files the exa
   warns ``Failed to converge in ... iterations`` and continues. Look for this message in the
   console. Raise ``MaxConvIter`` or reduce ``DT`` before loosening ``ConvTol``. The example files
   keep ``ConvTol = 1e-4`` and ``MaxConvIter = 6``, as most ``r-test`` cases do.
+* **Turbine in wind.** AeroDyn from OpenFAST v4.0.0 to v5.0.0 gave the dynamic wake and unsteady
+  airfoil models the same wind at both ends of a time step. This is corrected in v5.0.1 and does not
+  vanish with a smaller ``DT``. The mean power, the blade pitch, the slow platform motion and with
+  them the fatigue of moorings and cables can change noticeably. Repeat power-production cases that
+  are to be compared with new ones.
+* **Tight coupling.** ``ModCoupling = 2`` and ``3`` were first-order accurate in ``DT`` in v5.0.0
+  and are second order in v5.0.1. On the example models the tension histories move by up to 5 % of
+  their range and the peaks by less than 0.2 %; loose coupling changes by less than 0.05 %.
 * **SeaState.** Points below the seabed now have zero wave kinematics. CableDyn asks for a line node
   that lies in the bed at the seabed itself, so grounded nodes keep the kinematics of the bottom.
 * **MoorDyn comparisons** (``CompMooring = 3``). Body angles are now read in the yaw-pitch-roll

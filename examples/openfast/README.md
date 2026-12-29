@@ -135,7 +135,7 @@ The channels to read for an ALS check:
 
 In the `MD_Shared` JONSWAP sea (Hs 6 m, Tp 12 s, travelling along +X) line 1 is the only line on
 the up-wave side. Before the break the line-1 fairlead tension averages 2.44 MN and `PtfmSurge`
-stays within −2.5 to 3.6 m. After it the platform drifts down-wave: `PtfmSurge` reaches 147 m by
+stays within −2.5 to 3.7 m. After it the platform drifts down-wave: `PtfmSurge` reaches 147 m by
 t = 400 s and is still growing, because the two remaining anchors lie down-wave of the platform.
 The intact lines slacken as it approaches them (`FairTen2` mean 1.29 MN over 300–400 s, no peak
 above the 2.51 MN at the break). Run longer (`TMax`) to reach the new equilibrium. The 400 s run

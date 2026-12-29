@@ -179,8 +179,7 @@ The CableDyn part of the console (other modules' lines trimmed):
       ...
       CableDyn time step dtM = 2.50000E-02 s (1 x glue DT; deck dtM)
      Parsing CableDyn input file: .\CableDyn_UMaine.dat
-      CableDyn: SeaState wave/current kinematics drive the mooring hydro (153 sampling nodes,
-      refreshed every mooring step).
+      CableDyn: SeaState wave/current kinematics drive the mooring hydro (153 sampling nodes, refreshed every mooring step).
       Created CableDyn model: 3 line object(s), 6 point(s), 3 section(s) [EI=0: 3, finite-EI: 0].
       Initial conditions: Newton static equilibrium with load continuation completed.
       Line results below are at this equilibrium; SeaState kinematics act from t = 0.
@@ -247,7 +246,7 @@ Check, in order:
    Time                      FairTen1        AnchTen1        FairIncl1       AnchIncl1       FairTen2 ...
    (s)                       (N)             (N)             (deg)           (deg)           (N)      ...
      0.0000000000000000E+000   2.437520E+006   1.351636E+006   5.568478E+001  -1.961023E-002   2.436576E+006 ...
-     2.5000000000000001E-002   2.438082E+006   1.351645E+006   5.568463E+001  -1.961023E-002   2.435530E+006 ...
+     2.5000000000000001E-002   2.445394E+006   1.351645E+006   5.568404E+001  -1.961023E-002   2.434613E+006 ...
 
 CableDyn channels are chosen in the deck's ``OUTPUTS`` section (keep its closing ``END``), not in
 the ``.fst`` ``OutList``. Channel names and units: :doc:`outputs`; sign and angle conventions:
@@ -282,36 +281,36 @@ the main ``.out``. Statistics over 10–70 s from the two main output files:
      - CableDyn std
      - MoorDyn std
    * - ``PtfmSurge`` (m)
-     - 0.899
-     - 0.899
-     - 1.380
-     - 1.378
+     - 0.962
+     - 0.961
+     - 1.401
+     - 1.399
    * - ``PtfmHeave`` (m)
      - −1.030
      - −1.030
      - 1.221
      - 1.221
    * - ``PtfmPitch`` (deg)
-     - 1.496
-     - 1.496
-     - 1.390
-     - 1.390
+     - 1.494
+     - 1.494
+     - 1.393
+     - 1.392
    * - fairlead tension, line 1 (MN)
-     - 2.456
-     - 2.456
-     - 0.115
+     - 2.459
+     - 2.459
+     - 0.116
      - 0.116
    * - fairlead tension, line 2 (MN)
-     - 2.372
-     - 2.372
+     - 2.371
+     - 2.371
      - 0.064
      - 0.064
 
 The platform motions agree to within 0.2 %, the mean fairlead tensions to within 0.01 % and
-their standard deviations to within 0.5 %. Both codes report the fairlead tension as the force
+their standard deviations to within 0.3 %. Both codes report the fairlead tension as the force
 at the line end, which includes the end node's share of the chain weight. On this stiff chain
-the MoorDyn deck uses a 0.2 ms explicit step and a dynamic-relaxation start, so allow a few
-minutes for that run.
+the MoorDyn deck uses a 0.2 ms explicit step and a dynamic-relaxation start, so that run takes
+a few times longer.
 
 To compare in still water instead, set ``WaveMod = 0`` in ``SeaState.dat`` for both runs. To keep
 the waves on the platform but remove them from CableDyn's lines (for example against a MoorDyn
@@ -347,7 +346,7 @@ seabed. Copy it into the case folder and point a copy of the ``.fst`` at it:
          force [Fx, Fy, Fz]: [1230, 0, -11858] N, inclination=84.078 deg
          line tangent: inclination=83.973 deg, declination=173.97 deg, azimuth=0 deg
       ...
-         Curv4N38 = 9.01822E-02 (1/m)
+         Curv4N38 = 9.01843E-02 (1/m)
          BendMom4N38 = 1794.6 (N.m)
 
 CableDyn found the cable's touchdown and lazy-wave shape by itself: in
@@ -369,7 +368,7 @@ Exercises
 2. **Supercycling.** Set ``dtM`` to 0.1 in ``CableDyn_UMaine.dat``. The console now
    reports ``dtM = 0.1 s (4 x glue DT; deck dtM)``, CableDyn solves once per four glue steps,
    and ``.CD.out`` has one row per 0.1 s. Here the line-1 tension statistics over 10–70 s barely
-   move (mean 2.456 MN, std 0.116 MN, against 2.456 and 0.115 MN); verify that for your own
+   move (mean 2.459 MN, std 0.116 MN in both); verify that for your own
    quantities before adopting a coarser step.
 3. **Still water.** Set ``WaveMod = 0`` in ``SeaState.dat``. Without waves the platform settles
    toward its still-water pose (mean heave −1.1 m, pitch 1.5°) with a decaying heave–pitch
