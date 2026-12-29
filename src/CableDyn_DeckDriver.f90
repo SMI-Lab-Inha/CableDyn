@@ -561,6 +561,7 @@ MODULE CableDyn_DeckDriver
     ! CoupledPinned/VesselPinned body (MoorDyn "CoupledPinned"): a Rigid6 body whose reference
     ! point follows a host node (the coupled aggregate only) while its rotation is integrated.
     LOGICAL :: host_pinned = .FALSE.
+    LOGICAL :: moordyn_row = .FALSE.      ! read from MoorDyn's 14-column row
   END TYPE
 
   TYPE :: DeckRodType
@@ -1620,21 +1621,25 @@ CONTAINS
       line_ids = lines(:)%id
     END IF
     IF (capture_notes .AND. ErrStat == CD_DECKDRV_OK) THEN
-      CALL deck_start_notes(lines, channels, opts, .TRUE., .FALSE.)
+      CALL deck_start_notes(bodies, lines, channels, opts, .TRUE., .FALSE.)
       CALL capture_system_notes(lines, points, sections, types, opts, system, dtM)
     END IF
   END SUBROUTINE CD_Init_Deck_System
 
-  SUBROUTINE deck_start_notes(lines, channels, opts, marched, printed)
+  SUBROUTINE deck_start_notes(bodies, lines, channels, opts, marched, printed)
     !! The notes of a deck read for a run: printed as the driver prints them, or only captured for
     !! an in-process caller, whose library prints nothing new. marched: the run takes time steps.
+    TYPE(DeckBody), INTENT(IN) :: bodies(:)
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     CHARACTER(NAMELEN), INTENT(IN) :: channels(:)
     TYPE(DeckOptions), INTENT(IN) :: opts
     LOGICAL, INTENT(IN) :: marched, printed
+    CHARACTER(:), ALLOCATABLE :: angle_note
     CHARACTER(8) :: rho
     INTEGER :: j
 
+    CALL body_angle_note(bodies, angle_note)
+    IF (LEN(angle_note) > 0) CALL start_note(angle_note)
     IF (ANY([(CD_Is_Line_Node_Channel(channels(j)), j=1, SIZE(channels))]) .OR. &
         ANY([(line_outputs_requested(lines(j)%outputs), j=1, SIZE(lines))])) &
       CALL start_note(CD_LINE_NODE_NUMBERING_NOTE//'.')
@@ -1674,6 +1679,25 @@ CONTAINS
       END IF
     END SUBROUTINE start_note
   END SUBROUTINE deck_start_notes
+
+  SUBROUTINE body_angle_note(bodies, note)
+    !! The bodies whose MoorDyn BODIES row has two or more nonzero angles; empty without one.
+    !! CableDyn turns a body by Rx(r0) Ry(p0) Rz(y0), as MoorDyn-F did up to OpenFAST v5.0.0;
+    !! since v5.0.1 MoorDyn-F takes Rz(y0) Ry(p0) Rx(r0), and the row does not tell for which of
+    !! the two it was written.
+    TYPE(DeckBody), INTENT(IN) :: bodies(:)
+    CHARACTER(:), ALLOCATABLE, INTENT(OUT) :: note
+    INTEGER :: i
+
+    note = ''
+    DO i = 1, SIZE(bodies)
+      IF (.NOT. bodies(i)%moordyn_row .OR. COUNT(ABS(bodies(i)%rot) > CD_ZERO) < 2) CYCLE
+      IF (LEN(note) > 0) note = note//', '
+      note = note//TRIM(int_to_str(bodies(i)%id))
+    END DO
+    IF (LEN(note) > 0) note = 'BODY '//note//': the angles are applied as Rx(r0) Ry(p0) Rz(y0). MoorDyn-F applies '// &
+      'them as Rz(y0) Ry(p0) Rx(r0) since OpenFAST v5.0.1; convert the angles of a deck written for it'
+  END SUBROUTINE body_angle_note
 
   SUBROUTINE print_note(unit, lead, text)
     !! Print one note at its indent, and capture it for an in-process caller.
@@ -9096,7 +9120,14 @@ CONTAINS
         END DO
       END BLOCK
     END IF
-    IF (capture_notes) CALL deck_start_notes(lines, channels, opts,.NOT. static_only, .FALSE.)
+    IF (capture_notes) CALL deck_start_notes(bodies, lines, channels, opts,.NOT. static_only, .FALSE.)
+    IF (SIZE(agg%init_lines) > 0) THEN
+      BLOCK
+        CHARACTER(:), ALLOCATABLE :: angle_note
+        CALL body_angle_note(bodies, angle_note)
+        IF (LEN(angle_note) > 0) CALL append_note_line(agg%init_lines(1)%note, angle_note)
+      END BLOCK
+    END IF
     ! One note for the run, on the first line it names (every route that prints the notes of this
     ! summary shows it): opts_static knows the host's steady current, a current the host brings
     ! in later is unknown here. A run that marches no step does not drift.
@@ -10144,7 +10175,7 @@ CONTAINS
     CALL standalone_provenance(opts, lines, prov)
     CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'init', prov_es, prov_em)
     IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
-    CALL deck_start_notes(lines, channels, opts, opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
+    CALL deck_start_notes(bodies, lines, channels, opts, opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
     IF (ANY([(line_torsion_active(lines(li)), li=1, SIZE(lines))])) THEN
       IF (opts%has_tmax .AND. opts%tmax > CD_ZERO .AND. .NOT. opts%alpha_force_blend) THEN
         CALL fail(ErrStat, ErrMsg, TORSION_NEEDS_FORCE_BLEND); RETURN
@@ -16887,6 +16918,7 @@ CONTAINS
     LOGICAL :: found
 
     ErrStat = 0; ErrMsg = ''
+    b%moordyn_row = .TRUE.
     DO k = 1, 14
       CALL get_token(line, k, tok(k), found)
       IF (is_quoted_token(tok(k))) tok(k) = tok(k) (2:LEN_TRIM(tok(k)) - 1)
@@ -22571,8 +22603,8 @@ CONTAINS
       IF (.NOT. fire) CYCLE
       ! Detach only the line ends STILL bound to the failing point: an earlier row
       ! (a duplicate or an overlapping list) may already have taken some or all of
-      ! them, and MoorDyn ignores duplicate failure configurations rather than
-      ! erroring. A row whose whole list is already gone completes as a no-op.
+      ! them. MoorDyn-F stops on a duplicate failure since OpenFAST v5.0.1; here a
+      ! row whose whole list is already gone completes as a no-op.
       IF (ALLOCATED(model_lines)) DEALLOCATE (model_lines)
       ALLOCATE (model_lines(SIZE(failures(k)%line_ids)))
       i = 0

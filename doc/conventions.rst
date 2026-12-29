@@ -209,8 +209,11 @@ Two Euler sequences are used, and they are deliberately different.
   x-y'-z'' sequence, :math:`\mathbf{R} = \mathbf{R}_x(r_1)\,\mathbf{R}_y(r_2)\,\mathbf{R}_z(r_3)`
   about the body axes, in degrees. MoorDyn-F read its body angles in this sequence up to OpenFAST
   v5.0.0 and reads them as :math:`\mathbf{R}_z\,\mathbf{R}_y\,\mathbf{R}_x` since v5.0.1. A body with
-  one nonzero angle has the same attitude in both; with two or more, convert the angles before
-  using the same row in a CableDyn and a MoorDyn deck.
+  one nonzero angle has the same attitude in both. A MoorDyn row with two or more prints a note
+  with the CableDyn sequence. The CableDyn angles of a row written for MoorDyn-F v5.0.1 with
+  :math:`\mathbf{R} = \mathbf{R}_z(y_0)\,\mathbf{R}_y(p_0)\,\mathbf{R}_x(r_0)` are
+  :math:`r_1 = \operatorname{atan2}(-R_{23}, R_{33})`, :math:`r_2 = \arcsin R_{13}` and
+  :math:`r_3 = \operatorname{atan2}(-R_{12}, R_{11})`.
 - **Prescribed vessel motion** (``vesselMotion``, ``vesselRAO``) uses the OrcaFlex vessel
   convention :math:`\mathbf{R} = \mathbf{R}_z(\psi)\,\mathbf{R}_y(\theta)\,\mathbf{R}_x(\phi)`
   (roll :math:`\phi`, pitch :math:`\theta`, yaw :math:`\psi`), the intrinsic z-y'-x'' sequence.

@@ -7,8 +7,10 @@
 #   * a dtM that resolves a line's axial period (2 x 410 m / sqrt(1.674e9 / 390) = 0.396 s) in
 #     fewer than 6 steps prints the dtM advisory: 4.0 steps at 0.1 s, none at 0.05 s (7.9);
 #   * a finite-EI cable whose grounded elements lock more than 15 % of the touchdown tension in
-#     seabed friction prints the friction resolution note; a finer grounded mesh does not.
-foreach(_required DRIVER WORK NO_SEABED_DECK SEABED_DECK)
+#     seabed friction prints the friction resolution note; a finer grounded mesh does not;
+#   * a MoorDyn BODIES row with two or more nonzero angles prints the order in which they are
+#     applied, which differs from MoorDyn-F's since OpenFAST v5.0.1; a row with one does not.
+foreach(_required DRIVER WORK NO_SEABED_DECK SEABED_DECK BODY_DECK)
   if(NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR "check_driver_advisories: missing ${_required}")
   endif()
@@ -167,3 +169,23 @@ require_text("friction coarse" "${_fc_log}"
 require_text("friction coarse" "${_fc_log}" "Grounded elements of at most 3.27 m resolve it.")
 run_driver("friction fine" "${WORK}/friction_fine.dat" "${WORK}/friction_fine" _ff_log)
 forbid_text("friction fine" "${_ff_log}" "seabed friction acts at the nodes")
+
+# the attitude row of the example body, at the start position (TMax 0)
+file(READ "${BODY_DECK}" _body)
+set(_row "1   Free        3.0   0.0   -15.0   0.0    0.0    0.0 ")
+string(FIND "${_body}" "${_row}" _pos)
+if(_pos LESS 0)
+  message(FATAL_ERROR "check_driver_advisories: the BODIES row of ${BODY_DECK} has changed")
+endif()
+string(REPLACE "${_row}" "1   Free        3.0   0.0   -15.0   0.0    4.0    0.0 " _one "${_body}")
+string(REPLACE "${_row}" "1   Free        3.0   0.0   -15.0   3.0    4.0    0.0 " _two "${_body}")
+foreach(_case one two)
+  string(REGEX REPLACE "\n[^\n]*[ \t]TMax[^\n]*" "\n0.0 TMax" _${_case} "${_${_case}}")
+  file(WRITE "${WORK}/body_${_case}.dat" "${_${_case}}")
+  run_driver("body ${_case}" "${WORK}/body_${_case}.dat" "body_${_case}" _out)
+  if(_case STREQUAL "two")
+    require_text("two body angles" "${_out}" "BODY 1: the angles are applied as Rx(r0) Ry(p0) Rz(y0)")
+  else()
+    forbid_text("one body angle" "${_out}" "the angles are applied as")
+  endif()
+endforeach()

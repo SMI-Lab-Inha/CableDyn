@@ -158,6 +158,10 @@ What differs on purpose
      - chosen for accuracy, not stability: an implicit ``dtM`` of 0.025–0.1 s is usual, while an
        explicit lumped-mass scheme needs a far smaller step on stiff chain (the MoorDyn twin deck in
        ``examples/openfast/`` uses 2e-4 s)
+   * - Body attitude
+     - the angles of a ``BODIES`` row are applied as x-y'-z'', as MoorDyn-F did up to OpenFAST
+       v5.0.0. MoorDyn-F applies them as z-y'-x'' since v5.0.1: convert a row with two or more
+       nonzero angles (:doc:`conventions`)
    * - Unsupported input
      - rejected at parse time with a message naming the feature, never silently ignored
    * - Node identity
