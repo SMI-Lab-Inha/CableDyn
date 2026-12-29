@@ -10,6 +10,14 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ### Added
 
+- A `FAILURE` row can list a finite-EI cable: at its `FailTime` or `FailTen` the cable lets go of the
+  hang-off or of its seabed end, which becomes a free end without force or moment on the host. It works
+  in OpenFAST (`CompMooring = 5`), on standalone decks of finite-EI lines and on mixed decks. The
+  steps after a release are subdivided to resolve the unloading wave, and the run reports how far.
+  Before, a row that lists a cable was refused.
+- New deck section `LIMITS`: a breaking load and a minimum bend radius per finite-EI cable. The run
+  prints when and where a limit was first passed and the largest tension or smallest radius, and
+  its results do not change. `cabledyn.DeckModel.add_limits` writes the rows.
 - Seabed friction (`frictionMu`, `frictionMuAxial`, `frictionMuLateral`) on decks with `Connect` or
   `Free` points, `Point3` buoys or a `FAILURE` section, standalone and in OpenFAST, and on `Rigid6`
   and rod decks in the staggered march and in OpenFAST. These decks refused it. A broken line now
@@ -24,6 +32,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - An OpenFAST deck with a `FAILURE` section, finite-EI cables and `frictionMu` has seabed friction on
   its `EI = 0` lines too. In 0.5.3 the coefficient acted on the cables alone there, so the results of
   such a deck change.
+- Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: the cable has a weak link at its hang-off
+  and watched limits.
 
 ## [0.5.3] - 2026-12-29
 
