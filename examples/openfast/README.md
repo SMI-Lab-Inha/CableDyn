@@ -149,14 +149,16 @@ takes about 60 s.
 `IEA-15-UMaine_CompMooring5_CableDyn_LineFailure.fst` to
 `"CableDyn_UMaine_line_failure_cable.dat"`. The 400 s run takes about 90 s.
 
-- Only the chains can break. A `FAILURE` row that lists line 4 stops the run at initialisation.
+- The first `FAILURE` row breaks chain 1. The second is the weak link of the cable's hang-off: at
+  1.0 MN the cable lets go of the platform and falls. It does not fire in this run.
 - `frictionMu` holds the cable and the chains on the seabed, the broken chain included.
 - In the same sea the platform drifts down-wave towards the seabed end of the cable (`PtfmSurge`
-  147 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.7 and
-  13.6 kN, while `Curv4N38` at its sag bend rises from 0.10 to 0.32 1/m. Compare it with the
-  minimum bend radius.
-- A cable that leads the other way is drawn taut instead. It has no breaking strength and then
-  holds the platform like a mooring line. Compare `FairTen4` and `AnchTen4` with its breaking load.
+  146 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.0 and
+  13.6 kN, while the curvature at its sag bend rises from 0.09 to at most 0.32 1/m. The `LIMITS` row
+  reports it at the end of the run: the bend radius fell below 6 m first at t = 156 s, 72 m from the
+  hang-off, and was smallest, 3.1 m, at t = 219 s.
+- A cable that leads the other way is drawn taut instead and, without the second row, holds the
+  platform like a mooring line, whatever its tension.
 - Set `WaterKin SEASTATE_SPECTRAL` when the platform may drift out of the `SeaState` grid: the waves
   are then evaluated at every node, wherever it is.
 

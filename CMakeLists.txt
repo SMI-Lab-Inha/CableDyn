@@ -1448,6 +1448,12 @@ add_test(NAME viv_diameter_deck COMMAND test_viv_diameter_deck WORKING_DIRECTORY
 add_executable(test_free_end_deck tests/test_free_end_deck.f90)
 target_link_libraries(test_free_end_deck PRIVATE cabledyn_core)
 add_test(NAME free_end_deck COMMAND test_free_end_deck WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+# FAILURE rows and LIMITS of a finite-EI cable: the recoil of a taut release against sqrt(EA/m) and
+# T/sqrt(EA m), the hanging cable, the tension row and the refusals.
+add_executable(test_cable_release tests/test_cable_release.f90)
+target_link_libraries(test_cable_release PRIVATE cabledyn_core)
+add_test(NAME cable_release COMMAND test_cable_release WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+set_tests_properties(cable_release PROPERTIES LABELS "fortran;integration;dynamic;driver" TIMEOUT 600)
 set_tests_properties(viv_diameter_deck PROPERTIES LABELS "fortran;integration;dynamic;viv" TIMEOUT 1200)
 
 add_executable(test_hermite_viv tests/test_hermite_viv.f90)

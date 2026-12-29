@@ -4015,6 +4015,34 @@ integrated on its line-end loads within the same line step. Finite-EI cables on 
 are separate objects that meet the ``EI = 0`` lines only through the platform, so a detached line
 leaves their equations unchanged.
 
+.. _theory-cable-release:
+
+**A released cable end.** A row that lists a finite-EI cable frees that end's node, :math:`\mathbf r`
+and :math:`\mathbf r'`: the prescribed motion, the ``Rigid`` or elastic end connection and the
+torsional restraint are taken off, the natural boundary conditions of the element (no force, no
+moment) remain, and with nodal twist the end's angle becomes free (:ref:`a free end <theory-free-end>`). The mesh,
+the attachments and the stiffened elements are unchanged. Position and velocity are continuous across the release;
+the accelerations are solved again from the equations of motion with the end free, so that the first
+step starts from the load the end has lost.
+
+The lost end force travels as an unloading wave of speed :math:`c = \sqrt{EA/m}`. Behind its front
+the tension has dropped by :math:`T` and the cable moves towards its held end at
+:math:`V = T/\sqrt{EA\,m}`, with the kinetic energy :math:`T^2/(2EA)` per metre that the strain
+energy gave up. At a held end the wave reflects with its sign kept, as a compression of up
+to :math:`T`, and a cable of low bending stiffness buckles there. A coupled step is long against this
+wave (in 0.025 s the front runs 90 m along a cable of 4.7e8 N and 37 kg/m), and one implicit step over
+it gives the end a velocity of up to twice :math:`V` and more that rings from step to step. The intervals of the first
+:math:`4 L_0/c` after a release are therefore divided into equal steps no longer than the travel time
+through the shortest element, :math:`\min_e(l_{0,e}\sqrt{m_e/EA_e})`, at most 256 to an interval; a
+step that does not converge is divided further, and a run whose steps cannot be divided enough
+stops. The host's motion is interpolated within the interval, and loads and output are those at its
+end. With such steps a 200 m cable released at 3 MN recoils at :math:`V` within 0.2 % until the front
+reaches its other end, whether the nominal step is 1 ms or 20 ms (``tests/test_cable_release.f90``).
+
+``FairTen`` and ``AnchTen`` are magnitudes. The ``FailTen`` of a row and the breaking load of a
+``LIMITS`` row are compared with the end force only while it points into the line, which tells a
+pull from the reflected compression.
+
 **Active line control.** A ``CONTROL`` row assigns a control channel to a line. The command
 acts on the segment at the line's fairlead-side end, the end on a host-driven point (coupled,
 vessel, turbine or body point, or an end of a coupled or vessel rod); when both or neither ends

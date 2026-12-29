@@ -485,7 +485,7 @@ Build and edit decks as objects
 
 :class:`cabledyn.DeckModel` holds a deck as linked Python objects: line types, rod types,
 bodies, rods, turbines, points, lines with their ordered sections, the ``END CONNECTIONS``,
-``EQUIVALENT BUOYANCY``, ``ATTACHMENTS``, ``SYROPE IC``, ``FAILURE``, ``CONTROL`` and
+``EQUIVALENT BUOYANCY``, ``ATTACHMENTS``, ``LIMITS``, ``SYROPE IC``, ``FAILURE``, ``CONTROL`` and
 ``EXTERNAL LOADS`` rows, options, and output channels. Rows refer to other objects by reference,
 so renaming a point, line, body, rod, or type keeps every row that uses it consistent, and output
 channels that name the object by id (``FairTen<L>``, ``Point<P>pz``, ``Body<N>Px``, ...) are
@@ -571,7 +571,7 @@ requires a dynamic finite-EI line type for a section whose dry mass does not exc
 water mass (after equivalent-buoyancy conversion); point-type vocabulary, with FAST.Farm
 ``Turbine<J>``/``T<J>`` points accepted only on the caller-driven route; finite-EI line-end
 connection syntax and supported topology; BODY and ROD vocabulary, inertia, geometry, and
-attachment cardinality; equivalent-buoyancy uniqueness; FAILURE/CONTROL references; Syrope
+attachment cardinality; equivalent-buoyancy uniqueness; LIMITS rows and FAILURE/CONTROL references; Syrope
 initial-state ownership; OUTPUT channel syntax, object ids, and node bounds; and, on the
 standalone route, that no Fixed point lies below a flat ``WtrDpth`` seabed (to within
 ``1e-6*max(1 m, WtrDpth)``). Ancillary files (motion, WaterKin, bathymetry, Syrope curves) and

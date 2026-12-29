@@ -108,6 +108,7 @@ def _semantic(deck: DeckFile) -> dict[str, object]:
             "EQUIVALENT BUOYANCY",
             "ATTACHMENTS",
             "STIFFENERS",
+            "LIMITS",
             "CONTROL",
             "EXTERNAL LOADS",
         )
@@ -649,6 +650,15 @@ def test_end_connections_attachments_and_equivalent_buoyancy() -> None:
         model.to_text(validate=False)
     model.remove(model.stiffeners[-1])
     assert len(model.stiffeners) == 2
+    # the watched breaking load and bend radius
+    model.add_limits(1, breaking_load=1.2e6, min_bend_radius=2.5)
+    deck = model.to_deck_file()
+    assert [row.tokens for row in deck._rows("LIMITS")] == [("1", "1200000.0", "2.5")]
+    round_trip = DeckModel.from_deck_file(deck)
+    assert [(row.breaking_load, row.min_bend_radius) for row in round_trip.limits] == [(1.2e6, 2.5)]
+    assert any(ref is round_trip.limits[0] for ref in round_trip.references(round_trip.lines[1]))
+    model.remove(model.limits[0])
+    assert model.limits == ()
     # an end connection on an EI = 0 line is a native error
     model.line_types["cable"].ei = 0.0
     with pytest.raises(DeckFormatError):

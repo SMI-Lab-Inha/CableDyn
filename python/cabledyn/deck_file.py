@@ -76,6 +76,9 @@ _SECTION_ALIASES = {
     "STIFFENER": "STIFFENERS",
     "BEND STIFFENERS": "STIFFENERS",
     "BEND STIFFENER": "STIFFENERS",
+    "LIMITS": "LIMITS",
+    "LINE LIMITS": "LIMITS",
+    "CABLE LIMITS": "LIMITS",
     "VIV": "VIV",
     "VORTEX-INDUCED VIBRATION": "VIV",
     "VORTEX INDUCED VIBRATION": "VIV",
@@ -118,6 +121,7 @@ _WHITESPACE_TABLE_SECTIONS = frozenset(
         "SYROPE IC",
         "ATTACHMENTS",
         "STIFFENERS",
+        "LIMITS",
         "VIV",
         "WAKE OSCILLATOR",
         "VIV AMPLITUDE",
@@ -3259,6 +3263,63 @@ class DeckFile:
                     "(End A and End B stiffeners together)"
                 )
 
+    def _check_limits(
+        self,
+        line_ids: set[str],
+        section_types_by_line: dict[str, list[str]],
+        line_type_meta: dict[str, tuple[float, float, float, float]],
+    ) -> None:
+        """Native ``apply_line_limits`` and its finalize check for LIMITS rows.
+
+        A row ``LineID BreakingLoad MinBendRadius`` gives the tension and the bend radius a run
+        compares a finite-EI line with; 0 leaves one out.
+        """
+        limited: set[str] = set()
+        for row in self._rows("LIMITS"):
+            where = self._at(row)
+            if len(row.tokens) != 3:
+                raise DeckFormatError(
+                    f"{where}: LIMITS rows must be: LineID BreakingLoad MinBendRadius "
+                    "(0 = not watched)"
+                )
+            try:
+                line_id = str(_native_int(row.tokens[0]))
+            except ValueError as exc:
+                raise DeckFormatError(f"{where}: LIMITS LineID must be an integer") from exc
+            if line_id not in line_ids:
+                raise DeckFormatError(f"{where}: LIMITS row references undefined LINE id {line_id}")
+            try:
+                values = [_native_float(token) for token in row.tokens[1:]]
+            except ValueError as exc:
+                raise DeckFormatError(
+                    f"{where}: LIMITS BreakingLoad and MinBendRadius must be plain numbers"
+                ) from exc
+            if not all(
+                math.isfinite(value) and 0.0 <= value <= _NATIVE_MAX_COEFFICIENT for value in values
+            ):
+                raise DeckFormatError(
+                    f"{where}: LIMITS BreakingLoad and MinBendRadius must be finite, not negative "
+                    "and at most 1e15 (0 = not watched)"
+                )
+            if not any(value > 0.0 for value in values):
+                raise DeckFormatError(
+                    f"{where}: the LIMITS row of line {line_id} gives no limit: BreakingLoad and "
+                    "MinBendRadius are both 0"
+                )
+            if line_id in limited:
+                raise DeckFormatError(f"{where}: line {line_id} has more than one LIMITS row")
+            limited.add(line_id)
+        for line_id in sorted(limited, key=int):
+            if not any(
+                line_type_meta[name][3] > 0.0
+                for name in section_types_by_line.get(line_id, [])
+                if name in line_type_meta
+            ):
+                raise DeckFormatError(
+                    f"{self._label}: LIMITS name line {line_id}, which is not a finite-EI line: "
+                    "the limits watch the tension and bend radius of a finite-EI cable"
+                )
+
     def _check_viv_section(
         self,
         line_type_meta: dict[str, tuple[float, float, float, float]],
@@ -4964,6 +5025,7 @@ class DeckFile:
             )
 
         self._check_stiffeners(line_ids, section_types_by_line, line_type_meta, line_lengths)
+        self._check_limits(line_ids, section_types_by_line, line_type_meta)
         self._check_viv_section(line_type_meta, viv_type_names)
         wake_type_names = self._check_wake_section(viv_type_names)
         amp_type_names = self._check_viv_amp_section(viv_type_names)
@@ -5501,13 +5563,18 @@ class DeckFile:
             elif has_rigid6:
                 needs_multibody = non_rigid6_points
         if failures and deck_driver_route:
-            # native CD_Run_Deck_Driver: FAILURE runs on the point-system object graph only
+            # native CD_Run_Deck_Driver: FAILURE runs on the point-system object graph and on decks
+            # of finite-EI lines
+            finite_deck = any(line_type_meta[name][3] > 0.0 for name in used_type_names)
             if not has_dtm:
                 raise DeckFormatError(
                     f"{self._label}: FAILURE requires a dynamic deck (dtM and TMax)"
                 )
-            if any(line_type_meta[name][3] > 0.0 for name in used_type_names):
-                raise DeckFormatError(f"{self._label}: FAILURE is not supported on finite-EI decks")
+            if finite_deck and needs_multibody:
+                raise DeckFormatError(
+                    f"{self._label}: FAILURE is not supported on a deck with finite-EI lines "
+                    "beside bodies, rods or Free/Connect points"
+                )
             if finite_length_rods:
                 raise DeckFormatError(f"{self._label}: FAILURE is not supported on ROD decks")
             if has_rigid6 and non_rigid6_points:
@@ -5515,7 +5582,7 @@ class DeckFile:
                     f"{self._label}: FAILURE on a Rigid6 BODY deck does not support Connect/Free "
                     "or Point3 body points"
                 )
-            if has_motion_file:
+            if has_motion_file and not finite_deck:
                 raise DeckFormatError(
                     f"{self._label}: a FAILURE deck does not support motionFile coupling"
                 )
@@ -5792,6 +5859,12 @@ class DeckFile:
             ):
                 raise DeckFormatError(
                     f"{self._at(row)}: FAILURE line must exist and attach to its point"
+                )
+            if point_id in self._free_cable_end_points:
+                # native set_cable_releasable
+                raise DeckFormatError(
+                    f"{self._at(row)}: FAILURE {failure_id} lists line {failure_lines[0]} at point "
+                    f"{point_id}, where the cable already has a free end"
                 )
 
         controlled_lines: dict[str, int] = {}

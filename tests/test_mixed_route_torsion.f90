@@ -57,13 +57,20 @@
 !>     so the end bend moments and the torque carry each end's own turbine. The torsion note of
 !>     the cable-only run gives the line's total twist (Twist1 at t = 0, to 1e-5 of it), which the
 !>     turbines' PtfmInit yaws turn away from the 30 deg Pretwist(B) - Pretwist(A) it also names.
+!> 10. A line between two moving points lets go of End A (FAILURE), then End B rolls: the roll
+!>     column gives the run of a vessel that turns about the axis through both points, on both
+!>     routes, and the End B torque of turning the line. The turn of End B since the release is
+!>     rewound with a snapshot and comes back from the state mirror. Fails if the roll is lost with
+!>     the released end (the torque is then off by 30 % of its peak).
 PROGRAM test_mixed_route_torsion
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_NMovingPoints, &
                                          CD_AGG_GetMovingPointMesh, CD_AGG_UpdateStates_Moving, &
                                          CD_AGG_Step_Moving, CD_AGG_CalcOutput, CD_AGG_EvalChannel, &
                                          CD_AGG_NumChannels, CD_AGG_End, CD_AGG_MotionKinematics, &
-                                         CD_AGG_Refresh_Accelerations, CD_AGG_HasMotion, CD_AGG_OK
+                                         CD_AGG_Refresh_Accelerations, CD_AGG_HasMotion, CD_AGG_OK, &
+                                         CD_AGG_Snapshot, CD_AGG_Restore
+  USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_MirrorSize, CD_HFMF_PackMirror, CD_HFMF_UnpackMirror, CD_HFMF_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
   IMPLICIT NONE
 
@@ -133,6 +140,9 @@ PROGRAM test_mixed_route_torsion
   CALL check_two_moving_roll(-1.0_wp)
   CALL check_two_moving_roll(1.0_wp)
   CALL check_two_moving_roll(1.0_wp, b_first=.TRUE.)
+  CALL check_released_roll(.FALSE.)
+  CALL check_released_roll(.TRUE.)
+  CALL check_released_state()
   IF (n_fail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', n_fail, ' mixed-route torsion gate(s) failed'
     ERROR STOP 1
@@ -150,12 +160,14 @@ CONTAINS
     END IF
   END SUBROUTINE require
 
-  SUBROUTINE write_deck(path, types, points, lines, sections, endconns, options, outs, atts, turbs)
+  SUBROUTINE write_deck(path, types, points, lines, sections, endconns, options, outs, atts, turbs, failure)
     CHARACTER(*), INTENT(IN) :: path, types(:), points(:), lines(:), sections(:), endconns(:), options(:), outs(:)
     ! ATTACHMENTS rows (none when absent)
     CHARACTER(*), INTENT(IN), OPTIONAL :: atts(:)
     ! TURBINES rows (none when absent)
     CHARACTER(*), INTENT(IN), OPTIONAL :: turbs(:)
+    ! a FAILURE row (none when absent)
+    CHARACTER(*), INTENT(IN), OPTIONAL :: failure
     INTEGER :: u, i
     OPEN (NEWUNIT=u, FILE=path, STATUS='REPLACE', ACTION='WRITE')
     WRITE (u, '(A)') 'mixed-route torsion gate'
@@ -204,6 +216,12 @@ CONTAINS
     DO i = 1, SIZE(endconns)
       WRITE (u, '(A)') TRIM(endconns(i))
     END DO
+    IF (PRESENT(failure)) THEN
+      WRITE (u, '(A)') '--- FAILURE ---'
+      WRITE (u, '(A)') 'FailID Point Lines FailTime FailTen'
+      WRITE (u, '(A)') '(-) (-) (-) (s) (N)'
+      WRITE (u, '(A)') failure
+    END IF
     WRITE (u, '(A)') '--- OPTIONS ---'
     WRITE (u, '(A)') '9.80665 g'
     WRITE (u, '(A)') '1025.0 rhoW'
@@ -800,6 +818,162 @@ CONTAINS
     CALL require(werr <= 1.0e-6_wp, TRIM(label)//': Twist1 = Pretwist - roll(A) - roll(B) at every step')
     CALL require(terr <= 1.0e-6_wp*GJ, TRIM(label)//': Torq = GJ Twist / L at both ends at every step')
   END SUBROUTINE check_two_moving_roll
+
+  SUBROUTINE check_released_roll(chain)
+    !! Gate 10: a sagging line between two moving points at (0, 0, -50) and (95, 0, -50), both ends
+    !! Rigid in bending and torsion, lets go of End A at 0.3 s (FAILURE); from 0.5 s End B rolls by
+    !! up to 60 deg. The roll column of End B's point, (b), gives the run of a vessel, (a), that
+    !! turns about the axis through both points: End A follows neither, and End B turns in both.
+    !! With chain, a chain beside the line puts the deck on the mixed route.
+    LOGICAL, INTENT(IN) :: chain
+    REAL(wp), PARAMETER :: T0 = 0.5_wp
+    CHARACTER(48) :: points(4), options(5)
+    CHARACTER(160) :: types(2)
+    CHARACTER(16) :: outputs(6), line_rows(2)
+    CHARACTER(24) :: section_rows(2)
+    CHARACTER(32) :: na(MAXCOL), nb(MAXCOL)
+    REAL(wp), ALLOCATABLE :: va(:, :), vb(:, :)
+    REAL(wp) :: t, ro, dro, d2ro, err, big, torque
+    INTEGER :: ua, ub, k, ra, rb, i, n, ia, ib
+    LOGICAL :: ok
+    CHARACTER(24) :: label
+    CHARACTER(8) :: ptype
+    label = MERGE('10 released, mixed ', '10 released, cables', chain)
+    OPEN (NEWUNIT=ua, FILE='tmrt_rel_vessel.txt', STATUS='REPLACE', ACTION='WRITE')
+    OPEN (NEWUNIT=ub, FILE='tmrt_rel_roll.txt', STATUS='REPLACE', ACTION='WRITE')
+    DO k = 0, 80
+      t = 0.05_wp*k
+      ro = 0.0_wp
+      dro = 0.0_wp
+      d2ro = 0.0_wp
+      IF (t > T0) CALL smooth(60.0_wp, t - T0, ro, dro, d2ro)
+      ! the tangent into the line from End B is -x
+      WRITE (ua, '(F8.3,A,ES25.16E3,A,ES25.16E3,A,ES25.16E3,A)') t, ' 0 0 -50 ', -ro, ' 0 0 0 0 0 ', -dro*D2R, &
+        ' 0 0 0 0 0 ', -d2ro*D2R, ' 0 0'
+      WRITE (ub, '(F8.3,A,ES25.16E3)') t, ' 1 0 0 -50 0 0 0 0 0 0 ', 0.0_wp
+      WRITE (ub, '(F8.3,A,ES25.16E3)') t, ' 2 95 0 -50 0 0 0 0 0 0 ', ro
+      IF (chain) WRITE (ub, '(F8.3,A)') t, ' 3 0 20 -50 0 0 0 0 0 0'
+    END DO
+    CLOSE (ua)
+    CLOSE (ub)
+    types(1) = 'cab 0.2 45.0 1.0e7 0.0 1.0e4 1.0e8 5.0e4 1.0 2.0 1.2 0.05 1.0 0.0'
+    types(2) = CHAIN_T
+    outputs = [CHARACTER(16) :: 'Torq1N1', 'Torq1N41', 'BendMom1N41', 'CurvX1N20', 'L1N1pz', 'L1N20pz']
+    line_rows = [CHARACTER(16) :: '1 1 2 -', '2 3 4 -']
+    section_rows = [CHARACTER(24) :: '1 cab 100.0 40', '2 chain 110.0 20']
+    options(1:3) = [CHARACTER(48) :: '200.0 WtrDpth', '0.05 dtM', '4.0 TMax']
+    options(5) = '0|0|-50 vesselRef'
+    n = MERGE(2, 1, chain)
+    DO i = 1, 2
+      options(4) = MERGE('tmrt_rel_vessel.txt vesselMotion', 'tmrt_rel_roll.txt motionFile    ', i == 1)
+      ptype = MERGE('Vessel  ', 'Coupled ', i == 1)
+      points(1) = '1 '//TRIM(ptype)//' 0.0 0.0 -50.0 0 0 0 0'
+      points(2) = '2 '//TRIM(ptype)//' 95.0 0.0 -50.0 0 0 0 0'
+      points(3) = '3 '//TRIM(ptype)//' 0.0 20.0 -50.0 0 0 0 0'
+      points(4) = '4 Fixed 0.0 110.0 -100.0 0 0 0 0'
+      CALL write_deck(MERGE('tmrt_rel_a.dat', 'tmrt_rel_b.dat', i == 1), types(1:n), points(1:2*n), &
+                      line_rows(1:n), section_rows(1:n), &
+                      [CHARACTER(96) :: '1 A Rigid 1 0 0 Rigid 0 0 1 0', '1 B Rigid 1 0 0 Rigid 0 0 1 20'], &
+                      options(1:6 - i), &
+                      outputs, failure='1 P1 1 0.3 0')
+    END DO
+    CALL run_driver('tmrt_rel_a.dat', 'tmrt_rel_a', ok)
+    CALL require(ok, TRIM(label)//': the vessel deck runs')
+    CALL run_driver('tmrt_rel_b.dat', 'tmrt_rel_b', ok)
+    CALL require(ok, TRIM(label)//': the roll-column deck runs')
+    ALLOCATE (va(MAXROW, MAXCOL), vb(MAXROW, MAXCOL))
+    CALL read_out('tmrt_rel_a.out', na, va, ra)
+    CALL read_out('tmrt_rel_b.out', nb, vb, rb)
+    CALL require(ra == 81 .AND. rb == 81, TRIM(label)//': every row written')
+    IF (ra /= 81 .OR. rb /= 81) RETURN
+    DO i = 1, SIZE(outputs)
+      ia = col_of(na, TRIM(outputs(i)))
+      ib = col_of(nb, TRIM(outputs(i)))
+      big = MAXVAL(ABS(va(1:ra, ia)))
+      err = MAXVAL(ABS(va(1:ra, ia) - vb(1:rb, ib)))
+      WRITE (*, '(5A,ES10.3,A,ES10.3)') '  ', TRIM(label), ': ', TRIM(outputs(i)), ' differs by ', err, ' of ', big
+      CALL require(err <= 1.0e-5_wp*big, TRIM(label)//': '//TRIM(outputs(i))//' of the roll column is the vessel''s')
+    END DO
+    ! the roll drives End B: its torque in the last second is that of turning the line
+    torque = MAXVAL(ABS(vb(62:rb, col_of(nb, 'Torq1N41'))))
+    CALL require(torque > 10.0_wp, TRIM(label)//': the roll of End B loads the line in torsion')
+  END SUBROUTINE check_released_roll
+
+  SUBROUTINE check_released_state()
+    !! Gate 10, the mixed deck in the library, from 1.5 s, End B rolling with End A released: a step
+    !! taken back repeats bit for bit, and so do ten steps from the line's state mirror.
+    INTEGER, PARAMETER :: K0 = 30, K1 = 40
+    TYPE(CD_AGG_ModuleType), ALLOCATABLE :: agg
+    REAL(wp), ALLOCATABLE :: buf(:), roll0(:), q1(:), phi1(:), q1_end(:), phi1_end(:)
+    CHARACTER(1024) :: em
+    INTEGER :: es, step, pass
+    LOGICAL :: ok
+    ALLOCATE (agg)
+    CALL CD_AGG_Init_From_Deck(agg, 'tmrt_rel_b.dat', DT, es, em, forbid_deck_ambient=.TRUE., run_tmax=4.0_wp, &
+                               host_orientation=.TRUE., prescribed_motion=.TRUE.)
+    CALL require(es == CD_AGG_OK, '10 state: the aggregate takes the deck: '//TRIM(em))
+    IF (es /= CD_AGG_OK) RETURN
+    DO step = 1, K0
+      CALL released_step(agg, step, ok)
+      IF (.NOT. ok) RETURN
+    END DO
+    CALL CD_AGG_Snapshot(agg, es, em)
+    CALL require(es == CD_AGG_OK, '10 state: snapshot: '//TRIM(em))
+    ALLOCATE (buf(CD_HFMF_MirrorSize(agg%cables(1))))
+    CALL CD_HFMF_PackMirror(agg%cables(1), buf, es, em)
+    CALL require(es == CD_HFMF_OK .AND. ABS(agg%cables(1)%turn_b) > 0.05_wp, '10 state: End B has turned: '//TRIM(em))
+    ! pass 1: the first step, taken back and repeated, and on to K1; pass 2: from the mirror
+    DO pass = 1, 2
+      IF (pass == 2) THEN
+        agg%cables(1)%turn_b = 0.0_wp
+        CALL CD_HFMF_UnpackMirror(agg%cables(1), buf, K0*DT, es, em)
+        CALL require(es == CD_HFMF_OK, '10 state: reload: '//TRIM(em))
+        ! the roll of the last step, which the next increment counts from
+        agg%mv_roll = roll0
+      ELSE
+        roll0 = agg%mv_roll
+        CALL released_step(agg, K0 + 1, ok)
+        IF (.NOT. ok) RETURN
+        q1 = agg%cables(1)%line%q
+        phi1 = agg%cables(1)%line%tw_phi
+        CALL CD_AGG_Restore(agg, es, em)
+        CALL require(es == CD_AGG_OK, '10 state: rewind: '//TRIM(em))
+      END IF
+      DO step = K0 + 1, K1
+        CALL released_step(agg, step, ok)
+        IF (.NOT. ok) RETURN
+        IF (step == K0 + 1) CALL require(ALL(ABS(agg%cables(1)%line%q - q1) <= 0.0_wp) .AND. &
+                                         ALL(ABS(agg%cables(1)%line%tw_phi - phi1) <= 0.0_wp), &
+                                         '10 state: the step repeats bit for bit')
+      END DO
+      IF (pass == 1) THEN
+        q1_end = agg%cables(1)%line%q
+        phi1_end = agg%cables(1)%line%tw_phi
+      END IF
+    END DO
+    CALL require(ALL(ABS(agg%cables(1)%line%q - q1_end) <= 0.0_wp) .AND. &
+                 ALL(ABS(agg%cables(1)%line%tw_phi - phi1_end) <= 0.0_wp), &
+                 '10 state: the state mirror continues bit for bit')
+    CALL CD_AGG_End(agg, es, em)
+  END SUBROUTINE check_released_state
+
+  SUBROUTINE released_step(agg, step, ok)
+    !! Step number step of check_released_state, to motion row step + 1.
+    TYPE(CD_AGG_ModuleType), INTENT(INOUT) :: agg
+    INTEGER, INTENT(IN) :: step
+    LOGICAL, INTENT(OUT) :: ok
+    REAL(wp), ALLOCATABLE :: pos(:, :), vel(:, :), acc(:, :), orient(:, :, :), omega(:, :), alpha(:, :), roll(:)
+    CHARACTER(1024) :: em
+    INTEGER :: es, n, n_iter
+    LOGICAL :: turns, rolls, conv, stalled
+    n = CD_AGG_NMovingPoints(agg, es, em)
+    ALLOCATE (pos(3, n), vel(3, n), acc(3, n), orient(3, 3, n), omega(3, n), alpha(3, n), roll(n))
+    CALL CD_AGG_MotionKinematics(agg, step + 1, pos, vel, acc, orient, omega, alpha, roll, turns, rolls, es, em)
+    CALL CD_AGG_Step_Moving(agg, DT, pos, vel, acc, conv, stalled, n_iter, es, em, t_committed=DT*(step - 1), &
+                            roll=roll)
+    ok = es == CD_AGG_OK .AND. conv
+    CALL require(ok, '10 state: step: '//TRIM(em))
+  END SUBROUTINE released_step
 
   SUBROUTINE check_refusal()
     !! Gate 4.

@@ -581,9 +581,12 @@ without an auxiliary process:
   turbines, otherwise initialisation fails.
 * **Line failures** detach a line end on a time or tension trigger and replay correctly after a
   restart. Verify the trigger and the post-failure topology in a dedicated case first. ``EI = 0``
-  lines can break on a deck that also holds finite-EI cables; the cables themselves cannot, and
-  carry any tension the drifting platform gives them. ``frictionMu`` acts on the intact and the
-  broken lines (:doc:`driver_format`, FAILURE).
+  lines break at their fairlead, and a finite-EI cable lets go of its hang-off or of its seabed end
+  when a row lists it: the end then moves freely and the platform gets no load from it. A cable
+  without a row carries any tension the drifting platform gives it; a ``LIMITS`` row makes the run
+  report when that passes its breaking load. ``frictionMu`` acts on the intact and the broken lines
+  (:doc:`driver_format`, FAILURE and LIMITS). Linearisation of a deck with a ``FAILURE`` section is
+  refused.
 * **Active tensioning** maps ServoDyn ``CableDeltaL``/``CableDeltaLdot`` control onto the
   fairlead-side segment of ``EI = 0`` lines and finite-EI cables, the segment at the line's end
   on a host-driven point, or at the ``NodeB`` written in the deck when both or neither ends are

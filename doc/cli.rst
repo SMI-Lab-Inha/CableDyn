@@ -130,7 +130,8 @@ Standard streams
    * - stdout
      - the initialisation report on mixed ``EI = 0`` + finite-EI decks; dynamic progress
        (``Dynamic simulation: …`` and ``Progress: …% | t = … s | elapsed … | ETA …``, at 5 %
-       intervals); ``Recovery audit: …`` and ``Tensile monitor: …`` summaries;
+       intervals); ``Recovery audit: …``, ``Tensile monitor: …``, ``Release audit: …`` and
+       ``Limit monitor: …`` summaries;
        ``CableDyn: FAILURE …`` event lines; the run-time profile when ``CABLEDYN_PROFILE`` is
        set (:ref:`cli-profile`); and, last, the success line
 

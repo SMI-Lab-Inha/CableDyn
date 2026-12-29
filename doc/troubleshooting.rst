@@ -471,12 +471,21 @@ FAILURE and CONTROL sections
      - a row with both triggers at zero could never fire.
    * - ``FAILURE at a rod end (R<n>A/R<n>B) is not supported``
      - failures act on POINTS; name the point id (``P<n>`` or an integer).
-   * - ``FAILURE requires a dynamic deck`` / ``FAILURE is not supported on finite-EI decks`` /
-       ``... on ROD decks`` / ``FAILURE deck does not support motionFile coupling``
+   * - ``FAILURE requires a dynamic deck`` / ``... on ROD decks`` /
+       ``FAILURE deck does not support motionFile coupling``
      - FAILURE runs on the ``EI = 0`` point-system and Rigid6 dynamic routes without rods or
-       ``motionFile``. A deck with finite-EI cables runs it in OpenFAST only.
-   * - ``FAILURE N lists line L, a finite-EI cable``
-     - only ``EI = 0`` lines can be detached; remove the cable from the row.
+       ``motionFile``, on decks of finite-EI lines, and on decks with both
+       kinds.
+   * - ``FAILURE N lists line L at point P, where the cable already has a free end``
+     - the End B of that cable is a ``Free`` point; remove the row.
+   * - ``FAILURE is not supported on a deck with finite-EI lines beside bodies, rods ...``
+     - the standalone body and rod marches do not release cable ends; run the deck in OpenFAST, or
+       without the bodies.
+   * - ``LIMITS name line L, which is not a finite-EI line``
+     - the limits watch finite-EI cables; compare the tension channels of an ``EI = 0`` line with
+       its breaking load.
+   * - ``the LIMITS row of line L gives no limit``
+     - give ``BreakingLoad``, ``MinBendRadius`` or both a positive value.
    * - ``FAILURE on a Rigid6 BODY deck does not support Connect/Free or Point3 body points``
      - a FAILURE deck with Rigid6 bodies runs on the staggered body scheme, which takes the
        bodies and their lines only; model a clump or buoy on the line as part of a body.

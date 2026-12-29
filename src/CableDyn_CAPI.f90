@@ -24,7 +24,7 @@ MODULE CableDyn_CAPI
                                          CD_AGG_GetMovingPointMesh, CD_AGG_End, CD_AGG_IsInitialized, CD_AGG_OK, &
                                          CD_AGG_BADINPUT, CD_AGG_NOT_INITIALIZED, CD_AGG_ALLOCFAIL, &
                                          CD_AGG_NFluidNodes, CD_AGG_GetFluidNodePositions, CD_AGG_SetFluidFields, &
-                                         CD_AGG_GetInitMetadata, CD_AGG_GetInitLine
+                                         CD_AGG_GetInitMetadata, CD_AGG_GetInitLine, CD_AGG_NFailures
   USE CableDyn_Dynamic, ONLY: GenAlphaConfig
   USE CableDyn_Linalg, ONLY: CD_Blas_Runtime_Check, CD_LINALG_OK
   USE CableDyn_Model, ONLY: CD_ModelType, CD_Init_Model, CD_End_Model, CD_MODEL_OK, CD_MODEL_BADINPUT, &
@@ -579,6 +579,24 @@ CONTAINS
                       'of an OpenFAST SeaState field; a C API host supplies the fluid kinematics itself (use '// &
                       'WaterKin SEASTATE)', err_stat)
       RETURN
+    END IF
+    IF (CD_AGG_NFailures(new_agg) > 0) THEN
+      ! as on the EI = 0 point route: the ABI has no query that tells the host which rows fired,
+      ! and the message on the standard output may reach nobody
+      CALL CD_AGG_End(new_agg, es, em)
+      CALL set_status(h, CD_C_BAD_INPUT, caller//': the FAILURE section runs in the standalone driver and the '// &
+                      'OpenFAST module only', err_stat)
+      RETURN
+    END IF
+    IF (new_agg%ncable > 0) THEN
+      IF (ANY(new_agg%cables(:)%limited)) THEN
+        ! the monitor reports at the end of a run, which this route does not have: it would be silent
+        CALL CD_AGG_End(new_agg, es, em)
+        CALL set_status(h, CD_C_BAD_INPUT, caller//': the LIMITS section reports at the end of a run of the '// &
+                        'standalone driver or the OpenFAST module; compare CableDyn_GetLineValues with the '// &
+                        'limits here', err_stat)
+        RETURN
+      END IF
     END IF
     nm = CD_AGG_NMovingPoints(new_agg, es, em)
     ! Allocate the new route's workspace before releasing the old route, so an
