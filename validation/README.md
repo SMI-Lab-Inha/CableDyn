@@ -10,7 +10,8 @@ redistributed.
 
 | Path | Contents |
 | --- | --- |
-| [`RELEASE_0_5_3.md`](RELEASE_0_5_3.md) | Toolchains, test results, dependency revisions and asset hashes for v0.5.3 |
+| [`RELEASE_0_6_0.md`](RELEASE_0_6_0.md) | Toolchains, test results, dependency revisions and asset hashes for v0.6.0 |
+| [`RELEASE_0_5_3.md`](RELEASE_0_5_3.md) | The same for v0.5.3 |
 | [`RELEASE_0_5_2.md`](RELEASE_0_5_2.md) | The same for v0.5.2 |
 | [`RELEASE_0_5_1.md`](RELEASE_0_5_1.md) | The same for v0.5.1 |
 | [`RELEASE_0_5_0.md`](RELEASE_0_5_0.md) | The same for v0.5.0 |
