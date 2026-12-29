@@ -1,8 +1,8 @@
 diff --git a/glue-codes/fast-farm/src/FAST_Farm_Subs.f90 b/glue-codes/fast-farm/src/FAST_Farm_Subs.f90
-index 30a716047..b19567072 100644
+index 61c77177a..baa187cd2 100644
 --- a/glue-codes/fast-farm/src/FAST_Farm_Subs.f90
 +++ b/glue-codes/fast-farm/src/FAST_Farm_Subs.f90
-@@ -34,6 +34,9 @@ MODULE FAST_Farm_Subs
+@@ -35,6 +35,9 @@ MODULE FAST_Farm_Subs
     USE FASTWrapper
     USE InflowWind, only: InflowWind_End
     USE MoorDyn, only: MD_UpdateStates, MD_CalcOutput, MD_End
@@ -12,16 +12,16 @@ index 30a716047..b19567072 100644
     
  #ifdef _OPENMP
     USE OMP_LIB 
-@@ -277,6 +280,8 @@ SUBROUTINE Farm_Initialize( farm, InputFile, ErrStat, ErrMsg )
-    
-    if (farm%p%MooringMod == 3) then
-       CALL Farm_InitMD( farm, ErrStat2, ErrMsg2);  if(Failed()) return;  ! FAST instances must be initialized first so that turbine initial positions are known
+@@ -340,6 +343,8 @@ SUBROUTINE Farm_Initialize( farm, InputFile, ErrStat, ErrMsg )
+       call FarmTiming_AddElapsed('INIT:MD:Init', tmSer0, tmPar0)
+       call FarmTiming_PrintLiveDone('INIT', 'MD_Init', 'Serial', tmPar2-tmPar0)
+ #endif
 +   else if (farm%p%MooringMod == 5) then
 +      CALL Farm_InitCD( farm, ErrStat2, ErrMsg2);  if(Failed()) return;  ! farm-level CableDyn (CompMooring=5 vocabulary)
     end if
  
     !...............................................................................................................................  
-@@ -926,6 +931,214 @@ contains
+@@ -1021,6 +1026,214 @@ contains
        if(Failed0) call cleanUp()
     end function Failed0
  END SUBROUTINE Farm_InitMD
@@ -236,7 +236,7 @@ index 30a716047..b19567072 100644
  !----------------------------------------------------------------------------------------------------------------------------------
  !> This routine moves a farm-level MoorDyn simulation one step forward, to catch up with FWrap_Increment
  subroutine FARM_MD_Increment(t, n, farm, ErrStat, ErrMsg)
-@@ -1277,8 +1475,34 @@ subroutine FARM_UpdateStates(t, n, farm, ErrStat, ErrMsg)
+@@ -1518,8 +1731,34 @@ subroutine FARM_UpdateStates(t, n, farm, ErrStat, ErrMsg)
        !#endif
        
        
@@ -272,7 +272,7 @@ index 30a716047..b19567072 100644
     end if
     !#ifdef printthreads   
     !  tm2 = omp_get_wtime()
-@@ -1771,6 +1995,10 @@ subroutine FARM_End(farm, ErrStat, ErrMsg)
+@@ -2163,6 +2402,10 @@ subroutine FARM_End(farm, ErrStat, ErrMsg)
        call SetErrStat(ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
        !TODO: any related items need to be cleared?
     end if
@@ -280,6 +280,6 @@ index 30a716047..b19567072 100644
 +      call CD_End(farm%CD%Input(1), farm%CD%p, farm%CD%x, farm%CD%xd, farm%CD%z, farm%CD%OtherSt, farm%CD%y, farm%CD%m, ErrStat2, ErrMsg2)
 +      call SetErrStat(ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
 +   end if
-    
-    
-    !.......................................................................................
+ #ifdef FF_TIMING_PRINTS
+    call FarmTiming_AddElapsed('END:MD:End', tmSer0, tmPar0)
+ #endif

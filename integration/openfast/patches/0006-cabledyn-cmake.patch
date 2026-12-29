@@ -1,6 +1,6 @@
 diff --git a/modules/cabledyn/CMakeLists.txt b/modules/cabledyn/CMakeLists.txt
 new file mode 100644
-index 000000000..be1a9133b
+index 000000000..b26f3b163
 --- /dev/null
 +++ b/modules/cabledyn/CMakeLists.txt
 @@ -0,0 +1,199 @@
@@ -203,4 +203,3 @@ index 000000000..be1a9133b
 +         COMMAND cabledyn_of_driver cabledyn_driver.inp
 +         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests/cd_harmonic)
 +set_tests_properties(cd_of_settle cd_of_harmonic PROPERTIES LABELS "cabledyn" TIMEOUT 600)
-

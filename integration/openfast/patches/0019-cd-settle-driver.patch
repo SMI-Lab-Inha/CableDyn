@@ -18,4 +18,3 @@ index 000000000..97e8f98b7
 +60.0         TMax        (s)
 +0.025        dtC         (s)
 +0            InputsMode  {0: held at rest; 1: prescribed motion}
-

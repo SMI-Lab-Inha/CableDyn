@@ -1,8 +1,8 @@
 diff --git a/modules/openfast-library/CMakeLists.txt b/modules/openfast-library/CMakeLists.txt
-index f5b000a3b..92235038a 100644
+index e6029abd0..0538965aa 100644
 --- a/modules/openfast-library/CMakeLists.txt
 +++ b/modules/openfast-library/CMakeLists.txt
-@@ -60,6 +60,7 @@ target_link_libraries(openfast_prelib
+@@ -61,6 +61,7 @@ target_link_libraries(openfast_prelib
    ifwlib
    mappplib
    moordynlib
@@ -10,4 +10,3 @@ index f5b000a3b..92235038a 100644
    orcaflexlib
    seastlib
    sedlib
-

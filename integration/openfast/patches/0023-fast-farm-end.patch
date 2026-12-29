@@ -1,8 +1,8 @@
 diff --git a/glue-codes/fast-farm/src/FAST_Farm.f90 b/glue-codes/fast-farm/src/FAST_Farm.f90
-index c3d63ed75..d1b8615af 100644
+index 306f04892..e6258437e 100644
 --- a/glue-codes/fast-farm/src/FAST_Farm.f90
 +++ b/glue-codes/fast-farm/src/FAST_Farm.f90
-@@ -160,6 +160,14 @@ type(All_FastFarm_Data)               :: farm
+@@ -211,6 +211,14 @@ type(All_FastFarm_Data)               :: farm
     ! End:
     !...............................................................................................................................         
     
@@ -14,6 +14,6 @@ index c3d63ed75..d1b8615af 100644
 +   ! and so does the farm-level instance of the shared moorings
 +   if (farm%p%MooringMod == 5) farm%CD%m%HostComplete = .true.
 +
-    call FARM_End(farm, ErrStat, ErrMsg)
- 
-    ! Finalize AMReX library
+ #ifdef FF_TIMING_PRINTS
+     call cpu_time(tmSer0)
+     tmPar0 = FarmTiming_WallTime()
