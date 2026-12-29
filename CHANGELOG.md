@@ -20,6 +20,14 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - A completed run names every `FAILURE` row that never fired. A `FailTime` after `TMax` or a
   `FailTen` that was not reached gave an intact-line run without a word.
 
+### Changed
+
+- After a line failure the end channel of the broken line at its loose end (`FairTen<L>` or
+  `AnchTen<L>`), its end-node tension channel and the end node of its range graph read zero. They
+  reported the force on the lumped end node, whose seabed damping at the landing gave peaks of
+  several MN that no part of the line carries and that changed with the mesh. The ends of lines that
+  one row detaches together stay joined and keep the former value. The dynamics are unchanged.
+
 ### Fixed
 
 - The `FailTen` trigger of a `FAILURE` row compares the end force of the line, the `FairTen` or

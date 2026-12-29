@@ -1565,14 +1565,13 @@ a new free point with id = largest deck point id + row number, and prints
 earlier row has no effect. At the end of a completed run a row that never fired is reported with
 `CableDyn: FAILURE <id> did not trigger during the run`.
 
-After the break the tension at the released end is zero, and its load leaves the point at once
-(`Point<P>F`). The end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), the end
-node of its range graph and its node-tension channel still report the force on the lumped end node:
-inertia, damping and seabed contact of half an element. It peaks when the end hits the seabed, where
-the contact damping `cBot` on half an element times the impact speed can reach several MN on a chain.
-The peak falls with the element length instead of converging, and it is no tension in the line. Do
-not use these values after the break, or leave the broken line out of the range graphs. The segments
-next to the end, the other end of the line and all other lines are not affected.
+After the break nothing holds the released end: its load leaves the point at once (`Point<P>F`), and
+the end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), its end-node tension
+channel and the end node of its range graph read zero. The segment channels, the other end of the
+line and all other lines are computed as before. Lines that one row detaches together stay joined at
+their ends, so their end channels still report the force on the common end node. It includes the
+contact damping of half an element and can peak at several MN when the ends hit the seabed; do not
+use these peaks. Give each line its own row if the lines come free separately.
 Where the free end comes to rest on the seabed depends on `dtM` and the mesh (tens of metres for an
 850 m chain), so do not read a clearance from one run. A stiff, taut rope that snaps back needs a
 smaller `dtM` than the intact line; compare two steps.

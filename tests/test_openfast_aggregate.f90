@@ -3725,6 +3725,9 @@ CONTAINS
           CALL require(es == CD_AGG_OK, 'failcable: rewind: '//TRIM(em))
           CALL CD_AGG_Get_Failure_Flags(agg(1), flg, es, em)
           CALL require(.NOT. flg(1), 'failcable: the rewind un-fires the row')
+          CALL require(v_keep(1) <= 0.0_wp, 'failcable: the loose end carries no force')
+          CALL CD_AGG_EvalChannels(agg(1), v, nd, es, em)
+          CALL require(nan_max_abs(v - before) <= 0.0_wp, 'failcable: the rewind restores the end force')
         END IF
         CALL CD_AGG_Step_Moving(agg(k), DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
         CALL require(es == CD_AGG_OK .AND. cv, 'failcable: step, cable '//TRIM(PLACE(k))//': '//TRIM(em))
@@ -3764,7 +3767,7 @@ CONTAINS
       END IF
     END DO
     ! (d) the broken chain has lost its fairlead tension, its neighbour keeps the shared point
-    CALL require(before(1) > 1.0e6_wp .AND. v(1) < 0.2_wp*before(1), 'failcable: the broken chain is released')
+    CALL require(before(1) > 1.0e6_wp .AND. v(1) <= 0.0_wp, 'failcable: the broken chain is released')
     CALL require(v(2) > 0.8_wp*before(2) .AND. ld(3, 1) < 0.0_wp, 'failcable: its neighbour stays attached')
     WRITE (*, '(A,4ES12.4,A,4ES12.4)') '  failcable: FairTen7/12/20/9 before', before, ' end', v
     WRITE (*, '(A,ES10.2)') '  failcable: largest channel difference after a restart [N]', twin_diff
@@ -3859,6 +3862,26 @@ CONTAINS
     CALL require(ten_after(ne2) < ten_before(ne2), 'aggctrl: payout drops the controlled segment tension')
     CALL CD_AGG_Step_Moving(aggc, DT, q0, v0, a0, cv, st, ni, es, em)
     CALL require(es == CD_AGG_OK .AND. cv, 'aggctrl: post-payout step converges: '//TRIM(em))
+
+    ! (b3) a controlled line that breaks: the commands before and after the break are accepted
+    BLOCK
+      TYPE(CD_AGG_ModuleType) :: aggb
+      INTEGER :: i
+      CALL write_agg_failure_deck('agg_ctrl_break.dat', failure_row='1 P1 1 0.012 0.0', control_row='1 1,2')
+      CALL CD_AGG_Init_From_Deck(aggb, 'agg_ctrl_break.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'aggctrl: init of a deck with CONTROL and FAILURE: '//TRIM(em))
+      DO i = 1, 8
+        CALL CD_AGG_Apply_LineControl(aggb, [0.001_wp*REAL(i, wp)], [0.2_wp], es, em)
+        CALL require(es == CD_AGG_OK, 'aggctrl: command on a line that breaks: '//TRIM(em))
+        CALL CD_AGG_Step_Moving(aggb, DT, q0, v0, a0, cv, st, ni, es, em, t_committed=REAL(i - 1, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'aggctrl: step across the break: '//TRIM(em))
+      END DO
+      CALL require(CD_AGG_NFired(aggb) == 1, 'aggctrl: the controlled line broke')
+      ASSOCIATE (loose => aggb%sys%fast%system%lines(1)%loose_end)
+        CALL require(loose(1) .AND. .NOT. loose(2), 'aggctrl: the end at P1 alone is loose')
+      END ASSOCIATE
+      CALL CD_AGG_End(aggb, es, em)
+    END BLOCK
 
     ! (a2) IDEMPOTENCE: re-applying the same command is bit-inert (the apply is an
     ! absolute assignment over every derived quantity -- lengths, mass, f_ext,

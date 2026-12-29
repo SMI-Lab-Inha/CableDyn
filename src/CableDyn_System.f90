@@ -168,6 +168,8 @@ MODULE CableDyn_System
     INTEGER :: line_index = 0
     INTEGER :: line_end = 0
     INTEGER :: point_id = 0
+    ! a line failure left this end alone on its massless reserve point: nothing holds it
+    LOGICAL :: loose = .FALSE.
   END TYPE CD_LineEndpointBinding
 
   TYPE :: CD_SystemType
@@ -2385,6 +2387,19 @@ CONTAINS
     END DO
   END SUBROUTINE recompute_point_line_mass_diag
 
+  PURE SUBROUTINE mark_loose_ends(system)
+    !! Tell each line which of its ends a line failure left loose (its end force is then zero:
+    !! CD_Get_Model_EndForces). The bindings carry the state, so a rewind or a replayed failure
+    !! brings it back.
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    INTEGER :: k
+    DO k = 1, SIZE(system%bindings)
+      ASSOCIATE (b => system%bindings(k))
+        system%lines(b%line_index)%loose_end(b%line_end) = b%loose
+      END ASSOCIATE
+    END DO
+  END SUBROUTINE mark_loose_ends
+
   SUBROUTINE CD_Detach_System_LineEnds(system, fail_point_id, line_indices, reserve_point_id, ErrStat, ErrMsg)
     !! Line-failure detach (the MoorDyn DetachLines semantics on the reserve-point
     !! pre-allocation): move the listed lines' ends bound to fail_point_id onto the
@@ -2463,6 +2478,12 @@ CONTAINS
       CALL fail(ErrStat, ErrMsg, 'no listed line end is bound to the failing point')
       RETURN
     END IF
+    ! Ends that break off together stay joined at the reserve point and may pull on each other;
+    ! an end that breaks off alone is loose.
+    DO k = 1, SIZE(system%bindings)
+      IF (system%bindings(k)%point_id == reserve_point_id) system%bindings(k)%loose = nmoved == 1
+    END DO
+    CALL mark_loose_ends(system)
 
     ! Activate the reserve at the failing point's committed kinematics (the MoorDyn
     ! DetachLines convention: the freed end starts exactly where it was).
@@ -3752,7 +3773,10 @@ CONTAINS
     IF (ALLOCATED(system%snap_points)) system%points = system%snap_points
     ! Roll the detach topology back with the states: a failure fired after the
     ! snapshot un-fires (its row will re-trigger on the re-advance).
-    IF (ALLOCATED(system%snap_bindings)) system%bindings = system%snap_bindings
+    IF (ALLOCATED(system%snap_bindings)) THEN
+      system%bindings = system%snap_bindings
+      CALL mark_loose_ends(system)
+    END IF
     IF (ALLOCATED(system%snap_map)) system%coupled_dof_map = system%snap_map
     ! Roll the LENGTH-derived state back too (active line control): restore l0 and
     ! l0_dot, rebuild the mass and any recompute-capable seabed coefficients from

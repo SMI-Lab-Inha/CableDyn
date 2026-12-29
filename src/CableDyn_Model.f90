@@ -284,6 +284,8 @@ MODULE CableDyn_Model
     REAL(wp), ALLOCATABLE :: load_jq_work(:, :)
     REAL(wp), ALLOCATABLE :: load_jv_work(:, :)
     LOGICAL :: has_seabed = .FALSE.
+    ! first and last node left loose by a line failure (set by the owning system)
+    LOGICAL :: loose_end(2) = .FALSE.
     LOGICAL :: has_bathymetry = .FALSE.
     REAL(wp) :: seabed_z_floor = CD_ZERO
     TYPE(CD_BathymetryType) :: bathymetry
@@ -6719,6 +6721,9 @@ CONTAINS
     !! tension; it equals the coupled load of the node (CD_Calc_Model_CoupledLoads) less the
     !! end node's structural and added-mass inertia. At rest it is the static initializer's
     !! end force. Its norm is the FairTen/AnchTen channel value.
+    !! An end left loose by a line failure (loose_end) is held by nothing, so its force is zero.
+    !! The sum at its node is then the node's own inertia with opposite sign: not a tension, and
+    !! dominated by the contact damping of half an element when the end lands on the seabed.
     TYPE(CD_ModelType), INTENT(IN) :: model
     REAL(wp), INTENT(OUT) :: force_first(3), force_last(3)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -6773,6 +6778,8 @@ CONTAINS
     END IF
     force_first = model%f_ext(1:3) + load(1:3) - fint_first
     force_last = model%f_ext(n - 2:n) + load(4:6) - fint_last
+    IF (model%loose_end(1)) force_first = CD_ZERO
+    IF (model%loose_end(2)) force_last = CD_ZERO
   END SUBROUTINE CD_Get_Model_EndForces
 
   SUBROUTINE CD_Get_Model_Tension(model, tension, ErrStat, ErrMsg)
