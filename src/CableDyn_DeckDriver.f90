@@ -9128,14 +9128,18 @@ CONTAINS
       BLOCK
         CHARACTER(1024) :: fold_note
         TYPE(DeckOptions) :: opts_fold
+        INTEGER :: fold_friction
         opts_fold = opts
-        IF (ALLOCATED(agg%failures)) CALL drop_seabed_friction(opts_fold)
+        fold_friction = MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, deck_has_dynamic_points(points))
+        IF (ALLOCATED(agg%failures)) THEN
+          fold_friction = FOLD_FRICTION_NONE
+          CALL drop_seabed_friction(opts_fold)
+        END IF
         DO c = 1, SIZE(lines)
           IF (agg%line_is_cable(lines(c)%id)) CYCLE
           CALL ei0_fold_note(lines(c), points, opts_fold, agg%sys%lines(agg%line_obj_index(lines(c)%id))%q, &
                              fold_note, model=agg%sys%lines(agg%line_obj_index(lines(c)%id)), &
-                             friction_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, &
-                                                    ALLOCATED(agg%failures) .OR. deck_has_dynamic_points(points)))
+                             friction_support=fold_friction)
           IF (LEN_TRIM(fold_note) > 0) CALL append_note_line(agg%init_lines(c)%note, fold_note)
         END DO
         IF (ALLOCATED(agg%failures) .AND. opts%has_friction) &

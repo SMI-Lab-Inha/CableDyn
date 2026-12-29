@@ -154,7 +154,7 @@ takes about 60 s.
   alone, and an initialisation note says so.
 - In the same sea the platform drifts down-wave towards the seabed end of the cable (`PtfmSurge`
   147 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.7 and
-  13.6 kN, while the curvature at its sag bend rises from 0.07 to 0.20 1/m. Compare it with the
+  13.6 kN, while `Curv4N38` at its sag bend rises from 0.10 to 0.32 1/m. Compare it with the
   minimum bend radius.
 - A cable that leads the other way is drawn taut instead. It has no breaking strength and then
   holds the platform like a mooring line. Compare `FairTen4` and `AnchTen4` with its breaking load.
