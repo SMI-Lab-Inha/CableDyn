@@ -220,7 +220,7 @@ Loads and environment
        finite-EI touchdown cables as well as EI = 0 lines
    * - Anisotropic seabed friction
      - Supported with limits
-     - ``frictionMuAxial``/``frictionMuLateral`` (OrcaFlex axial and normal coefficients)
+     - ``frictionMuAxial``/``frictionMuLateral`` (along and across the line axis)
    * - Structured bathymetry
      - Supported with limits
      - mutually exclusive with flat ``WtrDpth``; coupled finite-EI cables query the global
