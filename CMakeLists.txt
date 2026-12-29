@@ -1160,6 +1160,14 @@ target_link_libraries(test_point_seabed_contact PRIVATE cabledyn_core)
 add_test(NAME point_seabed_contact COMMAND test_point_seabed_contact WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 set_tests_properties(point_seabed_contact PROPERTIES LABELS "fortran;driver;integration;dynamic;static")
 
+# Seabed friction of EI = 0 lines beside dynamic points, against closed forms: the recoil of a
+# laid chain set free by a FAILURE row, the drag mu w L of a loose chain, the sliding of a clump on
+# its footprint; a row that never fires changes nothing; monolithic and staggered marches agree.
+add_executable(test_seabed_friction_points tests/test_seabed_friction_points.f90)
+target_link_libraries(test_seabed_friction_points PRIVATE cabledyn_core)
+add_test(NAME seabed_friction_points COMMAND test_seabed_friction_points WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+set_tests_properties(seabed_friction_points PROPERTIES LABELS "fortran;driver;integration;dynamic")
+
 add_executable(test_openfast_shell tests/test_openfast_shell.f90)
 target_link_libraries(test_openfast_shell PRIVATE cabledyn_core)
 add_test(NAME openfast_shell COMMAND test_openfast_shell)

@@ -65,7 +65,9 @@ PROGRAM test_openfast_aggregate
                              CD_System_NLines, CD_System_Line_NDOF, CD_Get_System_Line_State, &
                              CD_Update_System_Line_Interior_State, CD_Recompute_System_Acceleration, &
                              CD_SystemType, CD_End_System, CD_System_Line_Has_Friction, &
-                             CD_Get_System_Line_Friction_Anchors, CD_Set_System_Line_Friction_Anchors
+                             CD_Get_System_Line_Friction_Anchors, CD_Set_System_Line_Friction_Anchors, &
+                             CD_System_NFrictionPoints, CD_Get_System_Point_Friction_Anchors, &
+                             CD_Set_System_Point_Friction_Anchors
   USE CableDyn_DeckDriver, ONLY: CD_Init_Deck_System
   USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_FrictionMirrorSize, CD_HFMF_ModuleType, CD_HFMF_End
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
@@ -3590,9 +3592,10 @@ CONTAINS
 
   SUBROUTINE overlay_failure_state(src, dst)
     !! Overlay dst, fresh from the same deck, with the state of src as the OpenFAST shell reloads a
-    !! checkpoint: failure flags, point store, coupled motion, line interiors, cables, mesh.
+    !! checkpoint: failure flags, point store, coupled motion, line interiors and friction
+    !! anchors, point friction anchors, cables, mesh.
     TYPE(CD_AGG_ModuleType), INTENT(INOUT) :: src, dst
-    REAL(wp), ALLOCATABLE :: q(:), qd(:), qdd(:), pst(:), buf(:)
+    REAL(wp), ALLOCATABLE :: q(:), qd(:), qdd(:), pst(:), buf(:), anc(:, :)
     LOGICAL, ALLOCATABLE :: flags(:)
     INTEGER :: es, n, il
     CHARACTER(512) :: em
@@ -3618,7 +3621,17 @@ CONTAINS
       CALL CD_Update_System_Line_Interior_State(dst%sys%fast%system, il, q(4:n - 3), qd(4:n - 3), es, em, &
                                                 a_interior=qdd(4:n - 3))
       CALL require(es == CD_SYSTEM_OK, 'overlay: interiors: '//TRIM(em))
+      IF (.NOT. CD_System_Line_Has_Friction(src%sys%fast%system, il)) CYCLE
+      ALLOCATE (anc(2, n/3))
+      CALL CD_Get_System_Line_Friction_Anchors(src%sys%fast%system, il, anc, es, em)
+      CALL CD_Set_System_Line_Friction_Anchors(dst%sys%fast%system, il, anc, es, em)
+      CALL require(es == CD_SYSTEM_OK, 'overlay: friction anchors: '//TRIM(em))
+      DEALLOCATE (anc)
     END DO
+    ALLOCATE (anc(2, CD_System_NFrictionPoints(src%sys%fast%system)))
+    CALL CD_Get_System_Point_Friction_Anchors(src%sys%fast%system, anc, es, em)
+    CALL CD_Set_System_Point_Friction_Anchors(dst%sys%fast%system, anc, es, em)
+    CALL require(es == CD_SYSTEM_OK, 'overlay: point friction anchors: '//TRIM(em))
     DO il = 1, SIZE(src%cables)
       ALLOCATE (buf(CD_HFMF_MirrorSize(src%cables(il))))
       CALL CD_HFMF_PackMirror(src%cables(il), buf, es, em)
@@ -3633,14 +3646,71 @@ CONTAINS
   SUBROUTINE case_failures_with_cable()
     !! Line failures of EI = 0 chains beside a finite-EI cable (chains 7 and 12 share fairlead
     !! point 1, chain 20 has its own, cable 9; the line ids have gaps). (a) A row that lists the
-    !! cable is refused by name, frictionMu stays refused without a cable. (b) The chains of a
-    !! FAILURE deck with frictionMu carry none and a note says so; the cable keeps it. (c) With
-    !! the cable last, first or between the chains the same line breaks, and under a prescribed
-    !! motion the chains move bit for bit as in the deck without the cable, the cable as in the
-    !! deck without the failure. (d) The other chain on the shared fairlead stays attached.
-    !! (e) A rewind across the break un-fires the row and the re-advance repeats it. (f) A fresh
-    !! instance overlaid with the state before or after the break continues the run.
-    TYPE(CD_AGG_ModuleType) :: ref, agg(3), chn, frc, rst
+    !! cable is refused by name. (b) The chains of a FAILURE deck carry frictionMu with and
+    !! without a cable, as the cable does. Then, without and with seabed friction
+    !! (failures_with_cable_march): (c) With the cable last, first or between the chains the same
+    !! line breaks, and under a prescribed motion the chains move bit for bit as in the deck
+    !! without the cable, the cable and, until the break, the chains as in the deck without the
+    !! failure. (d) The other chain on the shared fairlead stays attached. (e) A rewind across
+    !! the break un-fires the row and the re-advance repeats it. (f) A fresh instance overlaid
+    !! with the state before or after the break continues the run. (g) The plausibility guard
+    !! reads the cable too.
+    TYPE(CD_AGG_ModuleType) :: frc, rst
+    REAL(wp), PARAMETER :: DT = 0.05_wp
+    CHARACTER(*), PARAMETER :: ROW = '1 P1 7 0.27 0.0'
+    REAL(wp) :: tgt(3, 3), vel(3, 3), acc(3, 3), ld(3, 3)
+    INTEGER :: es, ni, k, place
+    LOGICAL :: cv, st
+    CHARACTER(512) :: em
+
+    ! (a) scope
+    CALL write_fail_cable_deck('agg_fcab_cable.dat', 'last', failure_row='1 P30 9 1.0 0.0')
+    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_cable.dat', DT, es, em)
+    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'FAILURE 1 lists line 9') > 0 .AND. &
+                 INDEX(em, 'finite-EI cable') > 0, 'failcable: a row on the cable is refused by name: '//TRIM(em))
+
+    ! (b) seabed friction beside a failure row, without and with a cable
+    DO place = 1, 2
+      CALL write_fail_cable_deck('agg_fcab_fric.dat', MERGE('none  ', 'middle', place == 1), failure_row=ROW, &
+                                 extra_option='0.35 frictionMu')
+      CALL CD_AGG_Init_From_Deck(frc, 'agg_fcab_fric.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'failcable: friction init: '//TRIM(em))
+      IF (es /= CD_AGG_OK) RETURN
+      IF (place == 2) CALL require(CD_HFMF_FrictionMirrorSize(frc%cables(1)) > 0, &
+                                   'failcable: the cable carries frictionMu')
+      DO k = 1, 3
+        CALL require(CD_System_Line_Has_Friction(frc%sys%fast%system, k), 'failcable: the chains carry frictionMu')
+      END DO
+      CALL require(CD_System_NFrictionPoints(frc%sys%fast%system) == 0, &
+                   'failcable: the reserve point of the row has no footprint and no friction of its own')
+      CALL require(INDEX(frc%init_lines(1)%note, 'friction') == 0, &
+                   'failcable: no note on the friction: '//TRIM(frc%init_lines(1)%note))
+      CALL CD_AGG_End(frc, es, em)
+    END DO
+
+    CALL failures_with_cable_march('', 'no friction')
+    CALL failures_with_cable_march('0.35 frictionMu', 'friction')
+
+    ! (g) the plausibility guard reads the cable too, and names it
+    CALL write_fail_cable_deck('agg_fcab_guard.dat', 'first', failure_row=ROW)
+    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_guard.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'failcable: guard init: '//TRIM(em))
+    rst%cables(1)%line%l0 = 0.5_wp*rst%cables(1)%line%l0
+    rst%max_strain = 0.05_wp
+    CALL CD_AGG_GetMovingPointMesh(rst, tgt, vel, acc, ld, es, em)
+    vel = 0.0_wp
+    acc = 0.0_wp
+    CALL CD_AGG_Step_Moving(rst, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=DT)
+    CALL require(es /= CD_AGG_OK, 'failcable: a stretched cable stops the run: '//TRIM(em))
+    WRITE (*, '(2A)') '  failcable: ', TRIM(em)
+    CALL CD_AGG_End(rst, es, em)
+  END SUBROUTINE case_failures_with_cable
+
+  SUBROUTINE failures_with_cable_march(option, label)
+    !! The marches (c) to (f) of case_failures_with_cable on its decks with one more OPTIONS row
+    !! (blank: none).
+    CHARACTER(*), INTENT(IN) :: option, label
+    TYPE(CD_AGG_ModuleType) :: ref, agg(3), chn, rst
     REAL(wp), PARAMETER :: DT = 0.05_wp
     CHARACTER(6), PARAMETER :: PLACE(3) = ['last  ', 'first ', 'middle']
     INTEGER, PARAMETER :: NFIRE = 6, NEND = 40
@@ -3652,32 +3722,9 @@ CONTAINS
     LOGICAL :: cv, st, flg(1)
     CHARACTER(512) :: em
 
-    ! (a) scope
-    CALL write_fail_cable_deck('agg_fcab_cable.dat', 'last', failure_row='1 P30 9 1.0 0.0')
-    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_cable.dat', DT, es, em)
-    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'FAILURE 1 lists line 9') > 0 .AND. &
-                 INDEX(em, 'finite-EI cable') > 0, 'failcable: a row on the cable is refused by name: '//TRIM(em))
-    CALL write_fail_cable_deck('agg_fcab_chainfric.dat', 'none', failure_row=ROW, extra_option='0.35 frictionMu')
-    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_chainfric.dat', DT, es, em)
-    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'friction') > 0, &
-                 'failcable: friction on a chain-only FAILURE deck stays refused: '//TRIM(em))
-
-    ! (b) seabed friction beside a cable
-    CALL write_fail_cable_deck('agg_fcab_fric.dat', 'middle', failure_row=ROW, extra_option='0.35 frictionMu')
-    CALL CD_AGG_Init_From_Deck(frc, 'agg_fcab_fric.dat', DT, es, em)
-    CALL require(es == CD_AGG_OK, 'failcable: friction init: '//TRIM(em))
-    IF (es /= CD_AGG_OK) RETURN
-    CALL require(CD_HFMF_FrictionMirrorSize(frc%cables(1)) > 0, 'failcable: the cable keeps frictionMu')
-    DO k = 1, 3
-      CALL require(.NOT. CD_System_Line_Has_Friction(frc%sys%fast%system, k), 'failcable: the chains carry none')
-    END DO
-    CALL require(INDEX(frc%init_lines(1)%note, 'run without seabed friction') > 0, &
-                 'failcable: the note on the friction: '//TRIM(frc%init_lines(1)%note))
-    CALL CD_AGG_End(frc, es, em)
-
     ! (c) reference decks: chains alone with the failure, and all lines without it
-    CALL write_fail_cable_deck('agg_fcab_intact.dat', 'last')
-    CALL write_fail_cable_deck('agg_fcab_chains.dat', 'none', failure_row=ROW)
+    CALL write_fail_cable_deck('agg_fcab_intact.dat', 'last', extra_option=option)
+    CALL write_fail_cable_deck('agg_fcab_chains.dat', 'none', failure_row=ROW, extra_option=option)
     CALL CD_AGG_Init_From_Deck(ref, 'agg_fcab_intact.dat', DT, es, em)
     CALL require(es == CD_AGG_OK, 'failcable: intact init: '//TRIM(em))
     IF (es /= CD_AGG_OK) RETURN
@@ -3685,7 +3732,8 @@ CONTAINS
     CALL require(es == CD_AGG_OK, 'failcable: chains init: '//TRIM(em))
     IF (es /= CD_AGG_OK) RETURN
     DO k = 1, 3
-      CALL write_fail_cable_deck('agg_fcab_'//TRIM(PLACE(k))//'.dat', TRIM(PLACE(k)), failure_row=ROW)
+      CALL write_fail_cable_deck('agg_fcab_'//TRIM(PLACE(k))//'.dat', TRIM(PLACE(k)), failure_row=ROW, &
+                                 extra_option=option)
       CALL CD_AGG_Init_From_Deck(agg(k), 'agg_fcab_'//TRIM(PLACE(k))//'.dat', DT, es, em)
       CALL require(es == CD_AGG_OK, 'failcable: init, cable '//TRIM(PLACE(k))//': '//TRIM(em))
       IF (es /= CD_AGG_OK) RETURN
@@ -3769,8 +3817,8 @@ CONTAINS
     ! (d) the broken chain has lost its fairlead tension, its neighbour keeps the shared point
     CALL require(before(1) > 1.0e6_wp .AND. v(1) <= 0.0_wp, 'failcable: the broken chain is released')
     CALL require(v(2) > 0.8_wp*before(2) .AND. ld(3, 1) < 0.0_wp, 'failcable: its neighbour stays attached')
-    WRITE (*, '(A,4ES12.4,A,4ES12.4)') '  failcable: FairTen7/12/20/9 before', before, ' end', v
-    WRITE (*, '(A,ES10.2)') '  failcable: largest channel difference after a restart [N]', twin_diff
+    WRITE (*, '(3A,4ES12.4,A,4ES12.4)') '  failcable, ', label, ': FairTen7/12/20/9 before', before, ' end', v
+    WRITE (*, '(3A,ES10.2)') '  failcable, ', label, ': largest channel difference after a restart [N]', twin_diff
 
     CALL CD_AGG_End(ref, es, em)
     CALL CD_AGG_End(chn, es, em)
@@ -3778,21 +3826,7 @@ CONTAINS
     DO k = 1, 3
       CALL CD_AGG_End(agg(k), es, em)
     END DO
-
-    ! (g) the plausibility guard reads the cable too, and names it
-    CALL write_fail_cable_deck('agg_fcab_guard.dat', 'first', failure_row=ROW)
-    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_guard.dat', DT, es, em)
-    CALL require(es == CD_AGG_OK, 'failcable: guard init: '//TRIM(em))
-    rst%cables(1)%line%l0 = 0.5_wp*rst%cables(1)%line%l0
-    rst%max_strain = 0.05_wp
-    tgt = r0
-    vel = 0.0_wp
-    acc = 0.0_wp
-    CALL CD_AGG_Step_Moving(rst, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=DT)
-    CALL require(es /= CD_AGG_OK, 'failcable: a stretched cable stops the run: '//TRIM(em))
-    WRITE (*, '(2A)') '  failcable: ', TRIM(em)
-    CALL CD_AGG_End(rst, es, em)
-  END SUBROUTINE case_failures_with_cable
+  END SUBROUTINE failures_with_cable_march
 
   SUBROUTINE case_aggregate_line_control()
     !! Active line control on the coupled aggregate: (a) a zero command is
@@ -4754,7 +4788,9 @@ CONTAINS
     WRITE (u, '(A)') '200.0 WtrDpth'
     WRITE (u, '(A)') '3.0e6 kBot'
     WRITE (u, '(A)') '3.0e5 cBot'
-    IF (PRESENT(extra_option)) WRITE (u, '(A)') extra_option
+    IF (PRESENT(extra_option)) THEN
+      IF (LEN_TRIM(extra_option) > 0) WRITE (u, '(A)') extra_option
+    END IF
     WRITE (u, '(A)') '--- OUTPUTS ---'
     WRITE (u, '(A)') 'FairTen7'
     WRITE (u, '(A)') 'FairTen12'

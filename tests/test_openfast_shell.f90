@@ -1186,10 +1186,8 @@ CONTAINS
   END SUBROUTINE write_fmf_visco_deck
 
   SUBROUTINE case_fmf_deck_friction()
-    !! Regression: a non-dynamic-point (Fixed/Coupled) EI=0 line deck with seabed friction
-    !! must initialize through the C/FMF deck path. The friction/motionFile rejection applies
-    !! only to Connect/Free/Body/Rod dynamic-point decks; init_one_model wires seabed_mu for the
-    !! supported line decks, so this deck must build rather than fail closed.
+    !! Regression: a Fixed/Coupled EI=0 line deck with seabed friction must initialize through
+    !! the C/FMF deck path.
     TYPE(CD_FMF_ModuleType) :: fmf
     INTEGER :: es
     CHARACTER(240) :: em
