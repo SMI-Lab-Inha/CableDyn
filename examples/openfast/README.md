@@ -77,7 +77,7 @@ checks the `.fst` and reports the memory of either choice before the run.
 .\openfast.exe IEA-15-UMaine_CompMooring3_MoorDyn.fst    # MoorDyn
 ```
 
-The CableDyn run log identifies the module with `Running CableDyn (v0.5.2, 2026-12-29)` and
+The CableDyn run log identifies the module with `Running CableDyn (v0.5.3, 2026-12-29)` and
 prints the converged fairlead state of each line, as the standalone driver does:
 
 ```text

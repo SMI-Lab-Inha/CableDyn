@@ -8,6 +8,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-29
+
 ### Added
 
 - In OpenFAST (`CompMooring = 5`) a `FAILURE` row can break an `EI = 0` line on a deck that also
@@ -1639,7 +1641,8 @@ Corrections made during the pre-release review.
   values of the shipped example decks and states which tension (end element or
   `FairTen` end force) each comparison uses.
 
-[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.3
 [0.5.2]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.2
 [0.5.1]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.1
 [0.5.0]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.0
