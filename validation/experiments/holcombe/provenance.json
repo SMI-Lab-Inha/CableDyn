@@ -1,8 +1,8 @@
 {
-  "CableDyn_release": "v0.5.2",
+  "CableDyn_release": "v0.5.3",
   "validation_date": "2026-12-29",
   "executable_name": "cabledyn.exe",
-  "executable_sha256": "8558ea2b7d808010740074ec0c6e1826aa0fd9aabc42061cb4df1887c224e1cd",
+  "executable_sha256": "19c565484025c8e97152e6d5c6ecaeff1866d80232248c58bfde8d5985926fed",
   "compiler": "GNU Fortran 16.2.0",
   "build_type": "Release",
   "platform": "Windows 11 x86-64",
