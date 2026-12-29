@@ -2111,14 +2111,6 @@ CONTAINS
     END DO
   END SUBROUTINE print_line_break_notes
 
-  LOGICAL FUNCTION has_detach_rows(failures) RESULT(yes)
-    !! Whether a FAILURE row detaches a line end from a point. Its reserve point makes the system
-    !! a dynamic-point system; a break at an arc length needs no point and leaves it as it is.
-    TYPE(DeckFailure), ALLOCATABLE, INTENT(IN) :: failures(:)
-    yes = .FALSE.
-    IF (ALLOCATED(failures)) yes = ANY(failures%break_line == 0)
-  END FUNCTION has_detach_rows
-
   RECURSIVE SUBROUTINE build_one_hermite_cable(ln, sections, types, points, opts, dt, cable, coupled_node, &
                                                ErrStat, ErrMsg, standalone_controls, bathymetry, &
                                                fairlead_orientation, init_note, coarse_pass, fold_support, &
@@ -8470,7 +8462,6 @@ CONTAINS
     TYPE(DeckOptions) :: opts
     ! opts plus the host's steady current (static_current): the options of the static builders
     TYPE(DeckOptions) :: opts_static
-    ! the options of the EI = 0 lines: opts_static, without the seabed friction on a FAILURE deck
     ! the deck's steady current of static_deck_current, kept for the static builders
     LOGICAL :: keep_static_current, kept_has_current, kept_has_profile
     REAL(wp), ALLOCATABLE :: host_static_current(:, :)
