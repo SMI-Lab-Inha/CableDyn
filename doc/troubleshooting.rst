@@ -481,6 +481,17 @@ FAILURE and CONTROL sections
    * - ``FAILURE is not supported on a deck with finite-EI lines beside bodies, rods ...``
      - the standalone body and rod marches do not release cable ends; run the deck in OpenFAST, or
        without the bodies.
+   * - ``FAILURE N breaks line L at an arc length, a finite-EI cable``
+     - only ``EI = 0`` lines break inside; a row at the cable's end point releases that end.
+   * - ``FAILURE Point "L...": a break inside a line is L<line>@<arc length>``
+     - write the field without spaces, for example ``L1@250``, and repeat the line id in the
+       ``Line(s)`` column.
+   * - ``FAILURE N at L1@s: the arc length must lie inside the line`` / ``... the position is in the
+       first (last) segment``
+     - a break at an end is a row at the point of that end (``P<n>``); inside the line, use the range
+       the message gives.
+   * - ``FAILURE N at L1@s: FAILURE M breaks the neighbouring segment``
+     - move one of the two breaks, so that a whole segment remains between them, or merge the rows.
    * - ``LIMITS name line L, which is not a finite-EI line``
      - the limits watch finite-EI cables; compare the tension channels of an ``EI = 0`` line with
        its breaking load.

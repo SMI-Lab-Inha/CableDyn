@@ -1015,8 +1015,8 @@ CONTAINS
       END IF
       IF (InitInp%Linearize .AND. CD_AGG_NFailures( Inst(id)%agg ) > 0) THEN
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: formal OpenFAST linearization '// &
-                          'of a deck with a FAILURE section is not supported (the line and cable ends it '// &
-                          'frees are not linearization states); remove the section to linearize.', &
+                          'of a deck with a FAILURE section is not supported (the line ends, cable ends '// &
+                          'and pieces it frees are not linearization states); remove the section to linearize.', &
                           ErrStat, ErrMsg, RoutineName )
          RETURN
       END IF
@@ -6187,6 +6187,27 @@ CONTAINS
       ! point slots are bit-equal by the step's commit contract, but the reload order
       ! guarantees the vector's values regardless).
       npd = 9*CD_AGG_NDynamicPoints( inst_%agg )
+      ! FAILURE flags replay FIRST (they live at the mirror tail): the detach topology must match
+      ! the checkpointed exchange layout BEFORE any state block of the points is written -- the
+      ! restored vector/store were packed on the post-detach system, and writing them through a
+      ! pre-detach map would put committed values on the wrong slots. A line broken at an arc
+      ! length is broken again here, without a new solution of its (restored) state.
+      nfl = CD_AGG_NFailures( inst_%agg )
+      IF (nfl > 0 .AND. inst_%agg%has_sys) THEN
+         ncd = CD_System_NSystemCoupledDOF( inst_%agg%sys%fast%system )
+         IF (koff + 3*ncd + npd + nfl > SIZE(states)) THEN
+            CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the failure-flag mirror extends '// &
+                             'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
+         END IF
+         BLOCK
+            LOGICAL :: flg(nfl)
+            flg = states(koff + 3*ncd + npd + 1:koff + 3*ncd + npd + nfl) > 0.5_DbKi
+            CALL CD_AGG_Set_Failure_Flags( inst_%agg, flg, es, em )
+            IF (es /= CD_AGG_OK) THEN
+               CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
+            END IF
+         END BLOCK
+      END IF
       IF (npd == 0 .AND. inst_%agg%has_sys) THEN
          ! no dynamic points: restore the committed boundary kinematics
          ncd = CD_System_NSystemCoupledDOF( inst_%agg%sys%fast%system )
@@ -6206,9 +6227,8 @@ CONTAINS
          END IF
          koff = koff + 3*ncd
       END IF
-      nfl = CD_AGG_NFailures( inst_%agg )
-      IF (npd == 0 .AND. nfl > 0) THEN
-         ! FAILURE rows of finite-EI cables alone: only the fired flags, since a cable's released
+      IF (nfl > 0 .AND. .NOT. inst_%agg%has_sys) THEN
+         ! FAILURE rows on a deck of finite-EI cables alone: only the fired flags, since a cable's released
          ! ends came back with its own mirror above
          IF (koff + nfl > SIZE(states)) THEN
             CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the failure-flag mirror extends '// &
@@ -6225,24 +6245,9 @@ CONTAINS
       END IF
       IF (npd > 0 .AND. inst_%agg%has_sys) THEN
          ncd = CD_System_NSystemCoupledDOF( inst_%agg%sys%fast%system )
-         IF (koff + 3*ncd + npd + nfl > SIZE(states)) THEN
+         IF (koff + 3*ncd + npd > SIZE(states)) THEN
             CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the dynamic-point mirror extends '// &
                              'past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
-         END IF
-         ! FAILURE flags replay FIRST (they live at the mirror tail): the detach
-         ! topology must match the checkpointed exchange layout BEFORE any state
-         ! block is written -- the restored vector/store were packed on the
-         ! post-detach system, and writing them through a pre-detach map would put
-         ! committed values on the wrong slots.
-         IF (nfl > 0) THEN
-            BLOCK
-               LOGICAL :: flg(nfl)
-               flg = states(koff + 3*ncd + npd + 1:koff + 3*ncd + npd + nfl) > 0.5_DbKi
-               CALL CD_AGG_Set_Failure_Flags( inst_%agg, flg, es, em )
-               IF (es /= CD_AGG_OK) THEN
-                  CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
-               END IF
-            END BLOCK
          END IF
          IF (ALLOCATED(inst_%ws_cbuf)) THEN
             IF (SIZE(inst_%ws_cbuf) < MAX(3*ncd, npd)) DEALLOCATE (inst_%ws_cbuf)

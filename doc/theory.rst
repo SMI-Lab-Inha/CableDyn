@@ -4015,6 +4015,20 @@ integrated on its line-end loads within the same line step. Finite-EI cables on 
 are separate objects that meet the ``EI = 0`` lines only through the platform, so a detached line
 leaves their equations unchanged.
 
+A row at an arc length breaks an element of the line instead. The element loses its stiffness,
+damping and rope law, and its mass matrix :math:`\tfrac{m}{6}\left[\begin{smallmatrix}2&1\\1&2
+\end{smallmatrix}\right]` becomes :math:`\tfrac{m}{2}` at each of its nodes, so that nothing
+couples the two pieces and their mass and momentum add up to those of the line. The weight and the
+seabed contact are nodal already. For the fluid loads each half of the element is a stub of length
+:math:`L_0/2` that continues the last whole element of its piece in a straight line and moves with
+the free end; its drag, Froude--Krylov load, buoyancy and added mass act on that node. The free end
+then has the drag of the material it weighs and falls with its neighbours. The two free ends are
+nodes of the line and enter its implicit step, so the break adds no stability limit. Positions and
+velocities are continuous at the break, the tension of the element drops to zero within the step,
+and the acceleration is solved again from the balance without it. The recoil that follows travels
+at the axial wave speed :math:`c = \sqrt{EA/m}`. Where its peak matters, resolve it: a time step
+near :math:`L_0/c` or below.
+
 .. _theory-cable-release:
 
 **A released cable end.** A row that lists a finite-EI cable frees that end's node, :math:`\mathbf r`

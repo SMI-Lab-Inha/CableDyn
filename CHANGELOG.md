@@ -10,6 +10,11 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ### Added
 
+- A `FAILURE` row can break an `EI = 0` line at an arc length: `L<line>@<s>` in the `Point` column, by
+  time or by the tension of the segment there. Two pieces with a free end each remain, one on each
+  point of the line, and all channels of the line stay defined. It works standalone and in OpenFAST,
+  beside finite-EI cables, with correction iterations and checkpoint/restart, and keeps
+  `frictionMu`. In Python: `DeckModel.add_line_break`.
 - A `FAILURE` row can list a finite-EI cable: at its `FailTime` or `FailTen` the cable lets go of the
   hang-off or of its seabed end, which becomes a free end without force or moment on the host. It works
   in OpenFAST (`CompMooring = 5`), on standalone decks of finite-EI lines and on mixed decks. The

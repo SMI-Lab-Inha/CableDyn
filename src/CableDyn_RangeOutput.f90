@@ -67,6 +67,9 @@ MODULE CableDyn_RangeOutput
     REAL(wp), ALLOCATABLE :: val(:, :)        ! (CD_RQ_N, nn) node values
     ! Route scratch for state queries (sized for the widest state, 6 reals per node).
     REAL(wp), ALLOCATABLE :: qs(:), vs(:), as(:), ten_e(:)
+    ! A line broken by a failure: the unstretched length of each broken segment (nn - 1, public
+    ! order), zero for a whole one. Unallocated on a line without a break.
+    REAL(wp), ALLOCATABLE :: cut_len(:)
     ! Envelopes over the window.
     REAL(wp), ALLOCATABLE :: arc(:)           ! (nn) deformed chord arc at the first sample
     REAL(wp), ALLOCATABLE :: vmin(:, :), vmax(:, :), vsum(:, :)
@@ -370,7 +373,7 @@ CONTAINS
         IF (ErrStat /= CD_RANGE_OK) RETURN
       END IF
       CALL CD_Range_TDP_Evaluate(set%lines(il), set%lines(il)%r, set%lines(il)%val(CD_RQ_CLEARANCE, :), &
-                                 set%lines(il)%tdp)
+                                 set%lines(il)%tdp, set%lines(il)%cut_len)
     END IF
     IF (.NOT. set%lines(il)%want_range) RETURN
     ! Window membership: the rows are at k*dtM, so a relative guard keeps a row that
@@ -388,7 +391,7 @@ CONTAINS
     END DO
   END SUBROUTINE CD_Range_Commit_Sample
 
-  PURE SUBROUTINE tdp_locate(r, clearance, grounded_end, touching, arc, point, suspended_xy, grounded)
+  PURE SUBROUTINE tdp_locate(r, clearance, grounded_end, touching, arc, point, suspended_xy, grounded, cut_len)
     !! Touchdown point of one configuration for a given grounded end (1 = A, 2 = B), the
     !! algorithm of cabledyn.touchdown_history. `touching` is false when the grounded end
     !! has lifted off (the TDP is then reported at that end) or every node is grounded (the
@@ -396,20 +399,32 @@ CONTAINS
     !! from the grounded end to the TDP, so it varies continuously with the TDP: the whole
     !! line when every node is grounded, and 0 only when the grounded end node itself is off
     !! the seabed or the TDP sits at that node.
+    !! cut_len marks the broken segments of the line (their unstretched length, zero for the
+    !! others): the line is then the piece at the grounded end, whose suspended end is its free
+    !! end at the first break, and the arc length from End A counts a broken segment with its
+    !! unstretched length, not with the gap between the pieces.
     REAL(wp), INTENT(IN) :: r(:, :), clearance(:)
     INTEGER, INTENT(IN) :: grounded_end
     LOGICAL, INTENT(OUT) :: touching
     REAL(wp), INTENT(OUT) :: arc, point(3), suspended_xy(2), grounded
-    INTEGER :: nn, k, j, jn, last
+    REAL(wp), INTENT(IN), OPTIONAL :: cut_len(:)
+    INTEGER :: nn, np, k, j, jn, last
     REAL(wp) :: g_low, g_high, fraction, chord, s_scan, s_total, z_floor
     LOGICAL :: grounded_first, all_grounded
 
     nn = SIZE(r, 2)
+    ! np: the nodes of the piece at the grounded end (all of a whole line)
+    np = nn
+    IF (PRESENT(cut_len)) THEN
+      DO k = nn - 1, 1, -1
+        IF (cut_len(MIN(node_of(k), node_of(k + 1))) > CD_ZERO) np = k
+      END DO
+    END IF
     ! scan order: k = 1 is the grounded end
     grounded_first = clearance(node_of(1)) <= CD_SEABED_CONTACT_BLEND
     all_grounded = .TRUE.
-    last = nn
-    DO k = 1, nn
+    last = np
+    DO k = 1, np
       IF (.NOT. (clearance(node_of(k)) <= CD_SEABED_CONTACT_BLEND)) THEN
         all_grounded = .FALSE.
         last = k - 1
@@ -430,12 +445,15 @@ CONTAINS
     s_total = CD_ZERO
     DO k = 1, nn - 1
       chord = NORM2(r(:, node_of(k + 1)) - r(:, node_of(k)))
+      IF (PRESENT(cut_len)) THEN
+        IF (cut_len(MIN(node_of(k), node_of(k + 1))) > CD_ZERO) chord = cut_len(MIN(node_of(k), node_of(k + 1)))
+      END IF
       IF (k < last) s_scan = s_scan + chord
       s_total = s_total + chord
     END DO
     j = node_of(last)
     point = r(:, j)
-    IF (last < nn) THEN
+    IF (last < np) THEN
       jn = node_of(last + 1)
       point = r(:, j) + fraction*(r(:, jn) - r(:, j))
       s_scan = s_scan + fraction*NORM2(r(:, jn) - r(:, j))
@@ -449,7 +467,7 @@ CONTAINS
     grounded = s_scan
     arc = s_scan
     IF (grounded_end == 2) arc = s_total - s_scan
-    suspended_xy = r(1:2, node_of(nn))
+    suspended_xy = r(1:2, node_of(np))
 
   CONTAINS
 
@@ -472,7 +490,7 @@ CONTAINS
       !! the line has fewer than two suspended nodes or the quadratic has no crossing.
       REAL(wp), INTENT(INOUT) :: f
       REAL(wp) :: g0, g1, g2, l1, l2, d1, qa, qb, disc, x1, x2, xc
-      IF (last + 2 > nn) RETURN
+      IF (last + 2 > np) RETURN
       g0 = clearance(node_of(last)) - CD_SEABED_CONTACT_BLEND
       g1 = clearance(node_of(last + 1)) - CD_SEABED_CONTACT_BLEND
       g2 = clearance(node_of(last + 2)) - CD_SEABED_CONTACT_BLEND
@@ -559,18 +577,20 @@ CONTAINS
     line%tdp_ready = .TRUE.
   END SUBROUTINE CD_Range_TDP_Reference
 
-  PURE SUBROUTINE CD_Range_TDP_Evaluate(line, r, clearance, tdp)
+  PURE SUBROUTINE CD_Range_TDP_Evaluate(line, r, clearance, tdp, cut_len)
     !! Touchdown channels of one configuration against the line's fixed reference:
-    !! tdp = [arc from End A, x, y, z, layback, excursion, grounded length].
+    !! tdp = [arc from End A, x, y, z, layback, excursion, grounded length]. cut_len: the broken
+    !! segments of a line that failed (tdp_locate), absent on a whole one.
     TYPE(CD_RangeLine), INTENT(IN) :: line
     REAL(wp), INTENT(IN) :: r(:, :), clearance(:)
     REAL(wp), INTENT(OUT) :: tdp(CD_TDP_N)
+    REAL(wp), INTENT(IN), OPTIONAL :: cut_len(:)
     LOGICAL :: touching
     REAL(wp) :: arc, point(3), suspended_xy(2), grounded
 
     tdp = CD_ZERO
     IF (.NOT. line%tdp_ready) RETURN
-    CALL tdp_locate(r, clearance, line%tdp_end, touching, arc, point, suspended_xy, grounded)
+    CALL tdp_locate(r, clearance, line%tdp_end, touching, arc, point, suspended_xy, grounded, cut_len)
     tdp(CD_TDP_S) = arc
     tdp(CD_TDP_X:CD_TDP_Z) = point
     tdp(CD_TDP_LAY) = NORM2(suspended_xy - point(1:2))

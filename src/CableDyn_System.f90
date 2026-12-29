@@ -36,7 +36,8 @@ MODULE CableDyn_System
                             CD_Calc_Model_CoupledEndMass, &
                             CD_Update_Model_External_Loads, CD_Update_Model_Hydro_Fields, &
                             CD_MODEL_OK, CD_MODEL_BADINPUT, &
-                            CD_MODEL_SOLVEFAIL, CD_MODEL_NOT_INITIALIZED, CD_MODEL_ALLOCFAIL, CD_Copy_Model
+                            CD_MODEL_SOLVEFAIL, CD_MODEL_NOT_INITIALIZED, CD_MODEL_ALLOCFAIL, CD_Copy_Model, &
+                            CD_Set_Model_Cuts, CD_Model_Is_Cut
   USE CableDyn_Line, ONLY: CD_Nodal_Seabed_Stiffness
   USE CableDyn_VIV, ONLY: CD_VIV_NMS
 !$ USE OMP_LIB, ONLY: omp_get_max_threads
@@ -114,6 +115,8 @@ MODULE CableDyn_System
   PUBLIC :: CD_System_Point_Friction
   PUBLIC :: CD_System_Commit_Point_Friction
   PUBLIC :: CD_Detach_System_LineEnds
+  PUBLIC :: CD_Break_System_Line
+  PUBLIC :: CD_Model_Is_Cut
   PUBLIC :: CD_Update_System_Line_SegmentLength
   PUBLIC :: CD_Save_System_Line_Control, CD_Restore_System_Line_Control
   PUBLIC :: CD_System_Is_Initialized
@@ -248,6 +251,9 @@ MODULE CableDyn_System
     ! Stick-slip seabed friction anchors join the snapshot ((x, y) per node, concatenated
     ! over the friction lines; sized like snap_q, of which it uses two thirds at most).
     REAL(wp), ALLOCATABLE :: snap_fr_anchor(:)
+    ! Broken elements (CD_Break_System_Line) join the snapshot too, per element like snap_l0: a
+    ! line that broke between snapshot and restore is whole again after the restore.
+    LOGICAL, ALLOCATABLE :: snap_cut(:)
     ! the sub-stepping diagnostics of every line (CD_SubstepStats): they roll back with the
     ! states, so a restored and re-advanced step counts once
     TYPE(CD_SubstepStats), ALLOCATABLE :: snap_sub(:)
@@ -1232,7 +1238,8 @@ CONTAINS
 
   SUBROUTINE CD_Get_System_Line_Stretch(system, line_index, stretch, ErrStat, ErrMsg)
     !! Copy the element stretches of one contained line: each element's current chord length
-    !! minus its unstretched length (negative on a slack element).
+    !! minus its unstretched length (negative on a slack element, zero on a broken one, whose
+    !! two nodes are the free ends of the pieces).
     TYPE(CD_SystemType), INTENT(IN) :: system
     INTEGER, INTENT(IN) :: line_index
     REAL(wp), INTENT(OUT) :: stretch(:)
@@ -1250,6 +1257,7 @@ CONTAINS
         RETURN
       END IF
       DO e = 1, ln%n_elem
+        IF (CD_Model_Is_Cut(ln, e)) CYCLE
         na = ln%elem_conn(1, e)
         nb = ln%elem_conn(2, e)
         stretch(e) = NORM2(ln%q(3*nb - 2:3*nb) - ln%q(3*na - 2:3*na)) - ln%l0(e)
@@ -2868,6 +2876,53 @@ CONTAINS
     END IF
   END SUBROUTINE CD_Detach_System_LineEnds
 
+  SUBROUTINE CD_Break_System_Line(system, line_index, elem, ErrStat, ErrMsg, keep_state)
+    !! Break one element of a line (a line failure at an arc length): the line goes on as two
+    !! pieces with free ends at the element's two nodes (CD_Set_Model_Cuts). The points, the
+    !! bindings, the exchange map and every state layout stay as they are. The positions and the
+    !! velocities are continuous; the acceleration jumps with the tension that is gone, so it is
+    !! solved again from the balance of the broken line at its present state, unless keep_state
+    !! (a checkpoint replay, whose states are written afterwards). Breaking a broken element
+    !! again changes nothing.
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    INTEGER, INTENT(IN) :: line_index, elem
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    LOGICAL, INTENT(IN), OPTIONAL :: keep_state
+
+    LOGICAL, ALLOCATABLE :: mask(:)
+    LOGICAL :: keep
+    INTEGER :: es
+    CHARACTER(1024) :: em
+
+    CALL validate_line_index(system, line_index, ErrStat, ErrMsg)
+    IF (ErrStat /= CD_SYSTEM_OK) RETURN
+    keep = .FALSE.
+    IF (PRESENT(keep_state)) keep = keep_state
+    ASSOCIATE (ln => system%lines(line_index))
+      IF (elem < 1 .OR. elem > ln%n_elem) THEN
+        CALL fail(ErrStat, ErrMsg, 'line break: element index out of range')
+        RETURN
+      END IF
+      IF (CD_Model_Is_Cut(ln, elem)) RETURN
+      ALLOCATE (mask(ln%n_elem))
+      mask = .FALSE.
+      IF (ln%n_cut > 0) mask = ln%cut
+      mask(elem) = .TRUE.
+      CALL CD_Set_Model_Cuts(ln, mask, es, em)
+      IF (es /= CD_MODEL_OK) THEN
+        CALL fail(ErrStat, ErrMsg, 'line break: '//TRIM(em))
+        RETURN
+      END IF
+      IF (keep) RETURN
+      CALL CD_Recompute_Model_Acceleration(ln, es, em)
+      IF (es /= CD_MODEL_OK) THEN
+        ErrStat = system_status_from_model(es)
+        ErrMsg = 'CableDyn_System: line break: the acceleration of the broken line failed: '//TRIM(em)
+      END IF
+    END ASSOCIATE
+  END SUBROUTINE CD_Break_System_Line
+
   SUBROUTINE CD_Calc_System_CoupledLoads(system, coupled_loads, ErrStat, ErrMsg)
     !! Return aggregate compact coupled loads, concatenated line by line.
     TYPE(CD_SystemType), INTENT(INOUT) :: system
@@ -4011,7 +4066,7 @@ CONTAINS
                   system%snap_ve_dl_1(netot), system%snap_syrope_slow(netot), &
                   system%snap_syrope_tmax(netot), system%snap_fr_anchor(ntot), &
                   system%snap_viv(viv_pack_offset(system, system%n_lines + 1) - 1), &
-                  system%snap_vil(ntot))
+                  system%snap_vil(ntot), system%snap_cut(netot))
       END BLOCK
     END IF
     ! The packed VIV state is sized by the lines' VIV configuration (viv_pack_size), which a line
@@ -4058,6 +4113,8 @@ CONTAINS
         system%snap_l0_dot(le:he) = system%lines(i)%l0_dot
         system%snap_l0_c(le:he) = system%lines(i)%l0_c
         system%snap_l0_dot_c(le:he) = system%lines(i)%l0_dot_c
+        system%snap_cut(le:he) = .FALSE.
+        IF (system%lines(i)%n_cut > 0) system%snap_cut(le:he) = system%lines(i)%cut
         IF (system%lines(i)%has_viscoelastic) &
           system%snap_ve_dl_1(le:he) = system%lines(i)%ve_dl_1
         IF (system%lines(i)%has_syrope) THEN
@@ -4097,6 +4154,23 @@ CONTAINS
       ErrStat = CD_SYSTEM_BADINPUT
       ErrMsg = 'CableDyn_System: restore: the VIV configuration of a line changed since the snapshot'
       RETURN
+    END IF
+    ! the broken elements first: the states below belong to the line as it was then
+    IF (ALLOCATED(system%snap_cut)) THEN
+      BLOCK
+        INTEGER :: le, ne_i, es2
+        CHARACTER(1024) :: em2
+        le = 1
+        DO i = 1, system%n_lines
+          ne_i = SIZE(system%lines(i)%l0)
+          CALL CD_Set_Model_Cuts(system%lines(i), system%snap_cut(le:le + ne_i - 1), es2, em2)
+          IF (es2 /= CD_MODEL_OK) THEN
+            CALL fail(ErrStat, ErrMsg, 'restore: '//TRIM(em2))
+            RETURN
+          END IF
+          le = le + ne_i
+        END DO
+      END BLOCK
     END IF
     lo = 1
     DO i = 1, system%n_lines

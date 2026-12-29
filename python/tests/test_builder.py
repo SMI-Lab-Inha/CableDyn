@@ -90,9 +90,13 @@ def _semantic(deck: DeckFile) -> dict[str, object]:
         for t in (row.tokens for row in deck.end_connections)
     ]
     rods = [_cells(row.tokens + ("-",) * (11 - len(row.tokens))) for row in deck._rows("RODS")]
-    failures = []
+    failures: list[tuple[object, ...]] = []
     for row in deck._rows("FAILURE"):
         t = row.tokens
+        if t[1][:1].lower() == "l":
+            line, arc_length = t[1][1:].split("@")
+            failures.append((_native_int(line), *_cells((arc_length, *t[2:]))))
+            continue
         point = t[1][1:] if t[1][:1].lower() == "p" else t[1]
         failures.append((_native_int(point), [int(v) for v in t[2].split(",")], *_cells(t[3:])))
     syrope = [
@@ -701,6 +705,32 @@ def test_failure_rows_are_numbered_in_order() -> None:
         model.validate()
     with pytest.raises(ValueError, match="at least one line"):
         model.add_failure(1, [])
+
+
+def test_line_breaks_at_an_arc_length() -> None:
+    model = _chain_model()
+    model.options.set("dtM", 0.01)
+    model.options.set("TMax", 1.0)
+    model.add_failure(1, 1, fail_time=5.0)
+    row = model.add_line_break(1, 160.0, fail_tension=2.5e6)
+    assert row.point is None and row.lines == [model.lines[1]]
+    rows = model.to_deck_file()._rows("FAILURE")
+    assert rows[1].tokens == ("2", "L1@160.0", "1", "0.0", "2500000.0")
+    copy = DeckModel.from_text(model.to_text())
+    assert [item.arc_length for item in copy.failures] == [None, 160.0]
+    assert copy.to_text() == model.to_text()
+
+    # the row belongs to its line, not to a point
+    assert row in model.references(model.lines[1])
+    assert row not in model.references(model.points[1])
+    row.arc_length = 1.0e4
+    with pytest.raises(DeckFormatError, match="must lie inside the line"):
+        model.validate()
+    row.point = model.points[1]
+    with pytest.raises(ValueError, match="either a point or an arc length"):
+        model.to_text(validate=False)
+    model.remove(row)
+    assert len(model.failures) == 1
 
 
 def test_control_rows_on_the_caller_driven_route() -> None:

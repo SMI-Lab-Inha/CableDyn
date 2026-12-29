@@ -130,6 +130,11 @@ MODULE CableDyn_Model
   PUBLIC :: CD_Recompute_Model_Acceleration
   PUBLIC :: CD_Model_Is_Initialized
   PUBLIC :: CD_Copy_Model
+  PUBLIC :: CD_Set_Model_Cuts, CD_Model_Is_Cut
+
+  ! cut_stub_load: which hydrodynamic loads of a broken element's half
+  INTEGER, PARAMETER :: STUB_ALL = 0, STUB_DRAG = 1, STUB_FK = 2, STUB_BUOY = 3
+
   PUBLIC :: CD_Audit_Model_Step
 
   INTEGER, PARAMETER, PUBLIC :: CD_MODEL_OK = 0
@@ -215,6 +220,15 @@ MODULE CableDyn_Model
   ! input scan. They receive the first KERNEL_MSG_LEN characters of the caller's message buffer,
   ! so each call resets that much and not the whole (up to 1024-character) buffer.
   INTEGER, PARAMETER :: KERNEL_MSG_LEN = 200
+
+  TYPE :: CD_ModelUncutType
+    !! What CD_Set_Model_Cuts overwrites on a line with cut elements, as it was before the first
+    !! cut, so that a cut can be taken back (a rewound step) and set again bit for bit.
+    REAL(wp), ALLOCATABLE :: ea_dyn(:), ba_dyn(:)
+    INTEGER, ALLOCATABLE :: ve_mode(:)
+    LOGICAL, ALLOCATABLE :: syrope_is(:), viv_node(:), vil_node(:)
+    LOGICAL :: has_added_mass = .FALSE.
+  END TYPE CD_ModelUncutType
 
   TYPE :: CD_ModelType
     !! Persistent positions-only EI=0 model state and immutable mesh/properties.
@@ -414,6 +428,25 @@ MODULE CableDyn_Model
     REAL(wp), ALLOCATABLE :: added_mass_diameter_elem(:)
     REAL(wp), ALLOCATABLE :: added_mass_can_elem(:)
     REAL(wp), ALLOCATABLE :: added_mass_cat_elem(:)
+    ! Broken elements (CD_Set_Model_Cuts; a line failure at an arc length). A cut element e
+    ! leaves the line in two pieces that end freely at its nodes e and e + 1 and share nothing:
+    ! * it has no stiffness, axial damping or rope law (ea_dyn, ba_dyn, ve_mode, syrope_is) and
+    !   its tension is zero;
+    ! * half of its mass goes to each of its two nodes: its consistent mass m/6 [[2I, I], [I, 2I]]
+    !   stays in the structural mass and the added-mass path adds m/6 [[I, -I], [-I, I]]
+    !   (cut_mass_split), which together are m/2 on each node and couple nothing. Its weight and
+    !   its seabed contact are nodal already, half to each node;
+    ! * its hydrodynamic loads and added mass go to its two nodes with the same share: each half is
+    !   a stub that goes on straight from the last whole element of its piece and moves with the
+    !   free end (cut_stub, cut_stub_load, cut_stub_mass), so that the free end has the drag and
+    !   the added mass of the material it weighs;
+    ! * its nodes carry no VIV lift, as no line end does, and the friction axis at them is
+    !   one-sided (friction_axis).
+    ! The nodes, the elements and the DOFs stay, so the state and every array keep their layout.
+    ! uncut holds what the cut overwrites. n_cut = 0 leaves every evaluation as it is.
+    INTEGER :: n_cut = 0
+    LOGICAL, ALLOCATABLE :: cut(:)
+    TYPE(CD_ModelUncutType) :: uncut
     ! Cross-flow vortex-induced vibration (CableDyn_VIV; MoorDyn LINE TYPES Cl dF cF),
     ! installed by CD_Set_Model_VIV after initialisation. Per element: the lift coefficient
     ! viv_cl (0 = no lift on that element) and diameter viv_d; viv_rho the water density.
@@ -2633,6 +2666,7 @@ CONTAINS
       END IF
     END DO
     IF (model%has_viscoelastic .OR. model%has_syrope) CALL model_law_tensions(model, tension, es, em)
+    IF (model%n_cut > 0) WHERE (model%cut) tension = CD_ZERO
   END SUBROUTINE sub_tensions
 
   SUBROUTINE sub_tensions_scratch(model, which)
@@ -3549,7 +3583,7 @@ CONTAINS
       IF (.NOT. commit) CYCLE
       IF (model%seabed_friction_aniso) THEN
         d = q(ix:ix + 1) - model%fr_anchor(:, i)
-        CALL CD_Seabed_Friction_Mu_Dir(d, model%seabed_mu_axial, model%seabed_mu, friction_axis(q, i), &
+        CALL CD_Seabed_Friction_Mu_Dir(d, model%seabed_mu_axial, model%seabed_mu, friction_axis(model, q, i), &
                                        mu_d, q_d, gq_d)
         cap = mu_d*MAX(normal, CD_ZERO)
       ELSE
@@ -4713,7 +4747,7 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     INTEGER :: e, nd, nn, idx(6), lk
-    REAL(wp) :: q2(6), v2(6), f2(6), fluid2(3, 2), wl2(2), fl(3)
+    REAL(wp) :: q2(6), v2(6), f2(6), fluid2(3, 2), wl2(2), fl(3), jq2(6, 6), jv2(6, 6)
     LOGICAL :: ok
     p_viv = CD_ZERO
     p_drag = CD_ZERO
@@ -4731,6 +4765,15 @@ CONTAINS
     END IF
     lk = MIN(LEN(ErrMsg), KERNEL_MSG_LEN)
     DO e = 1, model%n_elem
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        ! the drag on the two stubs, at the free ends that carry them
+        DO nd = 1, 2
+          CALL cut_stub_load(model, e, nd, STUB_DRAG, model%q, model%v, idx, f2, jq2, jv2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= 0) RETURN
+          p_drag(e + nd - 1) = p_drag(e + nd - 1) + DOT_PRODUCT(f2(4:6), model%v(idx(4:6)))
+        END DO
+        CYCLE
+      END IF
       CALL extract_element_state(model, e, model%q, model%v, idx, q2, v2)
       IF (model%has_damping) THEN
         CALL CD_Axial_Damping_Element_Force(q2(1:3), q2(4:6), v2(1:3), v2(4:6), model%l0(e), &
@@ -5404,11 +5447,12 @@ CONTAINS
     model%seabed_friction_aniso = ABS(mu_axial - model%seabed_mu) > CD_ZERO
   END SUBROUTINE CD_Set_Model_Friction_Axial
 
-  PURE FUNCTION friction_axis(q, node) RESULT(axis)
+  PURE FUNCTION friction_axis(model, q, node) RESULT(axis)
     !! Horizontal line axis at a node for anisotropic friction: the chord through its
-    !! neighbours (one-sided at the ends), projected on the horizontal. The neighbours
-    !! are nodes node-1 and node+1: the line models number their nodes along the line
-    !! (CD_Build_Line_Mesh), which the anisotropic friction assumes.
+    !! neighbours (one-sided at the ends, and at the two nodes of a cut element), projected on
+    !! the horizontal. The neighbours are nodes node-1 and node+1: the line models number their
+    !! nodes along the line (CD_Build_Line_Mesh), which the anisotropic friction assumes.
+    TYPE(CD_ModelType), INTENT(IN) :: model
     REAL(wp), INTENT(IN) :: q(:)
     INTEGER, INTENT(IN) :: node
     REAL(wp) :: axis(2)
@@ -5416,6 +5460,10 @@ CONTAINS
     nn = SIZE(q)/3
     ia = MAX(1, node - 1)
     ib = MIN(nn, node + 1)
+    IF (model%n_cut > 0) THEN
+      IF (ia < node) ia = MERGE(node, ia, model%cut(ia))
+      IF (ib > node) ib = MERGE(node, ib, model%cut(node))
+    END IF
     axis = q(3*ib - 2:3*ib - 1) - q(3*ia - 2:3*ia - 1)
   END FUNCTION friction_axis
 
@@ -5944,9 +5992,13 @@ CONTAINS
           CALL extract_element_positions(model, e, model%q, idx, q2)
           CALL extract_nodal_scalar(model%added_mass_waterline_z, model, e, wl2)
           l02(1) = model%l0(e)
-          CALL CD_Cable_Added_Mass_Matrix(q2, conn1, l02, wl2, model%added_mass_rho, &
-                                          model%added_mass_diameter_elem(e), model%added_mass_can_elem(e), &
-                                          model%added_mass_cat_elem(e), m2, es, em)
+          IF (CD_Model_Is_Cut(model, e)) THEN
+            CALL cut_element_mass(model, e, model%q, m2, es, em)
+          ELSE
+            CALL CD_Cable_Added_Mass_Matrix(q2, conn1, l02, wl2, model%added_mass_rho, &
+                                            model%added_mass_diameter_elem(e), model%added_mass_can_elem(e), &
+                                            model%added_mass_cat_elem(e), m2, es, em)
+          END IF
           IF (es /= 0) THEN
             ErrStat = CD_MODEL_SOLVEFAIL
             ErrMsg = 'CableDyn_Model: added-mass assembly failed during acceleration derivative: '//TRIM(em)
@@ -6203,6 +6255,10 @@ CONTAINS
     END IF
     IF (elem < 1 .OR. elem > SIZE(model%l0)) THEN
       CALL fail(ErrStat, ErrMsg, 'segment-length update: element index out of range')
+      RETURN
+    END IF
+    IF (CD_Model_Is_Cut(model, elem)) THEN
+      CALL fail(ErrStat, ErrMsg, 'segment-length update: the element is broken (a line failure cut it)')
       RETURN
     END IF
     IF (.NOT. (CD_Is_Finite(l0_new) .AND. CD_Is_Finite(l0_dot) .AND. l0_new > CD_ZERO)) THEN
@@ -6787,7 +6843,7 @@ CONTAINS
     spring%aniso = model%seabed_friction_aniso
     IF (spring%aniso) THEN
       spring%mu_axial = model%seabed_mu_axial
-      spring%axis = friction_axis(model%q, node)
+      spring%axis = friction_axis(model, model%q, node)
     END IF
     spring%d = model%q(d0:d0 + 1) - model%fr_anchor(:, node)
     spring%normal = seabed_normal_reaction(model, model%q(d0), model%q(d0 + 1), model%q(d0 + 2), &
@@ -6907,7 +6963,7 @@ CONTAINS
   END SUBROUTINE CD_Get_Model_EndForces
 
   SUBROUTINE CD_Get_Model_Tension(model, tension, ErrStat, ErrMsg)
-    !! Recover current element axial tension from the model state.
+    !! Recover current element axial tension from the model state (zero in a cut element).
     TYPE(CD_ModelType), INTENT(IN) :: model
     REAL(wp), INTENT(OUT) :: tension(:)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -6964,6 +7020,7 @@ CONTAINS
     END IF
     ! the viscoelastic and Syrope elements report their own law's tension
     CALL model_law_tensions(model, tension, ErrStat, ErrMsg)
+    IF (model%n_cut > 0) WHERE (model%cut) tension = CD_ZERO
   END SUBROUTINE CD_Get_Model_Tension
 
   SUBROUTINE CD_Get_Model_Internal_Rates(model, ve_rate, syrope_rate, ErrStat, ErrMsg)
@@ -7874,6 +7931,299 @@ CONTAINS
     model%sub_test_more = .FALSE.
   END SUBROUTINE clear_model_audit
 
+  PURE LOGICAL FUNCTION CD_Model_Is_Cut(model, elem) RESULT(is_cut)
+    !! Whether the element is cut (CD_Set_Model_Cuts).
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: elem
+    is_cut = .FALSE.
+    IF (model%n_cut > 0) is_cut = model%cut(elem)
+  END FUNCTION CD_Model_Is_Cut
+
+  PURE SUBROUTINE cut_stub(model, e, side, q, idx, tip, x_tip, x_end, r)
+    !! The stub that half of cut element e forms at its node e (side 1) or e + 1 (side 2), the
+    !! free end x_tip of a piece: it goes on straight from the piece's last whole element, half of
+    !! the cut element's unstretched length long (stretched as that element is), to
+    !! x_end = x_tip + r (x_tip - x_n), x_n the next node of the piece. idx: the DOFs of the next
+    !! node and of the free end, in this order.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e, side
+    REAL(wp), INTENT(IN) :: q(:)
+    INTEGER, INTENT(OUT) :: idx(6), tip
+    REAL(wp), INTENT(OUT) :: x_tip(3), x_end(3), r
+    INTEGER :: next, e_next, k
+    IF (side == 1) THEN
+      tip = e
+      next = e - 1
+      e_next = e - 1
+    ELSE
+      tip = e + 1
+      next = e + 2
+      e_next = e + 1
+    END IF
+    idx = [(3*(next - 1) + k, k=1, 3), (3*(tip - 1) + k, k=1, 3)]
+    r = 0.5_wp*model%l0(e)/model%l0(e_next)
+    x_tip = q(3*tip - 2:3*tip)
+    x_end = x_tip + r*(x_tip - q(3*next - 2:3*next))
+  END SUBROUTINE cut_stub
+
+  PURE SUBROUTINE stub_jacobian(jac, r, jac_out)
+    !! The Jacobian of the summed force of a stub's two nodes, jac(6, 6) with respect to the
+    !! stub's ends x_tip and x_end, as the rows of the free end with respect to (x_n, x_tip)
+    !! (cut_stub: x_end = (1 + r) x_tip - r x_n).
+    REAL(wp), INTENT(IN) :: jac(6, 6), r
+    REAL(wp), INTENT(OUT) :: jac_out(6, 6)
+    REAL(wp) :: js(3, 6)
+    js = jac(1:3, :) + jac(4:6, :)
+    jac_out = CD_ZERO
+    jac_out(4:6, 1:3) = -r*js(:, 4:6)
+    jac_out(4:6, 4:6) = js(:, 1:3) + (CD_ONE + r)*js(:, 4:6)
+  END SUBROUTINE stub_jacobian
+
+  SUBROUTINE cut_stub_load(model, e, side, parts, q, v, idx, force, jac_q, jac_v, ErrStat, ErrMsg)
+    !! The hydrodynamic load of a stub of cut element e (cut_stub) on its free end: the Morison
+    !! drag, the Froude-Krylov load and the buoyancy recovery of half of the element, with the
+    !! element's own coefficients, the velocity of the free end over the whole stub and the fluid
+    !! at the free end's node. parts: STUB_ALL, or one of them. force and the Jacobians are over
+    !! idx, the DOFs of the next node (its force is zero) and of the free end.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e, side, parts
+    REAL(wp), INTENT(IN) :: q(:), v(:)
+    INTEGER, INTENT(OUT) :: idx(6)
+    REAL(wp), INTENT(OUT) :: force(6), jac_q(6, 6), jac_v(6, 6)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: tip
+    REAL(wp) :: x1(3), x2(3), r, vt(3), lh, f2(6), jq2(6, 6), jv2(6, 6)
+
+    ErrStat = CD_MODEL_OK
+    ErrMsg = ''
+    force = CD_ZERO
+    jac_q = CD_ZERO
+    jac_v = CD_ZERO
+    CALL cut_stub(model, e, side, q, idx, tip, x1, x2, r)
+    vt = v(3*tip - 2:3*tip)
+    lh = 0.5_wp*model%l0(e)
+    IF (model%has_morison_drag .AND. (parts == STUB_ALL .OR. parts == STUB_DRAG)) THEN
+      CALL CD_Morison_Drag_Element_Load(x1, x2, vt, vt, lh, model%fluid_velocity(:, tip), &
+                                        model%fluid_velocity(:, tip), model%drag_waterline_z(tip), &
+                                        model%drag_waterline_z(tip), model%drag_rho, &
+                                        model%drag_diameter_elem(e), elem_cdn(model, e), &
+                                        model%drag_cdt_elem(e), f2, jq2, jv2, ErrStat, ErrMsg, &
+                                        inputs_validated=.TRUE.)
+      IF (ErrStat /= 0) RETURN
+      CALL add_part()
+    END IF
+    IF (model%has_froude_krylov .AND. (parts == STUB_ALL .OR. parts == STUB_FK)) THEN
+      CALL CD_Froude_Krylov_Element_Load(x1, x2, vt, vt, lh, model%fluid_acceleration(:, tip), &
+                                         model%fluid_acceleration(:, tip), model%fk_waterline_z(tip), &
+                                         model%fk_waterline_z(tip), model%fk_rho, &
+                                         model%fk_diameter_elem(e), model%fk_can_elem(e), &
+                                         model%fk_cat_elem(e), f2, jq2, jv2, ErrStat, ErrMsg, &
+                                         inputs_validated=.TRUE.)
+      IF (ErrStat /= 0) RETURN
+      CALL add_part()
+    END IF
+    IF (model%has_buoyancy_recovery .AND. (parts == STUB_ALL .OR. parts == STUB_BUOY)) THEN
+      CALL CD_Buoyancy_Recovery_Element_Load(x1, x2, lh, model%buoyancy_waterline_z(tip), &
+                                             model%buoyancy_waterline_z(tip), &
+                                             model%buoyancy_rho, model%buoyancy_diameter_elem(e), &
+                                             model%buoyancy_gravity, f2, jq2, jv2, ErrStat, ErrMsg, &
+                                             inputs_validated=.TRUE.)
+      IF (ErrStat /= 0) RETURN
+      CALL add_part()
+    END IF
+
+  CONTAINS
+
+    SUBROUTINE add_part()
+      !! The load f2 on the stub's two ends, all of it on the free end.
+      REAL(wp) :: part_jac(6, 6)
+      force(4:6) = force(4:6) + f2(1:3) + f2(4:6)
+      CALL stub_jacobian(jq2, r, part_jac)
+      jac_q = jac_q + part_jac
+      jac_v(4:6, 4:6) = jac_v(4:6, 4:6) + jv2(1:3, 1:3) + jv2(4:6, 1:3) + jv2(1:3, 4:6) + jv2(4:6, 4:6)
+    END SUBROUTINE add_part
+  END SUBROUTINE cut_stub_load
+
+  SUBROUTINE scatter_cut_stubs(model, e, parts, q, v, force, jac_q, jac_v, ErrStat, ErrMsg)
+    !! Both stubs of cut element e (cut_stub_load) into the dense force and Jacobians.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e, parts
+    REAL(wp), INTENT(IN) :: q(:), v(:)
+    REAL(wp), INTENT(INOUT) :: force(:), jac_q(:, :), jac_v(:, :)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: side, idx(6)
+    REAL(wp) :: f2(6), jq2(6, 6), jv2(6, 6)
+    DO side = 1, 2
+      CALL cut_stub_load(model, e, side, parts, q, v, idx, f2, jq2, jv2, ErrStat, ErrMsg)
+      IF (ErrStat /= 0) RETURN
+      CALL scatter_element_vector(force, idx, f2)
+      CALL scatter_element_matrix(jac_q, idx, jq2)
+      CALL scatter_element_matrix(jac_v, idx, jv2)
+    END DO
+  END SUBROUTINE scatter_cut_stubs
+
+  SUBROUTINE cut_stub_mass(model, e, side, q, accel, idx, m, dma_dq, ErrStat, ErrMsg)
+    !! The added mass of a stub of cut element e (cut_stub), which accelerates with its free end:
+    !! m, zero but for the free end's 3x3 block, and the derivative of m a with respect to the
+    !! positions, over idx, the DOFs of the next node and of the free end.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e, side
+    REAL(wp), INTENT(IN) :: q(:), accel(:)
+    INTEGER, INTENT(OUT) :: idx(6)
+    REAL(wp), INTENT(OUT) :: m(6, 6), dma_dq(6, 6)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: tip
+    REAL(wp) :: x1(3), x2(3), r, at(3), m2(6, 6), dm2(6, 6)
+
+    m = CD_ZERO
+    dma_dq = CD_ZERO
+    CALL cut_stub(model, e, side, q, idx, tip, x1, x2, r)
+    at = accel(3*tip - 2:3*tip)
+    CALL CD_Added_Mass_Element(x1, x2, at, at, 0.5_wp*model%l0(e), model%added_mass_waterline_z(tip), &
+                               model%added_mass_waterline_z(tip), model%added_mass_rho, &
+                               model%added_mass_diameter_elem(e), model%added_mass_can_elem(e), &
+                               model%added_mass_cat_elem(e), m2, dm2, ErrStat, ErrMsg, inputs_validated=.TRUE.)
+    IF (ErrStat /= 0) RETURN
+    m(4:6, 4:6) = m2(1:3, 1:3) + m2(1:3, 4:6) + m2(4:6, 1:3) + m2(4:6, 4:6)
+    CALL stub_jacobian(dm2, r, dma_dq)
+  END SUBROUTINE cut_stub_mass
+
+  SUBROUTINE cut_element_mass(model, e, q, m, ErrStat, ErrMsg)
+    !! All that cut element e adds to the consistent mass, over its own two nodes:
+    !! cut_mass_split and the added mass of its two stubs.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e
+    REAL(wp), INTENT(IN) :: q(:)
+    REAL(wp), INTENT(OUT) :: m(6, 6)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: side, k, idx(6)
+    REAL(wp) :: ms(6, 6), dms(6, 6)
+    m = cut_mass_split(model, e)
+    DO side = 1, 2
+      CALL cut_stub_mass(model, e, side, q, model%a, idx, ms, dms, ErrStat, ErrMsg)
+      IF (ErrStat /= 0) RETURN
+      k = 3*(side - 1)
+      m(k + 1:k + 3, k + 1:k + 3) = m(k + 1:k + 3, k + 1:k + 3) + ms(4:6, 4:6)
+    END DO
+  END SUBROUTINE cut_element_mass
+
+  PURE FUNCTION cut_mass_split(model, e) RESULT(m)
+    !! The mass that turns the consistent mass of cut element e, m/6 [[2I, I], [I, 2I]] in the
+    !! structural mass, into m/2 at each of its nodes: m/6 [[I, -I], [-I, I]].
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e
+    REAL(wp) :: m(6, 6), c
+    INTEGER :: k
+    c = model%rho_a(e)*model%l0(e)/6.0_wp
+    m = CD_ZERO
+    DO k = 1, 3
+      m(k, k) = c
+      m(k + 3, k + 3) = c
+      m(k, k + 3) = -c
+      m(k + 3, k) = -c
+    END DO
+  END FUNCTION cut_mass_split
+
+  SUBROUTINE CD_Set_Model_Cuts(model, mask, ErrStat, ErrMsg)
+    !! Make mask (n_elem) the set of broken elements of the line: the line failure at an arc
+    !! length (see CD_ModelType%cut for what a cut element is). mask replaces the present set, so
+    !! a cut can be taken back (a step rewound to before the failure). The state (q, v, a and the
+    !! internal states) is left as it is; after a new cut the caller brings the acceleration to
+    !! the broken line with CD_Recompute_Model_Acceleration. Each piece must keep an intact
+    !! element: the first and the last element cannot be cut (a line breaks at its end by a
+    !! detach of that end), nor two neighbours.
+    TYPE(CD_ModelType), INTENT(INOUT) :: model
+    LOGICAL, INTENT(IN) :: mask(:)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: e, ne
+
+    ErrStat = CD_MODEL_OK
+    ErrMsg = ''
+    IF (.NOT. model%initialized) THEN
+      ErrStat = CD_MODEL_NOT_INITIALIZED
+      ErrMsg = 'CableDyn_Model: model is not initialized'
+      RETURN
+    END IF
+    ne = model%n_elem
+    IF (SIZE(mask) /= ne) THEN
+      CALL fail(ErrStat, ErrMsg, 'the cut mask must have shape (n_elem)')
+      RETURN
+    END IF
+    IF (.NOT. ANY(mask) .AND. model%n_cut == 0) RETURN
+    IF (ALLOCATED(model%cut)) THEN
+      IF (ALL(mask .EQV. model%cut)) RETURN
+    END IF
+    IF (mask(1) .OR. mask(ne)) THEN
+      CALL fail(ErrStat, ErrMsg, 'the first or last element of a line cannot be cut (detach the line end)')
+      RETURN
+    END IF
+    DO e = 1, ne
+      IF (model%elem_conn(1, e) /= e .OR. model%elem_conn(2, e) /= e + 1) THEN
+        CALL fail(ErrStat, ErrMsg, 'only a line whose elements join consecutive nodes can be cut')
+        RETURN
+      END IF
+      IF (e < ne) THEN
+        IF (mask(e) .AND. mask(e + 1)) THEN
+          CALL fail(ErrStat, ErrMsg, 'two neighbouring elements cannot both be cut')
+          RETURN
+        END IF
+      END IF
+    END DO
+
+    IF (.NOT. ALLOCATED(model%cut)) THEN
+      ! the first cut: keep what it overwrites
+      ALLOCATE (model%cut(ne))
+      model%uncut%ea_dyn = model%ea_dyn
+      IF (ALLOCATED(model%ba_dyn)) model%uncut%ba_dyn = model%ba_dyn
+      IF (ALLOCATED(model%ve_mode)) model%uncut%ve_mode = model%ve_mode
+      IF (ALLOCATED(model%syrope_is)) model%uncut%syrope_is = model%syrope_is
+      IF (ALLOCATED(model%viv_node)) model%uncut%viv_node = model%viv_node
+      IF (ALLOCATED(model%vil_node)) model%uncut%vil_node = model%vil_node
+      model%uncut%has_added_mass = model%has_added_mass
+    ELSE
+      model%ea_dyn = model%uncut%ea_dyn
+      IF (ALLOCATED(model%ba_dyn)) model%ba_dyn = model%uncut%ba_dyn
+      IF (ALLOCATED(model%ve_mode)) model%ve_mode = model%uncut%ve_mode
+      IF (ALLOCATED(model%syrope_is)) model%syrope_is = model%uncut%syrope_is
+      IF (ALLOCATED(model%viv_node)) model%viv_node = model%uncut%viv_node
+      IF (ALLOCATED(model%vil_node)) model%vil_node = model%uncut%vil_node
+    END IF
+    model%cut = mask
+    model%n_cut = COUNT(mask)
+    DO e = 1, ne
+      IF (.NOT. mask(e)) CYCLE
+      model%ea_dyn(e) = CD_ZERO
+      IF (ALLOCATED(model%ba_dyn)) model%ba_dyn(e) = CD_ZERO
+      IF (ALLOCATED(model%ve_mode)) model%ve_mode(e) = 0
+      IF (ALLOCATED(model%syrope_is)) model%syrope_is(e) = .FALSE.
+      IF (ALLOCATED(model%viv_node)) model%viv_node(e:e + 1) = .FALSE.
+      IF (ALLOCATED(model%vil_node)) model%vil_node(e:e + 1) = .FALSE.
+    END DO
+    ! The mass of the cut elements goes to their nodes through the added-mass path: a line
+    ! without hydrodynamic added mass gets that path with a zero one (Can = Cat = 0).
+    IF (.NOT. model%uncut%has_added_mass) THEN
+      model%has_added_mass = model%n_cut > 0
+      IF (model%has_added_mass .AND. .NOT. ALLOCATED(model%added_mass_can_elem)) THEN
+        model%added_mass_rho = CD_ONE
+        ALLOCATE (model%added_mass_waterline_z(ne + 1), model%added_mass_diameter_elem(ne), &
+                  model%added_mass_can_elem(ne), model%added_mass_cat_elem(ne))
+        model%added_mass_waterline_z = CD_ZERO
+        model%added_mass_diameter_elem = CD_ONE
+        model%added_mass_can_elem = CD_ZERO
+        model%added_mass_cat_elem = CD_ZERO
+      END IF
+    END IF
+    ! what earlier calls kept for an unchanged line
+    model%dynamic_workspace%ad_valid = .FALSE.
+    model%dynamic_workspace%guess_armed = .FALSE.
+    model%load_start_valid = .FALSE.
+  END SUBROUTINE CD_Set_Model_Cuts
+
   SUBROUTINE CD_End_Model(model, ErrStat, ErrMsg)
     !! Release all allocatable model storage. Safe to call on an uninitialised model.
     TYPE(CD_ModelType), INTENT(INOUT) :: model
@@ -7982,6 +8332,9 @@ CONTAINS
     IF (ALLOCATED(model%added_mass_can_elem)) DEALLOCATE (model%added_mass_can_elem)
     IF (ALLOCATED(model%added_mass_cat_elem)) DEALLOCATE (model%added_mass_cat_elem)
     CALL clear_viv(model)
+    IF (ALLOCATED(model%cut)) DEALLOCATE (model%cut)
+    model%n_cut = 0
+    model%uncut = CD_ModelUncutType()
     model%initialized = .FALSE.
     model%loose_end = .FALSE.
     model%tension_only = .FALSE.
@@ -8082,6 +8435,10 @@ CONTAINS
     work%added_mass_cat = src%added_mass_cat
     work%cfg = src%cfg
     work%sub_t_init = src%sub_t_init
+    work%n_cut = src%n_cut
+    work%uncut = src%uncut
+    CALL copy_logical1(src%cut, work%cut, 'cut', ErrStat, ErrMsg)
+    IF (ErrStat /= CD_MODEL_OK) RETURN
 
     CALL copy_int2(src%elem_conn, work%elem_conn, 'elem_conn', ErrStat, ErrMsg)
     IF (ErrStat /= CD_MODEL_OK) RETURN
@@ -8403,6 +8760,9 @@ CONTAINS
     to%added_mass_cat = from%added_mass_cat
     to%cfg = from%cfg
     to%sub_t_init = from%sub_t_init
+    to%n_cut = from%n_cut
+    to%uncut = from%uncut
+    CALL MOVE_ALLOC(from%cut, to%cut)
 
     CALL MOVE_ALLOC(from%elem_conn, to%elem_conn)
     CALL MOVE_ALLOC(from%fixed_dofs, to%fixed_dofs)
@@ -9373,7 +9733,8 @@ CONTAINS
         IF (model%seabed_friction_aniso) THEN
           ! dfc is then d(force)/d(normal), so the capacity chain factor is one
           CALL CD_Seabed_Friction_Aniso(CD_FRICTION_STICK_SLIP, d_fr, model%seabed_kn(i), normal, &
-                                        model%seabed_mu_axial, model%seabed_mu, friction_axis(q, i), g, dfdv, dfc)
+                                        model%seabed_mu_axial, model%seabed_mu, friction_axis(model, q, i), g, &
+                                        dfdv, dfc)
           mu_c = CD_ONE
         ELSE
           CALL CD_Seabed_Friction_Stick_Slip(d_fr, model%seabed_kn(i), &
@@ -9422,6 +9783,18 @@ CONTAINS
     ! writer of these fields must validate them (the snapshot restore and the model copies
     ! assign only previously validated states).
     DO e = 1, model%n_elem
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        DO i = 1, 2
+          CALL cut_stub_load(model, e, i, STUB_ALL, q, v, idx, f2, jq2, jv2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= 0) RETURN
+          CALL scatter_element_vector(force, idx, f2)
+          CALL scatter_element_matrix_band(jac_q_band, model%free_map_work, kl, ku, idx, jq2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= CD_MODEL_OK) RETURN
+          CALL scatter_element_matrix_band(jac_v_band, model%free_map_work, kl, ku, idx, jv2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= CD_MODEL_OK) RETURN
+        END DO
+        CYCLE
+      END IF
       CALL extract_element_state(model, e, q, v, idx, q2, v2)
       IF (model%has_damping) THEN
         CALL CD_Axial_Damping_Element_Load(q2(1:3), q2(4:6), v2(1:3), v2(4:6), model%l0(e), &
@@ -9679,7 +10052,7 @@ CONTAINS
         d_fr(2) = q(iy) - model%fr_anchor(2, i)
         IF (model%seabed_friction_aniso) THEN
           CALL CD_Seabed_Friction_Aniso(CD_FRICTION_STICK_SLIP, d_fr, model%seabed_kn(i), normal, &
-                                        model%seabed_mu_axial, model%seabed_mu, friction_axis(q, i), &
+                                        model%seabed_mu_axial, model%seabed_mu, friction_axis(model, q, i), &
                                         fr_f, fr_dd, fr_dc)
         ELSE
           CALL CD_Seabed_Friction_Stick_Slip(d_fr, model%seabed_kn(i), &
@@ -9694,6 +10067,16 @@ CONTAINS
     DO e = 1, model%n_elem
       IF (ends) THEN
         IF (ALL(model%elem_conn(:, e) /= 1) .AND. ALL(model%elem_conn(:, e) /= nn)) CYCLE
+      END IF
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        ! its nodes are no line ends, so it has no part in an end-node assembly
+        IF (ends) CYCLE
+        DO i = 1, 2
+          CALL cut_stub_load(model, e, i, STUB_ALL, q, v, idx, f2, syr_jac, syr_jac_v, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= 0) RETURN
+          CALL scatter_element_vector(force, idx, f2)
+        END DO
+        CYCLE
       END IF
       CALL extract_element_state(model, e, q, v, idx, q2, v2)
       IF (ends) idx = [(slot(idx(i)), i=1, 6)]
@@ -9975,7 +10358,7 @@ CONTAINS
       d_fr(2) = q(iy) - model%fr_anchor(2, i)
       IF (model%seabed_friction_aniso) THEN
         CALL CD_Seabed_Friction_Aniso(CD_FRICTION_STICK_SLIP, d_fr, model%seabed_kn(i), normal, &
-                                      model%seabed_mu_axial, model%seabed_mu, friction_axis(q, i), f, dfd, dfc)
+                                      model%seabed_mu_axial, model%seabed_mu, friction_axis(model, q, i), f, dfd, dfc)
         mu_c = CD_ONE
       ELSE
         CALL CD_Seabed_Friction_Stick_Slip(d_fr, model%seabed_kn(i), &
@@ -10295,6 +10678,11 @@ CONTAINS
     jac_v = CD_ZERO
     conn1(:, 1) = [1, 2]
     DO e = 1, model%n_elem
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        CALL scatter_cut_stubs(model, e, STUB_DRAG, q, v, force, jac_q, jac_v, ErrStat, ErrMsg)
+        IF (ErrStat /= 0) RETURN
+        CYCLE
+      END IF
       CALL extract_element_state(model, e, q, v, idx, q2, v2)
       CALL extract_nodal_vector(model%fluid_velocity, model, e, fluid2)
       CALL extract_nodal_scalar(model%drag_waterline_z, model, e, wl2)
@@ -10326,6 +10714,11 @@ CONTAINS
     jac_v = CD_ZERO
     conn1(:, 1) = [1, 2]
     DO e = 1, model%n_elem
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        CALL scatter_cut_stubs(model, e, STUB_FK, q, v, force, jac_q, jac_v, ErrStat, ErrMsg)
+        IF (ErrStat /= 0) RETURN
+        CYCLE
+      END IF
       CALL extract_element_state(model, e, q, v, idx, q2, v2)
       CALL extract_nodal_vector(model%fluid_acceleration, model, e, accel2)
       CALL extract_nodal_scalar(model%fk_waterline_z, model, e, wl2)
@@ -10357,6 +10750,11 @@ CONTAINS
     jac_v = CD_ZERO
     conn1(:, 1) = [1, 2]
     DO e = 1, model%n_elem
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        CALL scatter_cut_stubs(model, e, STUB_BUOY, q, v, force, jac_q, jac_v, ErrStat, ErrMsg)
+        IF (ErrStat /= 0) RETURN
+        CYCLE
+      END IF
       CALL extract_element_state(model, e, q, v, idx, q2, v2)
       CALL extract_nodal_scalar(model%buoyancy_waterline_z, model, e, wl2)
       l02(1) = model%l0(e)
@@ -10379,7 +10777,7 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
 
-    INTEGER :: e, conn1(2, 1), idx(6)
+    INTEGER :: e, i, conn1(2, 1), idx(6)
     REAL(wp) :: q2(6), a2(6), l02(1), wl2(2), m2(6, 6), dm2(6, 6)
 
     M_add = CD_ZERO
@@ -10389,6 +10787,16 @@ CONTAINS
       CALL extract_element_state(model, e, q, accel, idx, q2, a2)
       CALL extract_nodal_scalar(model%added_mass_waterline_z, model, e, wl2)
       l02(1) = model%l0(e)
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        CALL scatter_element_matrix(M_add, idx, cut_mass_split(model, e))
+        DO i = 1, 2
+          CALL cut_stub_mass(model, e, i, q, accel, idx, m2, dm2, ErrStat, ErrMsg)
+          IF (ErrStat /= 0) RETURN
+          CALL scatter_element_matrix(M_add, idx, m2)
+          CALL scatter_element_matrix(dMa_a_dq, idx, dm2)
+        END DO
+        CYCLE
+      END IF
       CALL CD_Cable_Added_Mass(q2, a2, conn1, l02, wl2, model%added_mass_rho, &
                                model%added_mass_diameter_elem(e), model%added_mass_can_elem(e), &
                                model%added_mass_cat_elem(e), m2, dm2, ErrStat, ErrMsg)
@@ -10483,6 +10891,27 @@ CONTAINS
       CALL extract_nodal_scalar(model%added_mass_waterline_z, model, e, wl2)
       le = model%l0(e)
       IF (PRESENT(l0_elem)) le = l0_elem(e)
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        m2 = cut_mass_split(model, e)
+        CALL scatter_element_vector(M_add_a, idx, MATMUL(m2, a2))
+        IF (want_tangent) THEN
+          CALL scatter_element_matrix_band(M_add_band, model%free_map_work, kl, ku, idx, m2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= CD_MODEL_OK) RETURN
+        END IF
+        DO i = 1, 2
+          CALL cut_stub_mass(model, e, i, q, accel, idx, m2, dm2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= 0) RETURN
+          CALL scatter_element_vector(M_add_a, idx, MATMUL(m2, accel(idx)))
+          IF (want_tangent) THEN
+            CALL scatter_element_matrix_band(M_add_band, model%free_map_work, kl, ku, idx, m2, ErrStat, ErrMsg(1:lk))
+            IF (ErrStat /= CD_MODEL_OK) RETURN
+            CALL scatter_element_matrix_band(dMa_a_dq_band, model%free_map_work, kl, ku, idx, dm2, &
+                                             ErrStat, ErrMsg(1:lk))
+            IF (ErrStat /= CD_MODEL_OK) RETURN
+          END IF
+        END DO
+        CYCLE
+      END IF
       IF (want_tangent) THEN
         IF (zero_accel) THEN
           CALL CD_Added_Mass_Element_Matrix(q2(1:3), q2(4:6), le, wl2(1), wl2(2), &
@@ -10552,8 +10981,8 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
 
-    INTEGER :: e, idx(6)
-    REAL(wp) :: q2(6), a2(6), wl2(2), ma2(6)
+    INTEGER :: e, i, idx(6)
+    REAL(wp) :: q2(6), a2(6), wl2(2), ma2(6), m2(6, 6), dm2(6, 6)
     INTEGER :: lk ! the kernels' share of ErrMsg (KERNEL_MSG_LEN)
 
     lk = MIN(LEN(ErrMsg), KERNEL_MSG_LEN)
@@ -10562,6 +10991,15 @@ CONTAINS
     DO e = 1, model%n_elem
       CALL extract_element_positions(model, e, q, idx, q2)
       a2 = accel(idx)
+      IF (CD_Model_Is_Cut(model, e)) THEN
+        CALL scatter_element_vector(M_add_a, idx, MATMUL(cut_mass_split(model, e), a2))
+        DO i = 1, 2
+          CALL cut_stub_mass(model, e, i, q, accel, idx, m2, dm2, ErrStat, ErrMsg(1:lk))
+          IF (ErrStat /= 0) RETURN
+          CALL scatter_element_vector(M_add_a, idx, MATMUL(m2, accel(idx)))
+        END DO
+        CYCLE
+      END IF
       CALL extract_nodal_scalar(model%added_mass_waterline_z, model, e, wl2)
       CALL CD_Added_Mass_Element_Force(q2(1:3), q2(4:6), a2(1:3), a2(4:6), model%l0(e), wl2(1), wl2(2), &
                                        model%added_mass_rho, model%added_mass_diameter_elem(e), &
