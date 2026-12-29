@@ -1600,12 +1600,14 @@ See `examples/openfast/CableDyn_UMaine_line_failure_cable.dat`.
 
 Seabed friction (`frictionMu`, `frictionMuAxial`, `staticsFriction`) acts on every route of a FAILURE
 deck, before and after the break. A row that never fires changes nothing: the lines start and move as
-on the deck without the section. After the break:
+on the deck without the section. (Standalone, a deck with bodies or `Connect`/`Free` points marches
+`staggered` with a FAILURE section and `monolithic` without one; compare it with `staggered
+bodyScheme`.) After the break:
 
 - The detached line keeps its friction springs. Its suspended part falls to the seabed, slides and
   sticks there. The tension left in the grounded run at the distance `s` from the free end is at
   most `mu w s` (`w` the submerged weight per length). A sudden recoil of a chain laid on the seabed
-  leaves about half of that, `mu w s/2`, and none if its stress wave reaches the anchor.
+  leaves about half of that, `mu w s/2`, and less if its stress wave reaches the anchor.
 - The new free point has no mass, footprint or friction of its own. The end node of the line carries
   the seabed reaction and the friction of its half segment.
 - Axial damping acts on slack segments too (LINE TYPES `BA/-zeta`). With friction holding both feet of

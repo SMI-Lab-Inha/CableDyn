@@ -18,8 +18,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 - Seabed friction (`frictionMu`, `frictionMuAxial`, `frictionMuLateral`) on decks with `Connect` or
   `Free` points, `Point3` buoys or a `FAILURE` section, standalone and in OpenFAST, and on `Rigid6`
   and rod decks in the staggered march and in OpenFAST. These decks refused it. A broken line now
-  sticks and slips on the seabed, and a `FAILURE` row that never fires leaves the results of the deck
-  unchanged. A point with `Mass` or `Vol` has friction under its own footprint, with the lateral
+  sticks and slips on the seabed, and a `FAILURE` row that never fires leaves the results of the same
+  march unchanged. A point with `Mass` or `Vol` has friction under its own footprint, with the lateral
   coefficient. In a current the static balance of `Connect`/`Free` points includes the friction of
   the points and of their lines, so the run starts at rest. The balance of bodies and free rods does
   not. `staticsFriction asLaid` still needs line ends that the static solve holds.
