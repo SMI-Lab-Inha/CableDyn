@@ -43,6 +43,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
                                           CD_HermiteCable_Dyn_Section_Curvature, &
                                           CD_HermiteCable_Dyn_Snapshot, CD_HermiteCable_Dyn_Restore, &
                                           CD_HermiteCable_Dyn_Release_End, CD_HermiteCable_Dyn_Set_Released, &
+                                          CD_HermiteCable_Dyn_Node_Recovery, &
                                           CD_HermiteCable_Dyn_End, CD_HCDYN_OK, &
                                           CD_HermiteCable_Dyn_Set_Torsion, CD_HermiteCable_Dyn_Set_Torsion_Drive, &
                                           CD_HermiteCable_Dyn_Set_Torsion_Frames, &
@@ -91,6 +92,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
   PUBLIC :: CD_HFMF_GetCoupledKinematics
   PUBLIC :: CD_HFMF_Set_Moving_End_B, CD_HFMF_GetEndBKinematics
   PUBLIC :: CD_HFMF_Set_Releasable, CD_HFMF_Release_End, CD_HFMF_End_Released, CD_HFMF_ReleaseMirrorSize
+  PUBLIC :: CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, CD_HFMF_LimitMirrorSize
   PUBLIC :: CD_HFMF_CalcOutput
   PUBLIC :: CD_HFMF_Curvature, CD_HFMF_Curvature_Exact
   PUBLIC :: CD_HFMF_Set_Section_Reference, CD_HFMF_Section_Curvature
@@ -205,6 +207,14 @@ MODULE CableDyn_OpenFAST_HermiteFMF
     REAL(wp) :: host_end(3, 3, 2) = CD_ZERO, snap_host_end(3, 3, 2) = CD_ZERO
     REAL(wp) :: free_ref(3) = CD_ZERO, free_ref_tangent(3) = CD_ZERO
     REAL(wp) :: snap_free_ref(3) = CD_ZERO, snap_free_ref_tangent(3) = CD_ZERO
+    ! The limits the cable is watched against (CD_HFMF_Set_Limits): the breaking load and the
+    ! minimum bend radius, zero for none; lim_rec the record of sample_limits, lim_ten and
+    ! lim_curv its node workspace.
+    LOGICAL :: limited = .FALSE.
+    REAL(wp) :: limit(2) = CD_ZERO
+    LOGICAL :: lim_sampled = .FALSE., snap_lim_sampled = .FALSE.
+    REAL(wp) :: lim_rec(9, 2) = CD_ZERO, snap_lim_rec(9, 2) = CD_ZERO
+    REAL(wp), ALLOCATABLE :: lim_ten(:), lim_curv(:)
     LOGICAL :: initialized = .FALSE.
   END TYPE CD_HFMF_ModuleType
 
@@ -1000,6 +1010,11 @@ CONTAINS
     ! nominal interval is too large for the boundary-motion or environmental-load increment, while
     ! preserving the requested endpoint time. A moving End B that stays exactly at rest is held (a
     ! held DOF and one prescribed to (q_n, 0, 0) are the same boundary).
+    ! the start of the run is the first state compared with the cable's limits
+    IF (self%limited .AND. .NOT. self%lim_sampled) THEN
+      CALL sample_limits(self, ErrStat, ErrMsg)
+      IF (ErrStat /= CD_HFMF_OK) RETURN
+    END IF
     drive_a = .NOT. self%line%released(coupled_end(self))
     drive_b = .FALSE.
     IF (self%moving_b .AND. .NOT. self%line%released(1)) drive_b = .NOT. end_b_held(self, ub_pos, ub_vel, ub_acc)
@@ -1087,8 +1102,109 @@ CONTAINS
         self%parent_omega_b = target_omega_b
         self%parent_alpha_b = target_alpha_b
       END IF
+      IF (self%limited) CALL sample_limits(self, ErrStat, ErrMsg)
     END IF
   END SUBROUTINE CD_HFMF_UpdateStates
+
+  SUBROUTINE CD_HFMF_Set_Limits(self, breaking_load, min_radius, ErrStat, ErrMsg)
+    !! Watch the cable against a breaking load [N] and a minimum bend radius [m]; zero leaves a
+    !! limit out. The committed state is compared with them at the start of the run and after every
+    !! update (sample_limits), and CD_HFMF_Get_Limits returns the first exceedance and the extreme
+    !! of each. The cable itself is not changed: the results are those without limits. The state
+    !! mirror carries the record, so call this at initialisation.
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    REAL(wp), INTENT(IN) :: breaking_load, min_radius
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    ErrStat = CD_HFMF_BADINPUT
+    IF (.NOT. self%initialized) THEN
+      ErrMsg = 'CD_HFMF_Set_Limits: module not initialised'; RETURN
+    END IF
+    IF (.NOT. (CD_Is_Finite(breaking_load) .AND. CD_Is_Finite(min_radius)) .OR. breaking_load < CD_ZERO .OR. &
+        min_radius < CD_ZERO) THEN
+      ErrMsg = 'CD_HFMF_Set_Limits: the limits must be finite and not negative'; RETURN
+    END IF
+    self%limit = [breaking_load, min_radius]
+    self%limited = ANY(self%limit > CD_ZERO)
+    self%lim_rec = CD_ZERO
+    self%lim_sampled = .FALSE.
+    IF (self%limited) THEN
+      IF (ALLOCATED(self%lim_ten)) DEALLOCATE (self%lim_ten, self%lim_curv)
+      ALLOCATE (self%lim_ten(self%line%nn), self%lim_curv(self%line%nn))
+    END IF
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+  END SUBROUTINE CD_HFMF_Set_Limits
+
+  SUBROUTINE sample_limits(self, ErrStat, ErrMsg)
+    !! Compare the committed state with the cable's limits (CD_HFMF_Set_Limits): the effective
+    !! tension and the curvature at every node from nodal equilibrium, the values of the Ten and
+    !! Curv channels. Only the record lim_rec changes: per limit (1 tension, 2 curvature) whether it
+    !! was exceeded and, of the first exceedance and of the largest value, the time, the arc length
+    !! from End A, the node (1 = End A) and the value. Time runs forward here: a step taken back
+    !! takes its samples with it (CD_HFMF_Restore).
+    TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: es, j, k
+    REAL(wp) :: s, val
+    LOGICAL :: beyond
+    CHARACTER(1024) :: em
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+    CALL CD_HermiteCable_Dyn_Node_Recovery(self%line, es, em, tension=self%lim_ten, curvature=self%lim_curv)
+    IF (es /= CD_HCDYN_OK) THEN
+      ErrStat = CD_HFMF_SOLVEFAIL; ErrMsg = 'cable limit monitor: '//TRIM(em); RETURN
+    END IF
+    DO k = 1, 2
+      IF (.NOT. self%limit(k) > CD_ZERO) CYCLE
+      IF (k == 1) THEN
+        j = MAXLOC(self%lim_ten, 1)
+        val = self%lim_ten(j)
+        beyond = val > self%limit(1)
+      ELSE
+        j = MAXLOC(self%lim_curv, 1)
+        val = self%lim_curv(j)
+        beyond = val*self%limit(2) > CD_ONE
+      END IF
+      IF (self%lim_sampled .AND. val <= self%lim_rec(9, k) .AND. .NOT. (beyond .AND. self%lim_rec(1, k) < 0.5_wp)) &
+        CYCLE
+      s = SUM(self%line%l0(j:self%line%ne))
+      IF (beyond .AND. self%lim_rec(1, k) < 0.5_wp) &
+        self%lim_rec(1:5, k) = [CD_ONE, self%line%t, s, REAL(self%line%nn + 1 - j, wp), val]
+      IF (.NOT. self%lim_sampled .OR. val > self%lim_rec(9, k)) &
+        self%lim_rec(6:9, k) = [self%line%t, s, REAL(self%line%nn + 1 - j, wp), val]
+    END DO
+    self%lim_sampled = .TRUE.
+  END SUBROUTINE sample_limits
+
+  SUBROUTINE CD_HFMF_Get_Limits(self, limit, record, ErrStat, ErrMsg)
+    !! The limits of CD_HFMF_Set_Limits (breaking load, minimum bend radius; 0 = not watched) and
+    !! their record, per limit (1 tension [N], 2 curvature [1/m]): exceeded (0 or 1), then the time
+    !! [s], arc length from End A [m], node (1 = End A) and value of the first exceedance, then the
+    !! same of the largest value. A cable that marched no step is compared at its present state.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    REAL(wp), INTENT(OUT) :: limit(2), record(9, 2)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    TYPE(CD_HFMF_ModuleType), ALLOCATABLE :: still
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+    limit = self%limit
+    record = self%lim_rec
+    IF (.NOT. self%limited .OR. self%lim_sampled) RETURN
+    ALLOCATE (still, SOURCE=self)
+    CALL sample_limits(still, ErrStat, ErrMsg)
+    IF (ErrStat == CD_HFMF_OK) record = still%lim_rec
+  END SUBROUTINE CD_HFMF_Get_Limits
+
+  PURE INTEGER FUNCTION CD_HFMF_LimitMirrorSize(self) RESULT(n)
+    !! Mirror slots of the limit record of a cable with limits (CD_HFMF_Set_Limits), the last block:
+    !! whether a state was compared yet, then the record; zero on any other cable.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    n = 0
+    IF (self%initialized .AND. self%limited) n = 1 + SIZE(self%lim_rec)
+  END FUNCTION CD_HFMF_LimitMirrorSize
 
   SUBROUTINE record_host(self, iend, u_pos, u_vel, u_acc)
     !! The host's kinematics of the released line end iend (global axes), kept for a read-back.
@@ -1372,6 +1488,8 @@ CONTAINS
       self%snap_host_end = self%host_end
       self%snap_free_ref = self%free_ref
       self%snap_free_ref_tangent = self%free_ref_tangent
+      self%snap_lim_rec = self%lim_rec
+      self%snap_lim_sampled = self%lim_sampled
     END IF
   END SUBROUTINE CD_HFMF_Snapshot
 
@@ -1400,6 +1518,8 @@ CONTAINS
       self%host_end = self%snap_host_end
       self%free_ref = self%snap_free_ref
       self%free_ref_tangent = self%snap_free_ref_tangent
+      self%lim_rec = self%snap_lim_rec
+      self%lim_sampled = self%snap_lim_sampled
       CALL apply_release_flags(self)
     END IF
   END SUBROUTINE CD_HFMF_Restore
@@ -2071,7 +2191,8 @@ CONTAINS
       RETURN
     END IF
     IF (n == 0) RETURN
-    k0 = CD_HFMF_MirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self) - CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
+    k0 = CD_HFMF_MirrorSize(self) - CD_HFMF_LimitMirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self) - &
+         CD_HermiteCable_Dyn_Twist_Mirror_Size(self%line)
     k = 0
     DO i = 1, self%line%nn
       IF (.NOT. self%line%tw_free(i)) CYCLE
@@ -2510,7 +2631,8 @@ CONTAINS
     !! A cable on a frictional seabed appends its stick-slip friction anchors, (x, y) per
     !! node (CD_HFMF_FrictionMirrorSize slots): they are committed state like q. Then come
     !! the committed boundary (CD_HFMF_BoundaryMirrorSize), the force-blend state, the VIV
-    !! state and the torsion state, and on a cable whose ends can be released the release state.
+    !! state and the torsion state, on a cable whose ends can be released the release state, and on
+    !! a cable with limits their record.
     !! The release of an end moves its DOFs from the boundary block to the free one; the size
     !! stays the same. Zero if uninitialised.
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
@@ -2519,7 +2641,7 @@ CONTAINS
     IF (ALLOCATED(self%line%freemask)) n = 3*COUNT(self%line%freemask)
     n = n + CD_HFMF_FrictionMirrorSize(self) + CD_HFMF_BoundaryMirrorSize(self) + &
         CD_HFMF_ForceMirrorSize(self) + CD_HFMF_VIVMirrorSize(self) + CD_HFMF_TorsionMirrorSize(self) + &
-        CD_HFMF_ReleaseMirrorSize(self)
+        CD_HFMF_ReleaseMirrorSize(self) + CD_HFMF_LimitMirrorSize(self)
   END FUNCTION CD_HFMF_MirrorSize
 
   INTEGER FUNCTION CD_HFMF_BoundaryMirrorSize(self) RESULT(n)
@@ -2558,7 +2680,7 @@ CONTAINS
   END FUNCTION torsion_slots
 
   INTEGER FUNCTION CD_HFMF_ReleaseMirrorSize(self) RESULT(n)
-    !! Mirror slots of the release state of a cable whose ends can be released, last: per line end
+    !! Mirror slots of the release state of a cable whose ends can be released, after the state: per line end
     !! (node 1, last node) the released flag (0 or 1), then the release times, the host's last
     !! kinematics (position, velocity, acceleration, per end) and the carried section reference
     !! with its tangent; zero on any other cable.
@@ -2694,12 +2816,17 @@ CONTAINS
                                                            self%line)))
     END IF
     IF (self%releasable) THEN
-      k = SIZE(buf) - CD_HFMF_ReleaseMirrorSize(self)
+      k = SIZE(buf) - CD_HFMF_LimitMirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self)
       buf(k + 1:k + 2) = MERGE(CD_ONE, CD_ZERO, self%line%released)
       buf(k + 3:k + 4) = self%line%release_time
       buf(k + 5:k + 22) = RESHAPE(self%host_end, [18])
       buf(k + 23:k + 25) = self%free_ref
       buf(k + 26:k + 28) = self%free_ref_tangent
+    END IF
+    IF (self%limited) THEN
+      k = SIZE(buf) - CD_HFMF_LimitMirrorSize(self)
+      buf(k + 1) = MERGE(CD_ONE, CD_ZERO, self%lim_sampled)
+      buf(k + 2:SIZE(buf)) = RESHAPE(self%lim_rec, [SIZE(self%lim_rec)])
     END IF
   END SUBROUTINE CD_HFMF_PackMirror
 
@@ -2718,7 +2845,7 @@ CONTAINS
     REAL(wp), INTENT(IN) :: t
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
-    INTEGER :: k, es
+    INTEGER :: k, kl, es
     LOGICAL :: released_old(2)
     REAL(wp) :: time_old(2)
     CHARACTER(1024) :: em
@@ -2726,7 +2853,7 @@ CONTAINS
     IF (.NOT. self%initialized) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: module not initialised'; RETURN
     END IF
-    IF (.NOT. self%releasable) THEN
+    IF (.NOT. (self%releasable .OR. self%limited)) THEN
       CALL unpack_state(self, buf, t, ErrStat, ErrMsg)
       RETURN
     END IF
@@ -2738,22 +2865,31 @@ CONTAINS
     IF (.NOT. CD_All_Finite(buf)) THEN
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: mirror must be finite'; RETURN
     END IF
-    k = SIZE(buf) - CD_HFMF_ReleaseMirrorSize(self)
-    released_old = self%line%released
-    time_old = self%line%release_time
-    CALL CD_HermiteCable_Dyn_Set_Released(self%line, buf(k + 1:k + 2) > 0.5_wp, buf(k + 3:k + 4), es, em)
-    IF (es /= CD_HCDYN_OK) THEN
-      ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: '//TRIM(em); RETURN
+    kl = SIZE(buf) - CD_HFMF_LimitMirrorSize(self)
+    k = kl - CD_HFMF_ReleaseMirrorSize(self)
+    IF (self%releasable) THEN
+      released_old = self%line%released
+      time_old = self%line%release_time
+      CALL CD_HermiteCable_Dyn_Set_Released(self%line, buf(k + 1:k + 2) > 0.5_wp, buf(k + 3:k + 4), es, em)
+      IF (es /= CD_HCDYN_OK) THEN
+        ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: '//TRIM(em); RETURN
+      END IF
     END IF
     CALL unpack_state(self, buf(1:k), t, ErrStat, ErrMsg)
     IF (ErrStat /= CD_HFMF_OK) THEN
-      CALL CD_HermiteCable_Dyn_Set_Released(self%line, released_old, time_old, es, em)
+      IF (self%releasable) CALL CD_HermiteCable_Dyn_Set_Released(self%line, released_old, time_old, es, em)
       RETURN
     END IF
-    self%host_end = RESHAPE(buf(k + 5:k + 22), [3, 3, 2])
-    self%free_ref = buf(k + 23:k + 25)
-    self%free_ref_tangent = buf(k + 26:k + 28)
-    CALL apply_release_flags(self)
+    IF (self%releasable) THEN
+      self%host_end = RESHAPE(buf(k + 5:k + 22), [3, 3, 2])
+      self%free_ref = buf(k + 23:k + 25)
+      self%free_ref_tangent = buf(k + 26:k + 28)
+      CALL apply_release_flags(self)
+    END IF
+    IF (self%limited) THEN
+      self%lim_sampled = buf(kl + 1) > 0.5_wp
+      self%lim_rec = RESHAPE(buf(kl + 2:SIZE(buf)), SHAPE(self%lim_rec))
+    END IF
   END SUBROUTINE CD_HFMF_UnpackMirror
 
   SUBROUTINE unpack_state(self, buf, t, ErrStat, ErrMsg)
@@ -2771,7 +2907,7 @@ CONTAINS
       ErrStat = CD_HFMF_BADINPUT; ErrMsg = 'CD_HFMF_UnpackMirror: restart time must be finite'; RETURN
     END IF
     nf = COUNT(self%line%freemask)
-    IF (SIZE(buf) /= CD_HFMF_MirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self)) THEN
+    IF (SIZE(buf) /= CD_HFMF_MirrorSize(self) - CD_HFMF_LimitMirrorSize(self) - CD_HFMF_ReleaseMirrorSize(self)) THEN
       ErrStat = CD_HFMF_BADINPUT
       ErrMsg = 'CD_HFMF_UnpackMirror: buffer must be sized CD_HFMF_MirrorSize'
       RETURN
@@ -2995,6 +3131,13 @@ CONTAINS
     self%free_ref_tangent = CD_ZERO
     self%snap_free_ref = CD_ZERO
     self%snap_free_ref_tangent = CD_ZERO
+    self%limited = .FALSE.
+    self%limit = CD_ZERO
+    self%lim_sampled = .FALSE.
+    self%snap_lim_sampled = .FALSE.
+    self%lim_rec = CD_ZERO
+    self%snap_lim_rec = CD_ZERO
+    IF (ALLOCATED(self%lim_ten)) DEALLOCATE (self%lim_ten, self%lim_curv)
     self%moving_b = .FALSE.
     self%pdof_b = 0
     self%has_parent_endconn_b = .FALSE.

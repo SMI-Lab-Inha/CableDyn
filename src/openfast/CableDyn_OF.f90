@@ -89,7 +89,7 @@ MODULE CableDyn
                                           CD_AGG_Snapshot, CD_AGG_Restore, &
                                           CD_AGG_NMovingPoints, CD_AGG_NDynamicPoints, CD_AGG_Refresh_PointMesh, &
                                           CD_AGG_NFailures, CD_AGG_NFired, CD_AGG_Get_Substep_Counts, &
-                                          CD_AGG_Report_Unfired_Failures, CD_AGG_Cable_Note, &
+                                          CD_AGG_Report_Unfired_Failures, CD_AGG_Cable_Notes, &
                                           CD_AGG_HasRigid6, CD_AGG_HasRod, CD_AGG_HasPoint3, &
                                           CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &
                                           CD_AGG_Set_Rigid6_States, &
@@ -108,7 +108,7 @@ MODULE CableDyn
    USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_MirrorSize, CD_HFMF_PackMirror, CD_HFMF_UnpackMirror, &
                                            CD_HFMF_FrictionMirrorSize, CD_HFMF_BoundaryMirrorSize, &
                                            CD_HFMF_ForceMirrorSize, CD_HFMF_TorsionMirrorSize, CD_HFMF_VIVMirrorSize, &
-                                           CD_HFMF_ReleaseMirrorSize, &
+                                           CD_HFMF_ReleaseMirrorSize, CD_HFMF_LimitMirrorSize, &
                                            CD_HFMF_Refresh_Acceleration, CD_HFMF_OK, &
                                            CD_HFMF_Twist_Lin_Count, CD_HFMF_Twist_Lin_Slots, &
                                            CD_HFMF_Set_Twist_Frame_Rates
@@ -4814,7 +4814,8 @@ CONTAINS
       INTEGER(IntKi)          :: range_es
       CHARACTER(ErrMsgLen)    :: range_em
       CHARACTER(24)           :: sb_txt(5)
-      CHARACTER(512)          :: cable_note
+      CHARACTER(512)          :: cable_notes(3)
+      INTEGER(IntKi)          :: k_n, n_notes
       REAL(wp)                :: ht_step, ht_resid, ht_eff, ht_solve, ht_am, ht_tan
       CHARACTER(ErrMsgLen)    :: ErrMsg2
 
@@ -4863,10 +4864,12 @@ CONTAINS
                               ' needed more than ei0_substep_max; '//TRIM(sb_txt(5))// &
                               ' kept the whole step after a sub-step did not converge.' )
                END IF
-               ! what became of the finite-EI cables a FAILURE row released
+               ! the finite-EI cables a FAILURE row released, and those with a LIMITS row
                DO k_i = 1, Inst(m%CDInst)%agg%ncable
-                  CALL CD_AGG_Cable_Note( Inst(m%CDInst)%agg, k_i, cable_note )
-                  IF (LEN_TRIM(cable_note) > 0) CALL WrScr( '   CableDyn: '//TRIM(cable_note) )
+                  CALL CD_AGG_Cable_Notes( Inst(m%CDInst)%agg, k_i, cable_notes, n_notes )
+                  DO k_n = 1, n_notes
+                     CALL WrScr( '   CableDyn: '//TRIM(cable_notes(k_n)) )
+                  END DO
                END DO
                IF (Inst(m%CDInst)%prof_enabled) THEN
                   CALL WrScr( '    CableDyn profile: init_s='// &
@@ -5703,7 +5706,8 @@ CONTAINS
                CD_HFMF_ForceMirrorSize( inst_%agg%cables(ic) ) - &
                CD_HFMF_VIVMirrorSize( inst_%agg%cables(ic) ) - &
                CD_HFMF_TorsionMirrorSize( inst_%agg%cables(ic) ) - &
-               CD_HFMF_ReleaseMirrorSize( inst_%agg%cables(ic) ))/3
+               CD_HFMF_ReleaseMirrorSize( inst_%agg%cables(ic) ) - &
+               CD_HFMF_LimitMirrorSize( inst_%agg%cables(ic) ))/3
          LinStr = 'Cable '//TRIM(Num2LStr(ic))
          ! Build the per-DOF linearization names in an explicit pre-allocated loop, NOT an
          ! inline implied-do array constructor: an impure function (Num2LStr) evaluated inside

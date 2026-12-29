@@ -71,8 +71,7 @@ MODULE CableDyn_OpenFAST_Aggregate
                                  CD_Channel_Unit, CD_DECK_NAMELEN, CD_LineInitSummary, &
                                  DeckFailure, DeckLine, DeckPoint, CD_Fire_Deck_Failures, &
                                  CD_Replay_Deck_Failures, CD_Report_Unfired_Failures, CD_Cable_Failure_Triggers, &
-                                 CD_Release_Failed_Cables, &
-                                 CD_Cable_Release_Note, CD_Check_System_Plausibility, &
+                                 CD_Release_Failed_Cables, CD_Cable_Run_Notes, CD_Check_System_Plausibility, &
                                  CD_Rigid6RuntimeType, CD_Step_Aggregate_Rigid6, CD_Rigid6_NBodies, &
                                  CD_Rigid6_Snapshot, CD_Rigid6_Restore, CD_Rigid6_End, &
                                  CD_Rigid6_MirrorSize, CD_Rigid6_Get_States, CD_Rigid6_Set_States, &
@@ -134,7 +133,7 @@ MODULE CableDyn_OpenFAST_Aggregate
   PUBLIC :: CD_AGG_NFired
   PUBLIC :: CD_AGG_Report_Unfired_Failures
   PUBLIC :: CD_AGG_Get_Substep_Counts
-  PUBLIC :: CD_AGG_Cable_Note
+  PUBLIC :: CD_AGG_Cable_Notes
   PUBLIC :: CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags
   PUBLIC :: CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl
   PUBLIC :: CD_AGG_IsInitialized
@@ -2656,16 +2655,18 @@ CONTAINS
     IF (ALLOCATED(self%failures)) CALL CD_Report_Unfired_Failures(self%failures)
   END SUBROUTINE CD_AGG_Report_Unfired_Failures
 
-  SUBROUTINE CD_AGG_Cable_Note(self, c, note)
-    !! The end-of-run line on finite-EI cable c (CD_Cable_Release_Note): the release of an end and
-    !! the subdivided intervals; blank without one, or when there is no cable c.
+  SUBROUTINE CD_AGG_Cable_Notes(self, c, notes, n)
+    !! The end-of-run lines of finite-EI cable c, notes(1:n) (CD_Cable_Run_Notes): the release of an
+    !! end and the watched limits; n = 0 without either, or when there is no cable c.
     TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
     INTEGER, INTENT(IN) :: c
-    CHARACTER(*), INTENT(OUT) :: note
-    note = ''
+    CHARACTER(*), INTENT(OUT) :: notes(3)
+    INTEGER, INTENT(OUT) :: n
+    notes = ''
+    n = 0
     IF (.NOT. self%initialized .OR. c < 1 .OR. c > self%ncable) RETURN
-    CALL CD_Cable_Release_Note(self%cables(c), self%cable_line_ids(c), note)
-  END SUBROUTINE CD_AGG_Cable_Note
+    CALL CD_Cable_Run_Notes(self%cables(c), self%cable_line_ids(c), notes, n)
+  END SUBROUTINE CD_AGG_Cable_Notes
 
   SUBROUTINE CD_AGG_Get_Substep_Counts(self, calls, events, max_used, capped, fallbacks)
     !! The rotation- and snap-resolved sub-stepping diagnostics of the EI=0 lines of the

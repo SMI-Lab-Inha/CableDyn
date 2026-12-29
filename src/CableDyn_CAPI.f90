@@ -580,6 +580,16 @@ CONTAINS
                       'WaterKin SEASTATE)', err_stat)
       RETURN
     END IF
+    IF (new_agg%ncable > 0) THEN
+      IF (ANY(new_agg%cables(:)%limited)) THEN
+        ! the monitor reports at the end of a run, which this route does not have: it would be silent
+        CALL CD_AGG_End(new_agg, es, em)
+        CALL set_status(h, CD_C_BAD_INPUT, caller//': the LIMITS section reports at the end of a run of the '// &
+                        'standalone driver or the OpenFAST module; compare CableDyn_GetLineValues with the '// &
+                        'limits here', err_stat)
+        RETURN
+      END IF
+    END IF
     nm = CD_AGG_NMovingPoints(new_agg, es, em)
     ! Allocate the new route's workspace before releasing the old route, so an
     ! allocation failure leaves the handle's previous model in place.

@@ -132,6 +132,7 @@ MODULE CableDyn_DeckDriver
                                           CD_HFMF_Set_Mass_Damping, &
                                           CD_HFMF_Set_AddedMass, CD_HFMF_Set_ModifiedNewton, &
                                           CD_HFMF_Set_Tensile_Monitor, CD_HFMF_Get_Tensile_Diagnostics, &
+                                          CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, &
                                           CD_HFMF_Get_Recovery_Diagnostics, &
                                           CD_HFMF_Set_Recovery_Max_Substeps, &
                                           CD_HFMF_Set_EndConnection, CD_HFMF_Set_Attachments, CD_HFMF_Set_Torsion, &
@@ -264,7 +265,7 @@ MODULE CableDyn_DeckDriver
   PUBLIC :: CD_Replay_Deck_Failures
   PUBLIC :: CD_Report_Unfired_Failures
   ! FAILURE rows on finite-EI cables, shared by the aggregate and the standalone march
-  PUBLIC :: CD_Cable_Failure_Triggers, CD_Release_Failed_Cables, CD_Cable_Release_Note
+  PUBLIC :: CD_Cable_Failure_Triggers, CD_Release_Failed_Cables, CD_Cable_Run_Notes
   PUBLIC :: CD_Classify_Dynamic_Completion
   ! Geometric output-channel helpers, exposed so the channel gate (test_driver_channels)
   ! can verify curvature/bend-moment/declination/azimuth against hand-computed geometry.
@@ -670,6 +671,9 @@ MODULE CableDyn_DeckDriver
     ! its tip side [m], outer diameter at the root side and at the tip side [m], inner diameter
     ! [m], Young's modulus [Pa] and density [kg/m^3] (rows 1-8).
     REAL(wp), ALLOCATABLE :: stf(:, :)
+    ! LIMITS (finite-EI lines): breaking load [N] and minimum bend radius [m] that the run compares
+    ! the line with; 0 = not watched
+    REAL(wp) :: limit(2) = CD_ZERO
   END TYPE
 
   TYPE :: DeckEndConnection
@@ -3947,6 +3951,13 @@ CONTAINS
     CALL CD_HFMF_Set_Section_Reference(cable, es, em)
     IF (es /= CD_HFMF_OK) THEN
       CALL fail(ErrStat, ErrMsg, 'finite-EI cable section reference failed: '//TRIM(em)); RETURN
+    END IF
+    ! LIMITS: the run compares the cable with them and changes nothing else
+    IF (ANY(ln%limit > CD_ZERO)) THEN
+      CALL CD_HFMF_Set_Limits(cable, ln%limit(1), ln%limit(2), es, em)
+      IF (es /= CD_HFMF_OK) THEN
+        CALL fail(ErrStat, ErrMsg, 'finite-EI cable limit wiring failed: '//TRIM(em)); RETURN
+      END IF
     END IF
   CONTAINS
 
@@ -14362,6 +14373,9 @@ CONTAINS
     CHARACTER(DECK_RECLEN), ALLOCATABLE :: stf_rows(:)
     INTEGER, ALLOCATABLE :: stf_lines(:)
     INTEGER :: n_stf
+    CHARACTER(DECK_RECLEN), ALLOCATABLE :: lim_rows(:)
+    INTEGER, ALLOCATABLE :: lim_lines(:)
+    INTEGER :: n_lim
     CHARACTER(DECK_RECLEN), ALLOCATABLE :: viv_rows(:)
     INTEGER, ALLOCATABLE :: viv_lines(:)
     INTEGER :: n_viv
@@ -14401,7 +14415,7 @@ CONTAINS
                           SEC_EQUIV = 10, SEC_FAILURE = 11, SEC_CONTROL = 12, SEC_SYROPE_IC = 13, &
                           SEC_ENDCONN = 14, SEC_TURBINES = 15, SEC_EXTLOADS = 16, SEC_ATTACH = 17, &
                           SEC_STIFF = 18, SEC_VIV = 19, SEC_WAKE = 20, SEC_VIVAMP = 21, SEC_VIVDIA = 22, &
-                          SEC_VIVDAMP = 23, SEC_VIVFRAME = 25, SEC_VIVSTO = 26
+                          SEC_VIVDAMP = 23, SEC_VIVFRAME = 25, SEC_VIVSTO = 26, SEC_LIMITS = 27
 
     ErrStat = 0; ErrMsg = ''
     ext_march = .FALSE.
@@ -14423,6 +14437,8 @@ CONTAINS
     n_att = 0
     ALLOCATE (stf_rows(0), stf_lines(0))
     n_stf = 0
+    ALLOCATE (lim_rows(0), lim_lines(0))
+    n_lim = 0
     ALLOCATE (viv_rows(0), viv_lines(0))
     n_viv = 0
     ALLOCATE (wake_rows(0), wake_lines(0))
@@ -14562,6 +14578,15 @@ CONTAINS
         END IF
         stf_rows(n_stf) = line(1:MIN(LEN(line), DECK_RECLEN))
         stf_lines(n_stf) = lineno
+      CASE (SEC_LIMITS)
+        IF (.NOT. has_numeric_token(line)) CYCLE
+        n_lim = n_lim + 1
+        IF (n_lim > SIZE(lim_rows)) THEN
+          lim_rows = [lim_rows, [(REPEAT(' ', DECK_RECLEN), i_ch=1, 8)]]
+          lim_lines = [lim_lines, [(0, i_ch=1, 8)]]
+        END IF
+        lim_rows(n_lim) = line(1:MIN(LEN(line), DECK_RECLEN))
+        lim_lines(n_lim) = lineno
       CASE (SEC_VIV)
         IF (.NOT. has_numeric_token(line)) CYCLE
         n_viv = n_viv + 1
@@ -14719,6 +14744,13 @@ CONTAINS
       CALL append_line_stiffener(stf_rows(i_ch), lines, ErrStat, ErrMsg)
       IF (ErrStat /= 0) THEN
         CALL add_row_context('deck', stf_lines(i_ch), stf_rows(i_ch), ErrMsg)
+        RETURN
+      END IF
+    END DO
+    DO i_ch = 1, n_lim
+      CALL apply_line_limits(lim_rows(i_ch), lines, ErrStat, ErrMsg)
+      IF (ErrStat /= 0) THEN
+        CALL add_row_context('deck', lim_lines(i_ch), lim_rows(i_ch), ErrMsg)
         RETURN
       END IF
     END DO
@@ -16456,6 +16488,8 @@ CONTAINS
       section = 25
     CASE ('VIV STOCHASTIC')
       section = 26
+    CASE ('LIMITS', 'LINE LIMITS', 'CABLE LIMITS')
+      section = 27
     CASE ('WAKE OSCILLATOR', 'WAKE OSCILLATORS', 'WAKE')
       section = 20
     CASE DEFAULT
@@ -18576,6 +18610,53 @@ CONTAINS
     grown(:, nold + 1) = [REAL(iend, wp), s0, s0 + vals(1), vals(2:6)]
     CALL MOVE_ALLOC(grown, lines(li)%stf)
   END SUBROUTINE append_line_stiffener
+
+  SUBROUTINE apply_line_limits(row, lines, ErrStat, ErrMsg)
+    !! One LIMITS row: LineID BreakingLoad MinBendRadius -- the effective tension [N] and the bend
+    !! radius [m] the run compares a finite-EI line with, 0 leaving one out as in FAILURE rows. The
+    !! limits only watch; a FAILURE row releases an end at a tension.
+    CHARACTER(*), INTENT(IN) :: row
+    TYPE(DeckLine), INTENT(INOUT) :: lines(:)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    CHARACTER(DECK_RECLEN) :: tok
+    INTEGER :: li, lid, k
+    REAL(wp) :: vals(2)
+    LOGICAL :: found, ok
+
+    ErrStat = 0; ErrMsg = ''
+    IF (count_tokens(row) /= 3) THEN
+      CALL fail(ErrStat, ErrMsg, 'LIMITS rows must be: LineID BreakingLoad MinBendRadius (0 = not watched)'); RETURN
+    END IF
+    CALL get_token(row, 1, tok, found)
+    CALL parse_int_token(tok, lid, ok)
+    IF (.NOT. ok) THEN
+      CALL fail(ErrStat, ErrMsg, 'LIMITS LineID must be an integer'); RETURN
+    END IF
+    li = find_line(lines, lid)
+    IF (li == 0) THEN
+      CALL fail(ErrStat, ErrMsg, 'LIMITS row references undefined LINE id '//TRIM(int_to_str(lid))); RETURN
+    END IF
+    DO k = 1, 2
+      CALL get_token(row, k + 1, tok, found)
+      CALL parse_real_token(tok, vals(k), ok)
+      IF (.NOT. ok) THEN
+        CALL fail(ErrStat, ErrMsg, 'LIMITS BreakingLoad and MinBendRadius must be plain numbers'); RETURN
+      END IF
+    END DO
+    IF (.NOT. ALL(IEEE_IS_FINITE(vals)) .OR. ANY(vals < CD_ZERO) .OR. ANY(vals > MAX_COEFFICIENT)) THEN
+      CALL fail(ErrStat, ErrMsg, 'LIMITS BreakingLoad and MinBendRadius must be finite, not negative and at '// &
+                'most 1e15 (0 = not watched)'); RETURN
+    END IF
+    IF (.NOT. ANY(vals > CD_ZERO)) THEN
+      CALL fail(ErrStat, ErrMsg, 'the LIMITS row of line '//TRIM(int_to_str(lid))//' gives no limit: '// &
+                'BreakingLoad and MinBendRadius are both 0'); RETURN
+    END IF
+    IF (ANY(lines(li)%limit > CD_ZERO)) THEN
+      CALL fail(ErrStat, ErrMsg, 'line '//TRIM(int_to_str(lid))//' has more than one LIMITS row'); RETURN
+    END IF
+    lines(li)%limit = vals
+  END SUBROUTINE apply_line_limits
 
   SUBROUTINE trim_end_connections(endconns, nec)
     TYPE(DeckEndConnection), ALLOCATABLE, INTENT(INOUT) :: endconns(:)
@@ -21206,6 +21287,17 @@ CONTAINS
       END IF
     END DO
 
+    ! LIMITS: the breaking load and bend radius watched on a finite-EI line
+    DO j = 1, SIZE(lines)
+      IF (.NOT. ANY(lines(j)%limit > CD_ZERO)) CYCLE
+      IF (.NOT. line_is_finite_ei(lines(j), types, sections)) THEN
+        at_line = lines(j)%deck_line
+        CALL fail(ErrStat, ErrMsg, 'LIMITS name line '//TRIM(int_to_str(lines(j)%id))// &
+                  ', which is not a finite-EI line: the limits watch the tension and bend radius of a '// &
+                  'finite-EI cable'); RETURN
+      END IF
+    END DO
+
     ! STIFFENERS: bend stiffeners sleeving the ends of a finite-EI line
     DO j = 1, SIZE(lines)
       IF (.NOT. ALLOCATED(lines(j)%stf)) CYCLE
@@ -22861,36 +22953,105 @@ CONTAINS
     END DO
   END SUBROUTINE CD_Release_Failed_Cables
 
-  SUBROUTINE CD_Cable_Release_Note(cable, line_id, note)
-    !! One line for the end of a run on a cable whose end was released: the time of each release and
-    !! the subdivision of the intervals after it, which resolve the unloading wave; blank on a
-    !! cable that released nothing.
+  SUBROUTINE CD_Cable_Run_Notes(cable, line_id, notes, n)
+    !! The lines a finite-EI cable adds to the end of a run, notes(1:n): the release of an end by a
+    !! FAILURE row and the subdivision of the intervals after it, which resolve the unloading wave,
+    !! then for each limit of its LIMITS row the first exceedance and the extreme. A cable with
+    !! neither adds none.
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: cable
     INTEGER, INTENT(IN) :: line_id
-    CHARACTER(*), INTENT(OUT) :: note
+    CHARACTER(*), INTENT(OUT) :: notes(3)
+    INTEGER, INTENT(OUT) :: n
     LOGICAL :: released(2)
-    REAL(wp) :: release_time(2)
-    INTEGER :: intervals, max_steps, k
-    CHARACTER(64) :: piece
+    REAL(wp) :: release_time(2), limit(2), record(9, 2)
+    INTEGER :: intervals, max_steps, k, es
+    CHARACTER(200) :: em
     CHARACTER(5), PARAMETER :: END_NAME(2) = ['End B', 'End A']
 
-    note = ''
+    n = 0
+    notes = ''
     CALL CD_HermiteCable_Dyn_Get_Release_Diagnostics(cable%line, released, release_time, intervals, max_steps)
-    IF (.NOT. ANY(released)) RETURN
-    WRITE (note, '(A,I0,A)') 'Release audit: line ', line_id, ' released'
-    DO k = 2, 1, -1
-      IF (.NOT. released(k)) CYCLE
-      WRITE (piece, '(A,F0.4,A)') ' '//END_NAME(k)//' at t = ', release_time(k), ' s'
-      note = TRIM(note)//TRIM(piece)//MERGE(',', ';', k == 2 .AND. released(1))
-    END DO
-    WRITE (piece, '(I0)') intervals
-    note = TRIM(note)//' '//TRIM(piece)//' nominal interval(s) subdivided to resolve the unloading wave'
-    IF (intervals > 0) THEN
-      WRITE (piece, '(A,I0,A)') ', at most ', max_steps, ' steps in one'
-      note = TRIM(note)//TRIM(piece)
+    IF (ANY(released)) THEN
+      n = 1
+      notes(1) = 'Release audit: line '//TRIM(int_to_str(line_id))//' released'
+      DO k = 2, 1, -1
+        IF (.NOT. released(k)) CYCLE
+        notes(1) = TRIM(notes(1))//' '//END_NAME(k)//' at t = '//fixed(release_time(k), 4)//' s'// &
+                   MERGE(',', ';', k == 2 .AND. released(1))
+      END DO
+      notes(1) = TRIM(notes(1))//' '//TRIM(int_to_str(intervals))// &
+                 ' nominal interval(s) subdivided to resolve the unloading wave'
+      IF (intervals > 0) notes(1) = TRIM(notes(1))//', at most '//TRIM(int_to_str(max_steps))//' steps in one'
+      notes(1) = TRIM(notes(1))//'.'
     END IF
-    note = TRIM(note)//'.'
-  END SUBROUTINE CD_Cable_Release_Note
+    CALL CD_HFMF_Get_Limits(cable, limit, record, es, em)
+    IF (es /= CD_HFMF_OK) THEN
+      n = n + 1
+      notes(n) = 'Limit monitor: line '//TRIM(int_to_str(line_id))//' could not be compared: '//TRIM(em)
+      RETURN
+    END IF
+    DO k = 1, 2
+      IF (.NOT. limit(k) > CD_ZERO) CYCLE
+      n = n + 1
+      notes(n) = 'Limit monitor: line '//TRIM(int_to_str(line_id))
+      IF (k == 1) THEN
+        notes(n) = TRIM(notes(n))//' breaking load '//fixed(limit(1), 1)//' N'
+      ELSE
+        notes(n) = TRIM(notes(n))//' minimum bend radius '//fixed(limit(2), 4)//' m'
+      END IF
+      IF (record(1, k) > 0.5_wp) THEN
+        notes(n) = TRIM(notes(n))//' EXCEEDED first'//place(record(2:5, k), k)//';'
+      ELSE
+        notes(n) = TRIM(notes(n))//' not exceeded;'
+      END IF
+      notes(n) = TRIM(notes(n))//MERGE(' largest tension', ' smallest radius', k == 1)// &
+                 place(record(6:9, k), k)//'.'
+    END DO
+
+  CONTAINS
+
+    FUNCTION place(r, which) RESULT(text)
+      !! " at t = ... s, ... m from End A (node N): value" of the record r = [time, arc, node, value]
+      REAL(wp), INTENT(IN) :: r(4)
+      INTEGER, INTENT(IN) :: which
+      CHARACTER(:), ALLOCATABLE :: text
+      text = ' at t = '//fixed(r(1), 4)//' s, '//fixed(r(2), 3)//' m from End A (node '// &
+             TRIM(int_to_str(NINT(r(3))))//'): '
+      IF (which == 1) THEN
+        text = text//fixed(r(4), 1)//' N'
+      ELSE IF (r(4) > 1.0e-9_wp) THEN
+        text = text//fixed(CD_ONE/r(4), 4)//' m'
+      ELSE
+        text = text//'straight'
+      END IF
+    END FUNCTION place
+
+    FUNCTION fixed(x, digits) RESULT(text)
+      !! x with the given decimals and a digit before the point
+      REAL(wp), INTENT(IN) :: x
+      INTEGER, INTENT(IN) :: digits
+      CHARACTER(:), ALLOCATABLE :: text
+      CHARACTER(400) :: buf
+      WRITE (buf, '(F0.'//TRIM(int_to_str(digits))//')') x
+      text = TRIM(buf)
+      IF (text(1:1) == '.') text = '0'//text
+      IF (text(1:MIN(2, LEN(text))) == '-.') text = '-0'//text(2:)
+    END FUNCTION fixed
+  END SUBROUTINE CD_Cable_Run_Notes
+
+  SUBROUTINE print_cable_run_notes(cables, lines)
+    !! The end-of-run lines (CD_Cable_Run_Notes) of cables(:), the finite-EI lines(:), on the screen.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: cables(:)
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    CHARACTER(512) :: notes(3)
+    INTEGER :: c, k, n
+    DO c = 1, SIZE(cables)
+      CALL CD_Cable_Run_Notes(cables(c), lines(c)%id, notes, n)
+      DO k = 1, n
+        WRITE (output_unit, '(A)') '  '//TRIM(notes(k))
+      END DO
+    END DO
+  END SUBROUTINE print_cable_run_notes
 
   LOGICAL FUNCTION line_bound_to_point(system, line_index, point_id) RESULT(bound)
     !! Whether either end of the model line is currently bound to the point.
@@ -25113,6 +25274,7 @@ CONTAINS
     IF (ALLOCATED(pos_units)) CALL close_dynamic_line_outputs(pos_units, ten_units, lift_units)
     IF (ALLOCATED(cpos_units)) CALL close_dynamic_line_outputs(cpos_units, cten_units, clift_units)
     IF (ALLOCATED(rod_units)) CALL close_dynamic_rod_outputs(rod_units)
+    IF (ALLOCATED(mb%cables)) CALL print_cable_run_notes(mb%cables, cab_lines)
 900 CONTINUE
     IF (ErrStat /= CD_DECKDRV_OK) converged = .FALSE.
     IF (mb%has_sys) CALL CD_End_System(mb%system, es, em)
@@ -34314,7 +34476,6 @@ CONTAINS
 
     LOGICAL :: fire(SIZE(failures))
     INTEGER :: cable_points(2, SIZE(lines))
-    CHARACTER(256) :: release_note
     INTEGER :: unit, ios, step, nstep, i, es, pidx, tensile_events, tensile_element
     INTEGER :: recovery_events, recovery_max_used
     INTEGER, ALLOCATABLE :: pos_units(:), ten_units(:), lift_units(:)
@@ -34530,9 +34691,9 @@ CONTAINS
           ' subdivided ', recovery_events, ' nominal interval(s); maximum substeps used=', &
           recovery_max_used, '.'
       END IF
-      CALL CD_Cable_Release_Note(cables(i), lines(i)%id, release_note)
-      IF (LEN_TRIM(release_note) > 0) WRITE (output_unit, '(A)') '  '//TRIM(release_note)
     END DO
+    ! also after a failed march: what was released, and the limits passed until then
+    CALL print_cable_run_notes(cables, lines)
     converged = ErrStat == CD_DECKDRV_OK
     IF (converged) CALL range_write(ranges, out_root, ErrStat, ErrMsg)
     converged = ErrStat == CD_DECKDRV_OK
