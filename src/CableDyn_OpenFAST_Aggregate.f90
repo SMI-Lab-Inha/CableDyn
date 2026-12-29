@@ -204,6 +204,7 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! imposed twist Phi_0 = Pretwist(B) - Pretwist(A) of each cable restrained in torsion: the
     ! step's imposed twist is Phi_0 - roll.
     REAL(wp), ALLOCATABLE :: mv_roll(:), mv_roll_old(:)   ! this step's and the step before's
+    REAL(wp), ALLOCATABLE :: snap_roll(:)                 ! mv_roll at the last CD_AGG_Snapshot
     REAL(wp), ALLOCATABLE :: cable_phi0(:)
     ! The deck's own prescribed motion (standalone mixed route; inactive for a coupled host).
     TYPE(CD_MotionRuntimeType) :: motion
@@ -1576,6 +1577,7 @@ CONTAINS
       !! start of their branch, then every sub-object from the pre-step snapshot.
       IF (self%has_rigid6) CALL CD_Rigid6_Unstage(self%rigid6)
       IF (self%has_rod) CALL CD_Rod_Unstage(self%rod)
+      self%mv_roll = self%mv_roll_old
       CALL undo_staged_step(self, ErrMsg)
     END SUBROUTINE rewind_step
   END SUBROUTINE CD_AGG_Step_Moving
@@ -1922,6 +1924,8 @@ CONTAINS
     ! a rewind to a state before the first step takes the start accelerations open again (new
     ! fluid fields re-solve them)
     self%snap_objects_committed = self%objects_committed
+    ! the roll of the committed step, from which a cable with a released End B counts the next
+    IF (ALLOCATED(self%mv_roll)) self%snap_roll = self%mv_roll
     ! the range graphs as of the step start: a rewind takes back the sample of the abandoned step
     IF (CD_Range_Has_Graph(self%ranges)) THEN
       IF (.NOT. ALLOCATED(self%snap_range)) ALLOCATE (self%snap_range(CD_Range_Mirror_Size(self%ranges)))
@@ -1969,6 +1973,7 @@ CONTAINS
     IF (self%has_rigid6) CALL CD_Rigid6_Restore(self%rigid6)
     IF (self%has_rod) CALL CD_Rod_Restore(self%rod)
     self%objects_committed = self%snap_objects_committed
+    IF (ALLOCATED(self%snap_roll)) self%mv_roll = self%snap_roll
     IF (ALLOCATED(self%snap_range)) THEN
       CALL CD_Range_Set_State(self%ranges, self%snap_range, es, em)
       IF (es /= CD_RANGE_OK) THEN
@@ -2709,6 +2714,7 @@ CONTAINS
     IF (ALLOCATED(self%mv_alpha)) DEALLOCATE (self%mv_alpha)
     IF (ALLOCATED(self%mv_roll)) DEALLOCATE (self%mv_roll)
     IF (ALLOCATED(self%mv_roll_old)) DEALLOCATE (self%mv_roll_old)
+    IF (ALLOCATED(self%snap_roll)) DEALLOCATE (self%snap_roll)
     IF (ALLOCATED(self%cable_phi0)) DEALLOCATE (self%cable_phi0)
     CALL CD_Motion_End(self%motion)
     CALL CD_Deck_Current_End(self%current)
