@@ -1615,6 +1615,38 @@ def test_moordyn_inertial_f_option(tmp_path, value, accepted):
 
 
 @pytest.mark.parametrize(
+    "value, accepted", [("0", True), ("0.0", True), ("30.0", False), ("-1", False)]
+)
+def test_moordyn_wavekin_rampt_option(tmp_path, value, accepted):
+    # native apply_option: MoorDyn-F's ramp of the water kinematics (OpenFAST 5.0.1) is refused
+    # by name; 0 is no ramp
+    source = (ROOT / "examples/chain_catenary_r3_100m.dat").read_text(encoding="utf-8")
+    clock = "--------------------- OUTPUTS ------------------------------------------"
+    path = tmp_path / "rampt.dat"
+    path.write_text(source.replace(clock, f"{value} WAVEKIN_RAMPT\n" + clock), encoding="utf-8")
+    if accepted:
+        DeckFile.read(path)
+    else:
+        with pytest.raises(DeckFormatError, match=r"WAVEKIN_RAMPT .*linear ramp of the waves"):
+            DeckFile.read(path)
+
+
+@pytest.mark.parametrize("flag", ["a", "pa"])
+def test_moordyn_line_acceleration_flag_is_refused(tmp_path, flag):
+    # MoorDyn-F's line output flag a (node accelerations, OpenFAST 5.0.1) is not written
+    source = (ROOT / "examples/chain_catenary_r3_100m.dat").read_text(encoding="utf-8")
+    lines = source.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith("-") and " LINES " in line)
+    row = lines[start + 3].split()
+    row[3] = flag
+    lines[start + 3] = " ".join(row) + "\n"
+    path = tmp_path / "flag.dat"
+    path.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(DeckFormatError, match=r"LINE Outputs accepts only"):
+        DeckFile.read(path)
+
+
+@pytest.mark.parametrize(
     "rod_row, message",
     [
         ("1 rod Fre 0 0 0 1 0 0 1 -", "ROD type must be"),

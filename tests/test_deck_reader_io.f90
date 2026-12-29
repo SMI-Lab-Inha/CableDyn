@@ -195,6 +195,9 @@ CONTAINS
                                                        '1 chain 410.0 0'), 'NumSegs 0', 'deck line 18: SECTION needs')
     CALL expect_bad('reader_undef.dat', replace_once(chain_deck(ANCHOR, '', 'FairTen1'), '1 2 1 -', '1 2 9 -'), &
                     'undefined POINT reference', 'deck line 14: LINE 1 references undefined POINT id 9')
+    ! MoorDyn-F's line flag a (node accelerations, OpenFAST 5.0.1) is not written
+    CALL expect_bad('reader_flag_a.dat', replace_once(chain_deck(ANCHOR, '', 'FairTen1'), '1 2 1 -', '1 2 1 pa'), &
+                    'line flag a', 'LINE Outputs "pa": supported line-output flags are p, t, r and V')
   END SUBROUTINE check_row_diagnostics
 
   SUBROUTINE check_option_rows()
@@ -216,6 +219,16 @@ CONTAINS
                     'shadowed airy row', 'positive height/period')
     CALL expect_ok('reader_friction_none.dat', chain_deck(ANCHOR, 'none frictionMu', 'FairTen1'), &
                    'frictionMu none')
+    ! MoorDyn-F's ramp of the water kinematics (OpenFAST 5.0.1): 0 is no ramp, any other value is
+    ! refused by name, also in a row that a later one overrides
+    CALL expect_ok('reader_wavekin_rampt0.dat', chain_deck(ANCHOR, '0 WAVEKIN_RAMPT', 'FairTen1'), 'WAVEKIN_RAMPT 0')
+    CALL expect_bad('reader_wavekin_rampt.dat', chain_deck(ANCHOR, '30.0 WAVEKIN_RAMPT', 'FairTen1'), &
+                    'WAVEKIN_RAMPT 30', 'OPTION WAVEKIN_RAMPT 30.0: MoorDyn-F''s linear ramp')
+    CALL expect_bad('reader_wavekin_rampt2.dat', chain_deck(ANCHOR, '5 waveKin_rampT'//LF//'0 WAVEKIN_RAMPT', &
+                                                            'FairTen1'), 'shadowed WAVEKIN_RAMPT', &
+                    'is not supported')
+    CALL expect_bad('reader_wavekin_rampt3.dat', chain_deck(ANCHOR, 'on WAVEKIN_RAMPT', 'FairTen1'), &
+                    'non-numeric WAVEKIN_RAMPT', 'WAVEKIN_RAMPT')
   END SUBROUTINE check_option_rows
 
   SUBROUTINE check_bathymetry_row_order()

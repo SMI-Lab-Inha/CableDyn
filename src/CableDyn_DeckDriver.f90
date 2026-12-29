@@ -19417,6 +19417,19 @@ CONTAINS
     CASE ('inertialf_rampt')
       ! the ramp time of MoorDyn-F's inertialF 2 (refused above): accepted without effect
       CALL rd(val, x1, ErrStat, ErrMsg)
+    CASE ('wavekin_rampt')
+      ! MoorDyn-F (OpenFAST 5.0.1): the water kinematics, currents included, are scaled by
+      ! t/WAVEKIN_RAMPT over the first WAVEKIN_RAMPT seconds, after an initial condition in still
+      ! water. CableDyn's static start already stands in the steady current, so that ramp would
+      ! take the current away at t = 0: only 0 (no ramp) is accepted.
+      CALL rd(val, x1, ErrStat, ErrMsg)
+      IF (ErrStat /= 0) RETURN
+      IF (ABS(x1) > CD_ZERO) THEN
+        CALL fail(ErrStat, ErrMsg, 'OPTION WAVEKIN_RAMPT '//TRIM(val)//': MoorDyn-F''s linear ramp of the '// &
+                  'waves and currents is not supported: CableDyn''s static start already carries the steady '// &
+                  'current. Use 0 or remove the row; rampTime ramps the waves of a standalone deck')
+        RETURN
+      END IF
     CASE ('dtout')
       ! Stock MoorDyn output-file cadence; CableDyn's output cadence is governed by
       ! the caller (driver print interval / OpenFAST glue), not the deck.
@@ -19626,7 +19639,7 @@ CONTAINS
     CASE ('rhoinf', 'rho_inf')
       rule = 'unit'
     CASE ('kbot', 'kb', 'cbot', 'cb', 'dtic', 'tmaxic', 'cdscaleic', 'threshic', 'writelog', 'dtout', 'inertialf', &
-          'inertialf_rampt')
+          'inertialf_rampt', 'wavekin_rampt')
       rule = 'finite'
     CASE DEFAULT
       RETURN
