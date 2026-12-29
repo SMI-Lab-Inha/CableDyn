@@ -1555,7 +1555,7 @@ FailID  Point  Line(s)  FailTime  FailTen
 | `Point` | the point the lines detach from: `P<n>` or a positive integer id. Rod ends (`R<n>A`/`R<n>B`) are rejected |
 | `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point` |
 | `FailTime` | trigger time [s]; `0` disables the time trigger |
-| `FailTen` | trigger tension [N] at the attached line end; `0` disables the tension trigger |
+| `FailTen` | trigger tension [N] at the attached line end, compared with the line's `FairTen<L>` or `AnchTen<L>` there; `0` disables the tension trigger |
 
 At least one of `FailTime > 0` or `FailTen > 0` is required; both must be finite. At each
 committed step an unfailed row fires when `t >= FailTime` (if positive) or when the attached-end

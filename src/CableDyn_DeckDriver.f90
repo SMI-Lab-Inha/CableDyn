@@ -22589,8 +22589,10 @@ CONTAINS
   SUBROUTINE check_and_fire_failures(system, lines, points, failures, t, ErrStat, ErrMsg)
     !! Evaluate every unfailed FAILURE row at a committed march step and fire the
     !! MoorDyn trigger: t >= FailTime (when > 0) OR the attachment-end tension of
-    !! ANY listed line >= FailTen (when > 0). Firing detaches the listed line ends
-    !! onto the row's pre-allocated reserve Free point (id = max deck point id +
+    !! ANY listed line >= FailTen (when > 0). That tension is the force of the line on its
+    !! point, the FairTen/AnchTen channel value; the end segment's tension differs from it
+    !! by the load on half an element and would fire late or, near a peak, not at all. Firing
+    !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max deck point id +
     !! row index, the init rule).
     TYPE(CD_SystemType), INTENT(INOUT) :: system
     TYPE(DeckLine), INTENT(IN) :: lines(:)
@@ -22600,10 +22602,9 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
 
-    INTEGER :: k, j, li, ne, es, maxid, i
+    INTEGER :: k, j, li, es, maxid, i
     INTEGER, ALLOCATABLE :: model_lines(:)
-    REAL(wp), ALLOCATABLE :: tension(:)
-    REAL(wp) :: ten_end
+    REAL(wp) :: ten_end, f_first(3), f_last(3)
     LOGICAL :: fire
     CHARACTER(1024) :: em
 
@@ -22626,26 +22627,16 @@ CONTAINS
           ! reads as this row's attachment: skip it (MoorDyn ignores duplicate
           ! failure configurations).
           IF (.NOT. line_bound_to_point(system, li, failures(k)%point_id)) CYCLE
-          ne = CD_System_Line_NElem(system, li, es, em)
-          IF (es /= CD_SYSTEM_OK) THEN
-            CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension probe (element count): '//TRIM(em)); RETURN
-          END IF
-          ! Re-sized per listed line: rows may list several lines with different meshes.
-          IF (ALLOCATED(tension)) THEN
-            IF (SIZE(tension) /= ne) DEALLOCATE (tension)
-          END IF
-          IF (.NOT. ALLOCATED(tension)) ALLOCATE (tension(ne))
-          CALL CD_Get_System_Line_Tension(system, li, tension, es, em)
-          IF (es /= CD_SYSTEM_OK) THEN
+          CALL CD_Get_Model_EndForces(system%lines(li), f_first, f_last, es, em)
+          IF (es /= CD_MODEL_OK) THEN
             CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension probe: '//TRIM(em)); RETURN
           END IF
-          ! Attachment end: deck nodeB binds the line's END_A (first node, element
-          ! 1); deck nodeA binds END_B (last node, element ne) -- the init_deck
-          ! binding convention.
+          ! Attachment end: deck nodeB binds the line's END_A (first node); deck nodeA binds
+          ! END_B (last node) -- the init_deck binding convention.
           IF (lines(li)%nodeB == failures(k)%point_id) THEN
-            ten_end = tension(1)
+            ten_end = NORM2(f_first)
           ELSE
-            ten_end = tension(ne)
+            ten_end = NORM2(f_last)
           END IF
           IF (ten_end >= failures(k)%fail_ten) THEN
             fire = .TRUE.

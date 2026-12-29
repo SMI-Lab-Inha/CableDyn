@@ -18,6 +18,13 @@ All notable changes to CableDyn are recorded in this file. The format follows
   beyond its length by a drifting platform was never stopped.
 - Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: a chain breaks beside a power cable.
 
+### Fixed
+
+- The `FailTen` trigger of a `FAILURE` row compares the end force of the line, the `FairTen` or
+  `AnchTen` channel, as MoorDyn does. It read the tension of the end segment, which misses the load
+  on half an element: on a chain a row fired late, or not at all when the peak was close to
+  `FailTen`.
+
 ## [0.5.2] - 2026-12-29
 
 ### Changed
