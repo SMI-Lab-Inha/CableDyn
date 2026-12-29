@@ -4020,7 +4020,7 @@ leaves their equations unchanged.
 **A released cable end.** A row that lists a finite-EI cable frees that end's node, :math:`\mathbf r`
 and :math:`\mathbf r'`: the prescribed motion, the ``Rigid`` or elastic end connection and the
 torsional restraint are taken off, the natural boundary conditions of the element (no force, no
-moment) remain, and with nodal twist the end's angle becomes free (:ref:`theory-free-end`). The mesh,
+moment) remain, and with nodal twist the end's angle becomes free (:ref:`a free end <theory-free-end>`). The mesh,
 the attachments and the stiffened elements are unchanged. Position and velocity are continuous across the release;
 the accelerations are solved again from the equations of motion with the end free, so that the first
 step starts from the load the end has lost.
