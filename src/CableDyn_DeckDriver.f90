@@ -9032,13 +9032,10 @@ CONTAINS
       IF (nturb > 0) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE on a FAST.Farm deck is not supported'); RETURN
       END IF
-      DO i = 1, SIZE(fails)
-        IF (fails(i)%break_line == 0) CYCLE
-        IF (.NOT. is_fin(deck_line_model_index(lines, fails(i)%break_line))) CYCLE
-        CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE '//TRIM(int_to_str(fails(i)%fail_id))// &
-                  ' breaks line '//TRIM(int_to_str(fails(i)%break_line))//' at an arc length, a finite-EI cable: '// &
-                  'a cable can be released at its ends only'); RETURN
-      END DO
+      CALL refuse_cable_breaks(fails, types, lines, sections, ErrStat, ErrMsg)
+      IF (ErrStat /= CD_DECKDRV_OK) THEN
+        ErrMsg = 'CD_Init_Deck_Aggregate: '//TRIM(ErrMsg); RETURN
+      END IF
       CALL split_failure_rows(fails, lines, is_fin, sys_fails)
     END IF
 
@@ -10376,8 +10373,9 @@ CONTAINS
     END IF
     ! A FAILURE deck is inherently dynamic (the trigger fires at a committed march
     ! step). A deck of EI = 0 lines runs on the point-system object graph -- the only path with
-    ! the reserve-point detach machinery and the line breaks -- and a deck of finite-EI cables on their own march,
-    ! which releases the end within the cable. Every other branch fails closed by name.
+    ! the reserve-point detach machinery and the line breaks -- and a deck of finite-EI cables on
+    ! their own march, which releases the end within the cable. Every other branch fails closed
+    ! by name.
     IF (SIZE(fails) > 0) THEN
       IF (.NOT. (opts%has_dtm .AND. opts%has_tmax)) THEN
         CALL fail(ErrStat, ErrMsg, 'FAILURE requires a dynamic deck (dtM and TMax)'//STATIC_CHECK_HINT); RETURN
@@ -10388,6 +10386,8 @@ CONTAINS
         CALL fail(ErrStat, ErrMsg, 'FAILURE is not supported on a deck with finite-EI lines beside bodies, '// &
                   'rods or Free/Connect points'); RETURN
       END IF
+      CALL refuse_cable_breaks(fails, types, lines, sections, ErrStat, ErrMsg)
+      IF (ErrStat /= CD_DECKDRV_OK) RETURN
     ELSE IF (SIZE(fails) > 0) THEN
       IF (SIZE(rods) > 0) THEN
         CALL fail(ErrStat, ErrMsg, 'FAILURE is not supported on ROD decks'); RETURN
@@ -22906,8 +22906,8 @@ CONTAINS
     !! point, the FairTen/AnchTen channel value; the end segment's tension differs from it
     !! by the load on half an element and would fire late or, near a peak, not at all. Firing
     !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max
-    !! deck point id + row index, the init rule). A row at an arc length probes the tension of the element it breaks and
-    !! cuts it (fire_line_break).
+    !! deck point id + row index, the init rule). A row at an arc length probes the tension of
+    !! the element it breaks and cuts it (fire_line_break).
     TYPE(CD_SystemType), INTENT(INOUT) :: system
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     TYPE(DeckPoint), INTENT(IN) :: points(:)
@@ -23004,6 +23004,26 @@ CONTAINS
       failures(k)%announced_t = t
     END DO
   END SUBROUTINE check_and_fire_failures
+
+  SUBROUTINE refuse_cable_breaks(failures, types, lines, sections, ErrStat, ErrMsg)
+    !! Refuse a FAILURE row that breaks a finite-EI cable at an arc length: only its ends let go.
+    TYPE(DeckFailure), INTENT(IN) :: failures(:)
+    TYPE(DeckLineType), INTENT(IN) :: types(:)
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(DeckSection), INTENT(IN) :: sections(:)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: k
+    ErrStat = CD_DECKDRV_OK
+    ErrMsg = ''
+    DO k = 1, SIZE(failures)
+      IF (failures(k)%break_line == 0) CYCLE
+      IF (.NOT. line_is_finite_ei(lines(find_line(lines, failures(k)%break_line)), types, sections)) CYCLE
+      CALL fail(ErrStat, ErrMsg, 'FAILURE '//TRIM(int_to_str(failures(k)%fail_id))//' breaks line '// &
+                TRIM(int_to_str(failures(k)%break_line))//' at an arc length, a finite-EI cable: a cable can '// &
+                'be released at its ends only'); RETURN
+    END DO
+  END SUBROUTINE refuse_cable_breaks
 
   SUBROUTINE split_failure_rows(failures, lines, is_fin, sys_failures)
     !! The FAILURE rows as the EI = 0 system sees them: the same rows with the finite-EI cables

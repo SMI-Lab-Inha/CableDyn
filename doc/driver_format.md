@@ -492,7 +492,7 @@ row. On this route:
   field;
 - a finite-EI cable cannot share a coupled deck with Rigid6 bodies, rods, or `Connect`/`Free`
   points;
-- FAILURE rows detach `EI = 0` lines and release the ends of finite-EI cables (see
+- FAILURE rows detach or break `EI = 0` lines and release the ends of finite-EI cables (see
   [FAILURE](#failure-optional)). CONTROL rows may name
   finite-EI cables (see [CONTROL](#control-optional-openfast-line-control));
 - `Coupled`/`Vessel` rods are platform-borne and need no `motionFile`: each is a node of the
@@ -1582,30 +1582,33 @@ Limit monitor: line 4 minimum bend radius 2.5000 m not exceeded; smallest radius
 
 A FAILURE row detaches line ends from a point during a dynamic run, with MoorDyn's trigger rules:
 an `EI = 0` line that breaks at its fairlead, or a finite-EI cable that parts there or whose
-connection lets go.
+connection lets go. A row can also break one `EI = 0` line at an arc length.
 
 ```text
 --------------------- FAILURE ------------------------------------------
 FailID  Point  Line(s)  FailTime  FailTen
 (-)     (-)    (-)      (s)       (N)
 1       P3     1,2      0         2.5e6
+2       L4@250 4        600       0
 ```
 
 | Column | Meaning |
 |--------|---------|
 | `FailID` | integer; rows are numbered 1, 2, 3, … in order |
-| `Point` | the point the lines detach from: `P<n>` or a positive integer id. Rod ends (`R<n>A`/`R<n>B`) are rejected |
-| `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point` |
+| `Point` | the point the lines detach from: `P<n>` or a positive integer id. Or `L<line>@<s>`, a break inside a line: `s` is the unstretched arc length [m] from End A. Rod ends (`R<n>A`/`R<n>B`) are rejected |
+| `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point`. For `L<line>@<s>` the id of that line alone |
 | `FailTime` | trigger time [s]; `0` (or a negative value) disables the time trigger |
-| `FailTen` | trigger tension [N] at the attached line end; `0` (or a negative value) disables the tension trigger. It is compared with the line's `FairTen<L>` or `AnchTen<L>` there, for a cable only while the end pulls on its point (the two channels give a magnitude) |
+| `FailTen` | trigger tension [N] at the attached line end; `0` (or a negative value) disables the tension trigger. It is compared with the line's `FairTen<L>` or `AnchTen<L>` there, for a cable only while the end pulls on its point (the two channels give a magnitude). For `L<line>@<s>` it is the tension of the segment that breaks |
 
 At least one of `FailTime > 0` or `FailTen > 0` is required; both must be finite. At each
 committed step an unfailed row fires when `t >= FailTime` (if positive) or when the attached-end
 tension of any listed line reaches `FailTen` (if positive). Firing moves the listed `EI = 0`
 line ends onto a new free point with id = largest deck point id + row number, releases the listed
 cable ends (below), and prints `CableDyn: FAILURE <id> triggered at t = ...`. A row whose lines were
-already detached by an earlier row has no effect. A row may list lines and cables together. At the end of a completed run a
-row that never fired is reported with `CableDyn: FAILURE <id> did not trigger during the run`.
+already detached by an earlier row has no effect. A row may list lines and cables together. Several
+rows may fire at one step, and a line may break in several places and at its ends. At the end of a
+completed run a row that never fired is reported with `CableDyn: FAILURE <id> did not trigger during
+the run`.
 
 After the break nothing holds the released end: its load leaves the point at once (`Point<P>F`), and
 the end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), its end-node tension
@@ -1617,6 +1620,26 @@ use these peaks. Give each line its own row if the lines come free separately.
 Where the free end comes to rest on the seabed depends on `dtM` and the mesh (tens of metres for an
 850 m chain), so do not read a clearance from one run. A stiff, taut rope that snaps back needs a
 smaller `dtM` than the intact line; compare two steps.
+
+**A break inside a line** (`L<line>@<s>`) leaves two pieces: one hangs on the point of End A, the
+other holds on to the point of End B, and each has a free end at the break.
+
+- The segment that holds `s` breaks, at its middle; an `s` on a node takes the segment on the End B
+  side. An initialisation note gives the two nodes and the arc length of the break. Refine
+  `NumSegs` to place it more closely. Two rows in the same segment are one break.
+- Rejected by name: an `s` at an end or beyond the length (a break at an end is a row at the point
+  of that end), an `s` in the first or last segment (a CONTROL row acts there), a line of fewer than
+  three segments, two rows in neighbouring segments, and a finite-EI cable.
+- Each new end carries half of the mass, weight, drag, buoyancy and added mass of the broken segment,
+  so the two pieces together keep the mass and weight of the line. The free ends are nodes of the
+  line and are solved with it: the break needs no smaller `dtM`.
+- The line keeps its nodes, so every channel stays defined. `FairTen<L>` is the end force of the
+  End A piece and `AnchTen<L>` that of the End B piece. `Ten<L>N<J>` is zero at the two nodes beside
+  the break, and so is the tension of the broken segment in the line file. The angles and the
+  curvature at those two nodes are the ones of their own piece. The `TDP<L>` channels follow the piece
+  whose end lies on the seabed, normally the one on the anchor: a hanging piece that also touches the
+  seabed is not in them, and `TDP<L>s` counts the broken segment with its unstretched length.
+  `L<L>N<J>P` are the positions of the nodes, the free ends included.
 
 FAILURE rows are used by these routes: the standalone EI = 0 dynamic point-system run, the
 standalone Rigid6 body run (`EI = 0` lines), the standalone run of finite-EI lines, the mixed
@@ -1660,7 +1683,7 @@ FAILURE decks with both kinds of line, in OpenFAST and in the mixed standalone r
 
 - The cables may stand anywhere in the LINES rows, and line and point ids may have gaps.
 - Lines that share the fairlead with the broken one stay attached, unless the row lists them too.
-- A cable not listed in a row does not break. When the platform drifts beyond the reach of the cable,
+- A cable cannot break at an arc length, only let go at an end. A cable not listed in a row does neither. When the platform drifts beyond the reach of the cable,
   the cable becomes taut and holds the platform like a mooring line. Give it a row with `FailTen`, or
   watch its breaking load with [LIMITS](#limits-optional-finite-ei-lines). An element stretched
   beyond `maxStrain` stops the run.

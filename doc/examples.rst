@@ -322,7 +322,8 @@ Line failure (accidental limit state)
 -------------------------------------
 
 A ``FAILURE`` row detaches a line from its fairlead mid-run, by time or by tension; the
-examples ``README.md`` reports the transient on the remaining lines.
+examples ``README.md`` reports the transient on the remaining lines. With ``L<line>@<s>`` in the
+``Point`` field the line breaks at the arc length ``s`` instead (:doc:`driver_format`, FAILURE).
 
 .. list-table::
    :header-rows: 1

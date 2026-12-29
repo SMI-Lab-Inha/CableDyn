@@ -124,6 +124,10 @@ the first time its fairlead tension reaches that value instead. `FAILURE` breaks
 decks without Rigid6 bodies or FAST.Farm turbines. `frictionMu` holds the intact and the broken lines
 on the seabed.
 
+To break the line inside instead, for example 160 m along it from the fairlead, write
+`1 L1@160 1 100.0 0`: the upper piece keeps hanging on the platform and the lower one stays on the
+anchor. The seabed friction may then stay on.
+
 The channels to read for an ALS check:
 
 - `<root>.CD.out`: `FairTen<L>` and `AnchTen<L>` of the intact lines give the tension transient

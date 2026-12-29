@@ -581,7 +581,7 @@ without an auxiliary process:
   turbines, otherwise initialisation fails.
 * **Line failures** detach a line end on a time or tension trigger and replay correctly after a
   restart. Verify the trigger and the post-failure topology in a dedicated case first. ``EI = 0``
-  lines break at their fairlead, and a finite-EI cable lets go of its hang-off or of its seabed end
+  lines break at an end or at an arc length, and a finite-EI cable lets go of its hang-off or of its seabed end
   when a row lists it: the end then moves freely and the platform gets no load from it. A cable
   without a row carries any tension the drifting platform gives it; a ``LIMITS`` row makes the run
   report when that passes its breaking load. ``frictionMu`` acts on the intact and the broken lines
