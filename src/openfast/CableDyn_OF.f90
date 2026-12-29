@@ -1010,6 +1010,13 @@ CONTAINS
             END IF
          END DO
       END IF
+      IF (InitInp%Linearize .AND. CD_AGG_NFailures( Inst(id)%agg ) > 0) THEN
+         CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: formal OpenFAST linearization '// &
+                          'of a deck with a FAILURE section is not supported (the reserve points of its '// &
+                          'line ends are not linearization states); remove the section to linearize.', &
+                          ErrStat, ErrMsg, RoutineName )
+         RETURN
+      END IF
       IF (InitInp%Linearize .AND. CD_AGG_NDynamicPoints( Inst(id)%agg ) > 0) THEN
          CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: formal OpenFAST linearization '// &
                           'with Free or Connect points is not supported; their states are not '// &

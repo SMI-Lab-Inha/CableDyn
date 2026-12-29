@@ -709,7 +709,7 @@ start at ``t = 0``.
 
 Initialisation fails with a named message for Free and Connect points, Point3 buoys, Rigid6 bodies
 and rods, a line with VIV (``Cl > 0``: it oscillates about a lock-in cycle, not an equilibrium), a
-``CONTROL`` section, a cable with a ``Rigid`` end connection, and FAST.Farm. Their states are not
+``CONTROL`` or ``FAILURE`` section, a cable with a ``Rigid`` end connection, and FAST.Farm. Their states are not
 linearisation states. Time-domain runs support all of them.
 
 Performance
