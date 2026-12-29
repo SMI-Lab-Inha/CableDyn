@@ -359,7 +359,7 @@ MODULE CableDyn
    INTEGER(IntKi), SAVE :: g_serial = 0   ! monotonic generation counter (Init/rebuild mints)
 
    PUBLIC :: CD_Init
-   PUBLIC :: CD_NWK_From_WaveField, CD_WaveField_Sample_Point
+   PUBLIC :: CD_NWK_From_WaveField, CD_WaveField_Sample_Point, CD_WaveField_Bottom_Level_Empty
    PUBLIC :: CD_UpdateStates
    PUBLIC :: CD_CalcOutput
    PUBLIC :: CD_CalcContStateDeriv
@@ -1134,6 +1134,14 @@ CONTAINS
              InitInp%WaveField%WaveMod /= WaveMod_None) &
             CALL WrScr( '    CableDyn: the line wave kinematics are interpolated on the SeaState grid (WaterKin '// &
                         'SEASTATE_GRID; SEASTATE_SPECTRAL evaluates them at the nodes).' )
+         IF (host_seastate .AND. .NOT. Inst(id)%nwk_on .AND. &
+             CD_WaveField_Bottom_Level_Empty( REAL(InitInp%WaveField%EffWtrDpth, wp), &
+                                              REAL(InitInp%WaveField%GridDepth, wp) )) &
+            CALL WrScr( '   WARNING: SeaState keeps its grid levels in single precision, in which the water depth '// &
+                        TRIM(Num2LStr(InitInp%WaveField%EffWtrDpth))//' m is rounded up: it takes its lowest level to '// &
+                        'be below the seabed and stores no waves or current there, so the fluid velocity falls to '// &
+                        'zero over the last grid cell. Use WaterKin SEASTATE_SPECTRAL, or a depth that single '// &
+                        'precision holds exactly (a multiple of 0.125 m).' )
          ! Seed the held fields at t = 0 (the static-IC positions): with supercycling
          ! (nsuper > 1) the first mooring advance happens only at the END of the first
          ! interval, and every CalcOutput before it would otherwise serve loads from the
@@ -3021,6 +3029,15 @@ CONTAINS
       REAL(ReKi) :: pos(3)
       pos = REAL(CD_WaveGrid_Sample_Point( x, REAL(wf%EffWtrDpth, wp) ), ReKi)
    END FUNCTION CD_WaveField_Sample_Point
+
+   PURE LOGICAL FUNCTION CD_WaveField_Bottom_Level_Empty( depth, grid_depth ) RESULT(empty)
+      !! Whether SeaState's lowest grid level lies below its seabed by round-off. The levels are
+      !! single precision while the water depth has OpenFAST's real kind, and Waves_Init and
+      !! Current_Init leave a level with z < -EffWtrDpth at zero. In a double-precision build this
+      !! happens to a grid that reaches the seabed when the depth is rounded up (30.1 m).
+      REAL(wp), INTENT(IN) :: depth, grid_depth
+      empty = grid_depth >= depth*(1.0_wp - 1.0E-6_wp) .AND. REAL(REAL(depth, SiKi), wp) > depth
+   END FUNCTION CD_WaveField_Bottom_Level_Empty
 
    SUBROUTINE CD_NWK_From_WaveField( wf, g, tol, f, ErrStat, ErrMsg )
       !! Build the node-wise field (CableDyn_WaveNodewise) from SeaState's first-order wave
