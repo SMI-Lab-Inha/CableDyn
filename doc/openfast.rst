@@ -14,7 +14,7 @@ CableDyn is statically linked into the CableDyn-enabled ``openfast.exe`` (OpenFA
 There is no DLL to copy and no second process: OpenFAST calls the module in memory and exchanges
 platform motion, line loads, SeaState fields, checkpoints, and linearisation data through its
 normal glue code. `Moving from OpenFAST v5.0.0`_ lists what to check in a case written for
-CableDyn 0.5.1 or earlier. A stock OpenFAST executable does **not** recognise
+release 0.5.1 or earlier. A stock OpenFAST executable does **not** recognise
 ``CompMooring = 5``; use the executable from the CableDyn release or build the integration from ``integration/openfast/``
 (:doc:`coupling`). Stock MoorDyn (``CompMooring = 3``) remains available in the same binary.
 
@@ -393,7 +393,7 @@ Run and confirm
 
 Before trusting a run, confirm in the console:
 
-#. ``Running CableDyn (v0.5.1, ...)`` and ``Parsing CableDyn input file: <deck>``;
+#. ``Running CableDyn (v0.5.2, ...)`` and ``Parsing CableDyn input file: <deck>``;
 #. the ``dtM`` line and the model inventory (``Created CableDyn model: ... line object(s)``);
 #. for every line, the converged fairlead effective tension, force vector, inclination,
    declination, and azimuth at the static equilibrium — printed unconditionally, whether or not
@@ -740,7 +740,7 @@ Common mistakes
 Moving from OpenFAST v5.0.0
 ---------------------------
 
-CableDyn 0.5.1 and earlier were built on OpenFAST v5.0.0. The ``.fst`` format and the formats of the
+Releases up to 0.5.1 were built on OpenFAST v5.0.0. The ``.fst`` format and the formats of the
 MoorDyn and CableDyn decks are the same in v5.0.1, and the turbine files the examples take from
 ``r-test`` have not changed. Check these points in an existing case:
 
