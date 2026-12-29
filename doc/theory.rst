@@ -1241,8 +1241,8 @@ The seed decides which response the line settles on where two lock-in branches c
 taut line of the ``viv_lockin`` test, between about 0.21 and 0.33 m/s, a line locked in its first
 mode at 0.18 m/s stays there as the current rises, while one coming down from 0.30 m/s stays in
 its second mode, and a start from rest with the spread seed settles in the second mode, as
-MoorDyn-C does. MoorDyn-F (v2.3.8, OpenFAST v5.0.0) sets the same seed but does not copy it into
-the state vector it integrates, so its phases start at zero at every node: a uniform lift that
+MoorDyn-C does. MoorDyn-F (v2.3.8, OpenFAST v5.0.0 and v5.0.1) sets the same seed but does not
+copy it into the state vector it integrates, so its phases start at zero at every node: a uniform lift that
 excites the symmetric modes only, after which the line stays in its first mode. ``zero
 VIVphaseSeed`` starts every phase at zero, and reproduces that start (:doc:`options`).
 
@@ -3772,15 +3772,15 @@ The node receives
 and no moment, :math:`m_a` the body's translational added mass, with the angular acceleration
 solved again for the current node acceleration as for the rod. This is MoorDyn-F's coupled pinned
 body with ``inertialF 1`` (its default ``inertialF 0`` leaves the inertia out of the coupled
-force; CableDyn always includes it) but for three modelling differences, where CableDyn keeps the
-consistent form: MoorDyn-F's centripetal force :math:`-\mathbf{M}_{(1:3,1:3)}\,\boldsymbol{\omega}\times(\boldsymbol{\omega}\times\mathbf{c})`
-takes its translational mass block, with the added mass :math:`\rho V C_a` and the attached
-points' masses, at the centre of gravity, where CableDyn takes the structural mass there and the
-added mass and line ends at their own points; MoorDyn-F applies the full buoyancy
-:math:`\rho g V` at any elevation, CableDyn the wetted one (``bodyWetting moordyn`` restores
-MoorDyn's); and the attached ``EI = 0`` lines carry their consistent end-node inertia
+force; CableDyn always includes it) but for two modelling differences: MoorDyn-F applies the full
+buoyancy :math:`\rho g V` at any elevation, CableDyn the wetted one (``bodyWetting moordyn``
+restores MoorDyn's); and the attached ``EI = 0`` lines carry their consistent end-node inertia
 (:math:`m l/3` of the end element, less with the interior following in a step) against
-MoorDyn-F's lumped :math:`m l/2`. The aggregate solves the start accelerations of its bodies and
+MoorDyn-F's lumped :math:`m l/2`. The centripetal force is the same since OpenFAST v5.0.1: the
+structural mass acts at the centre of gravity, the added mass and the line ends at their own
+points. MoorDyn-F in v5.0.0 took its whole translational mass block
+:math:`\mathbf{M}_{(1:3,1:3)}`, with the added mass :math:`\rho V C_a` and the attached points'
+masses, at the centre of gravity. The aggregate solves the start accelerations of its bodies and
 rods at initialisation and, before the first step, at a committed transfer of the step-start
 kinematics and at new host fluid fields (with the line interior accelerations in those fields), so
 the first step starts from the accelerations in the host's field and the state mirror the OpenFAST

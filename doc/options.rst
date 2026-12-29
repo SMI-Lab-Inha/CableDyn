@@ -751,8 +751,8 @@ Ambient fluid and prescribed motion
      - ``spread``
      - the initial phases of the VIV synchronisation model (:ref:`theory-viv`): ``spread`` starts
        node ``i`` from the deck's End A at ``2 pi i/N``, as MoorDyn-C; ``zero`` starts every node
-       at zero, where MoorDyn-F in OpenFAST v5.0.0 starts (it does not carry its seed into its
-       state). Where two lock-in branches coexist, the seed selects the one a run settles on
+       at zero, where MoorDyn-F in OpenFAST v5.0.0 and v5.0.1 starts (it does not carry its seed
+       into its state). Where two lock-in branches coexist, the seed selects the one a run settles on
      - lines with a LINE TYPES ``Cl > 0``, on every route
      - ``zero VIVphaseSeed``
    * - ``motionFile``
@@ -877,6 +877,11 @@ These names exist so a migrated MoorDyn deck fails less often at the syntax boun
        their coupled loads, as MoorDyn-F's ``inertialF 1``. ``0`` (MoorDyn-F's default, no
        inertia) and ``2`` (the inertia ramped in) are rejected by name. ``inertialF_rampT``, the
        ramp time of ``inertialF 2``, is parsed strictly and ignored.
+   * - ``WAVEKIN_RAMPT``
+     - plain number
+     - ``0`` is accepted without effect. MoorDyn-F's linear ramp of the wave kinematics (OpenFAST
+       v5.0.1) is not provided and any other value is rejected by name; ``rampTime`` ramps the
+       waves of a standalone deck.
    * - ``dtOut``
      - plain number
      - Parsed strictly and ignored. Standalone output follows ``dtM``; coupled ``.CD.out``

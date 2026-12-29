@@ -1,8 +1,8 @@
 diff --git a/modules/openfast-library/src/FAST_Mapping.f90 b/modules/openfast-library/src/FAST_Mapping.f90
-index a150e6f06..8d0ed86e4 100644
+index b1b5a386b..b63ee2130 100644
 --- a/modules/openfast-library/src/FAST_Mapping.f90
 +++ b/modules/openfast-library/src/FAST_Mapping.f90
-@@ -58,6 +58,7 @@ character(24), parameter   :: Custom_ED_to_ExtLd = 'ED -> ExtLd', &
+@@ -59,6 +59,7 @@ character(24), parameter   :: Custom_ED_to_ExtLd = 'ED -> ExtLd', &
                                Custom_SrvD_to_SED = 'SrvD -> SED', &
                                Custom_SrvD_to_SD = 'SrvD -> SD', &
                                Custom_SrvD_to_MD = 'SrvD -> MD', &
@@ -10,7 +10,7 @@ index a150e6f06..8d0ed86e4 100644
                                Custom_AD_to_ExtInfw = 'AD -> ExtInfw', &
                                Custom_ED_Tower_Damping = 'ED Tower Damping', &
                                Custom_ED_Blade_Damping = 'ED Blade Damping', &
-@@ -114,6 +115,8 @@ subroutine FAST_InputMeshPointer(ModData, Turbine, MeshLoc, Mesh, iInput, ErrSta
+@@ -115,6 +116,8 @@ subroutine FAST_InputMeshPointer(ModData, Turbine, MeshLoc, Mesh, iInput, ErrSta
        Mesh => MAP_InputMeshPointer(Turbine%MAP%Input(iInput), MeshLoc)
     case (Module_MD)
        Mesh => MD_InputMeshPointer(Turbine%MD%Input(iInput), MeshLoc)
@@ -19,7 +19,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        Mesh => Orca_InputMeshPointer(Turbine%Orca%Input(iInput), MeshLoc)
     case (Module_SD)
-@@ -185,6 +188,8 @@ subroutine FAST_OutputMeshPointer(ModData, Turbine, MeshLoc, Mesh, ErrStat, ErrM
+@@ -186,6 +189,8 @@ subroutine FAST_OutputMeshPointer(ModData, Turbine, MeshLoc, Mesh, ErrStat, ErrM
        Mesh => MAP_OutputMeshPointer(Turbine%MAP%y, MeshLoc)
     case (Module_MD)
        Mesh => MD_OutputMeshPointer(Turbine%MD%y, MeshLoc)
@@ -28,7 +28,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        Mesh => Orca_OutputMeshPointer(Turbine%Orca%y, MeshLoc)
     case (Module_SD)
-@@ -283,6 +288,8 @@ function FAST_InputFieldName(ModData, DL) result(Name)
+@@ -284,6 +289,8 @@ function FAST_InputFieldName(ModData, DL) result(Name)
        Name = trim(ModData%Abbr)//"%"//MAP_InputFieldName(DL)
     case (Module_MD)
        Name = trim(ModData%Abbr)//"%"//MD_InputFieldName(DL)
@@ -37,7 +37,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        Name = trim(ModData%Abbr)//"%"//Orca_InputFieldName(DL)
     case (Module_SD)
-@@ -346,6 +353,8 @@ function FAST_OutputFieldName(ModData, DL) result(Name)
+@@ -347,6 +354,8 @@ function FAST_OutputFieldName(ModData, DL) result(Name)
        Name = trim(ModData%Abbr)//"%"//MAP_OutputFieldName(DL)
     case (Module_MD)
        Name = trim(ModData%Abbr)//"%"//MD_OutputFieldName(DL)
@@ -46,7 +46,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        Name = trim(ModData%Abbr)//"%"//Orca_OutputFieldName(DL)
     case (Module_SD)
-@@ -488,6 +497,8 @@ subroutine FAST_InitMappings(Mappings, Mods, Turbine, ErrStat, ErrMsg)
+@@ -489,6 +498,8 @@ subroutine FAST_InitMappings(Mappings, Mods, Turbine, ErrStat, ErrMsg)
              call InitMappings_MAP(MappingsTmp, Mods(iModSrc), Mods(iModDst), Turbine, ErrStat2, ErrMsg2)
           case (Module_MD)
              call InitMappings_MD(MappingsTmp, Mods(iModSrc), Mods(iModDst), Turbine, ErrStat2, ErrMsg2)
@@ -55,7 +55,7 @@ index a150e6f06..8d0ed86e4 100644
           case (Module_Orca)
              call InitMappings_Orca(MappingsTmp, Mods(iModSrc), Mods(iModDst), Turbine, ErrStat2, ErrMsg2)
           case (Module_SD)
-@@ -1164,6 +1175,18 @@ subroutine InitMappings_ED(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrMsg)
+@@ -1165,6 +1176,18 @@ subroutine InitMappings_ED(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrMsg)
                         ErrStat=ErrStat2, ErrMsg=ErrMsg2)
        if (Failed()) return
  
@@ -74,7 +74,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
  
        ! Platform loads (SubDyn not active)
-@@ -1523,6 +1546,15 @@ subroutine InitMappings_ExtPtfm(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrM
+@@ -1524,6 +1547,15 @@ subroutine InitMappings_ExtPtfm(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrM
                         DstDispDL=DatLoc(ExtPtfm_y_ConnMesh), &           ! ExtPtfm%y%ConnMesh
                         ErrStat=ErrStat2, ErrMsg=ErrMsg2); if(Failed()) return
  
@@ -90,7 +90,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_MAP)
  
        call MapLoadMesh(Turbine, Mappings, SrcMod=SrcMod, DstMod=DstMod, &
-@@ -1907,6 +1939,59 @@ contains
+@@ -1908,6 +1940,59 @@ contains
     end function
  end subroutine
  
@@ -150,7 +150,7 @@ index a150e6f06..8d0ed86e4 100644
  subroutine InitMappings_Orca(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrMsg)
     type(MappingType), allocatable      :: Mappings(:)
     type(ModDataType), intent(inout)       :: SrcMod, DstMod
-@@ -2023,6 +2108,15 @@ subroutine InitMappings_SD(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrMsg)
+@@ -2024,6 +2109,15 @@ subroutine InitMappings_SD(Mappings, SrcMod, DstMod, Turbine, ErrStat, ErrMsg)
                         DstDispDL=DatLoc(SD_y_y3Mesh), &                  ! SD%y%y3Mesh
                         ErrStat=ErrStat2, ErrMsg=ErrMsg2); if(Failed()) return
  
@@ -166,7 +166,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_SlD)
  
        call MapLoadMesh(Turbine, Mappings, SrcMod=SrcMod, DstMod=DstMod, &
-@@ -2976,6 +3070,8 @@ subroutine VarUnpackInput(ModData, Var, ValAry, T, iInput, ErrStat, ErrMsg)
+@@ -2977,6 +3071,8 @@ subroutine VarUnpackInput(ModData, Var, ValAry, T, iInput, ErrStat, ErrMsg)
        call MAP_VarUnpackInput(Var, ValAry, T%MAP%Input(iInput))
     case (Module_MD)
        call MD_VarUnpackInput(Var, ValAry, T%MD%Input(iInput))
@@ -175,7 +175,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        call Orca_VarUnpackInput(Var, ValAry, T%Orca%Input(iInput))
     case (Module_SD)
-@@ -3029,6 +3125,8 @@ subroutine VarPackOutput(ModData, Var, ValAry, T, ErrStat, ErrMsg)
+@@ -3030,6 +3126,8 @@ subroutine VarPackOutput(ModData, Var, ValAry, T, ErrStat, ErrMsg)
        call MAP_VarPackOutput(Var, T%MAP%y, ValAry)
     case (Module_MD)
        call MD_VarPackOutput(Var, T%MD%y, ValAry)
@@ -184,7 +184,7 @@ index a150e6f06..8d0ed86e4 100644
     case (Module_Orca)
        call Orca_VarPackOutput(Var, T%Orca%y, ValAry)
     case (Module_SD)
-@@ -3510,6 +3608,23 @@ subroutine Custom_InputSolve(Mapping, ModSrc, ModDst, iInput, T, ErrStat, ErrMsg
+@@ -3521,6 +3619,23 @@ subroutine Custom_InputSolve(Mapping, ModSrc, ModDst, iInput, T, ErrStat, ErrMsg
           end if
        end if
  
@@ -208,4 +208,3 @@ index a150e6f06..8d0ed86e4 100644
  !-------------------------------------------------------------------------------
  ! SubDyn Inputs
  !-------------------------------------------------------------------------------
-

@@ -1,8 +1,8 @@
 diff --git a/glue-codes/fast-farm/CMakeLists.txt b/glue-codes/fast-farm/CMakeLists.txt
-index 96672632b..2c58cef73 100644
+index 1ad0f1990..23cab833f 100644
 --- a/glue-codes/fast-farm/CMakeLists.txt
 +++ b/glue-codes/fast-farm/CMakeLists.txt
-@@ -49,6 +49,15 @@ if (${_build_type} STREQUAL "RELEASE" AND NOT WIN32)
+@@ -54,6 +54,15 @@ if (${_build_type} STREQUAL "RELEASE" AND NOT WIN32)
    set_source_files_properties(src/FAST_Farm_Types.f90 PROPERTIES COMPILE_FLAGS "-O2")
  endif()
  
@@ -19,10 +19,10 @@ index 96672632b..2c58cef73 100644
    RUNTIME DESTINATION bin
  )
 diff --git a/glue-codes/openfast/CMakeLists.txt b/glue-codes/openfast/CMakeLists.txt
-index 08fde158b..3a87962be 100644
+index 2903dd12d..57d7c67fc 100644
 --- a/glue-codes/openfast/CMakeLists.txt
 +++ b/glue-codes/openfast/CMakeLists.txt
-@@ -30,6 +30,15 @@ if (${_compiler_id} STREQUAL "GNU" AND NOT ${VARIABLE_TRACKING})
+@@ -31,6 +31,15 @@ if (${_compiler_id} STREQUAL "GNU" AND NOT ${VARIABLE_TRACKING})
    set_source_files_properties(src/FAST_Prog.f90 PROPERTIES COMPILE_FLAGS "-fno-var-tracking -fno-var-tracking-assignments")
  endif()
  

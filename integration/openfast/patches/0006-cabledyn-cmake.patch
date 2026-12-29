@@ -1,9 +1,9 @@
 diff --git a/modules/cabledyn/CMakeLists.txt b/modules/cabledyn/CMakeLists.txt
 new file mode 100644
-index 000000000..be1a9133b
+index 000000000..4582c925b
 --- /dev/null
 +++ b/modules/cabledyn/CMakeLists.txt
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,207 @@
 +#
 +# Copyright (C) 2026 Jae Hoon Seo, SMI Lab, Inha University
 +#
@@ -76,6 +76,13 @@ index 000000000..be1a9133b
 +  list(GET LAPACK_LIBRARIES 0 _cd_lapack_lib)
 +  get_filename_component(_cd_lapack_libdir "${_cd_lapack_lib}" DIRECTORY)
 +  get_filename_component(_cd_lapack_prefix "${_cd_lapack_libdir}" DIRECTORY)
++  # the core build takes the archiver of this build, also when it is not one CMake finds on PATH
++  set(_cd_archiver)
++  foreach(_cd_tool CMAKE_AR CMAKE_RANLIB)
++    if(${_cd_tool})
++      list(APPEND _cd_archiver "-D${_cd_tool}=${${_cd_tool}}")
++    endif()
++  endforeach()
 +  ExternalProject_Add(cabledyn_core_ep
 +    SOURCE_DIR "${CABLEDYN_ROOT}"
 +    BINARY_DIR "${_cabledyn_core_build}"
@@ -83,6 +90,7 @@ index 000000000..be1a9133b
 +      -DCMAKE_BUILD_TYPE=Release
 +      "-DCMAKE_Fortran_COMPILER=${CMAKE_Fortran_COMPILER}"
 +      "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
++      ${_cd_archiver}
 +      "-DCMAKE_PREFIX_PATH=${_cd_lapack_prefix}"
 +      "-DCABLEDYN_ENABLE_OPENMP=${CABLEDYN_CORE_OPENMP}"
 +    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target cabledyn_core
@@ -180,7 +188,7 @@ index 000000000..be1a9133b
 +)
 +
 +# Vertex check of the node-wise wave kinematics (WaterKin SEASTATE_SPECTRAL) against SeaState's own
-+# grid, with no coupled run: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]
++# grid, with no coupled run: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY] [WaveTimeShift]
 +add_executable(cabledyn_wavekin_check ${CABLEDYN_ROOT}/src/openfast/CableDyn_WaveKin_Check.f90)
 +target_link_libraries(cabledyn_wavekin_check cabledynlib versioninfolib)
 +
@@ -203,4 +211,3 @@ index 000000000..be1a9133b
 +         COMMAND cabledyn_of_driver cabledyn_driver.inp
 +         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tests/cd_harmonic)
 +set_tests_properties(cd_of_settle cd_of_harmonic PROPERTIES LABELS "cabledyn" TIMEOUT 600)
-

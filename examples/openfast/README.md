@@ -28,7 +28,7 @@ and `MooringFile`.
 ## Turbine model
 
 The ElastoDyn, HydroDyn, SeaState, and WAMIT files are not included. Copy them from OpenFAST's
-r-test (`glue-codes/fast-farm/MD_Shared/`, revision `dd5feaaaa500ba7283140107806300d551cff0a7`)
+r-test (`glue-codes/fast-farm/MD_Shared/`, revision `63be288b3a252c86fe7340459151a8f34864e17f`)
 into the directory holding a template; the templates use its turbine-1 file names.
 
 `MD_Shared` places turbine 1 at its farm pose (20.3 m surge, 180° yaw, `PtfmRefY = 180`).
@@ -126,14 +126,16 @@ The channels to read for an ALS check:
 
 - `<root>.CD.out`: `FairTen<L>` and `AnchTen<L>` of the intact lines give the tension transient
   and peak; the broken line's `FairTen1` falls to zero at the break and `AnchTen1` decays as the
-  line settles on the seabed.
+  line settles on the seabed. After the break `FairTen1` belongs to a free, slack end and can
+  show single-step spikes of a few MN; they act on no platform fairlead and are not design
+  loads.
 - `<root>.out`: the ElastoDyn `PtfmSurge`, `PtfmSway` and `PtfmYaw` channels give the platform
   drift and its new mean position.
 - The static equilibrium of every line is in `<root>.CD.static.out`.
 
 In the `MD_Shared` JONSWAP sea (Hs 6 m, Tp 12 s, travelling along +X) line 1 is the only line on
 the up-wave side. Before the break the line-1 fairlead tension averages 2.44 MN and `PtfmSurge`
-stays within −2.5 to 3.6 m. After it the platform drifts down-wave: `PtfmSurge` reaches 147 m by
+stays within −2.5 to 3.7 m. After it the platform drifts down-wave: `PtfmSurge` reaches 147 m by
 t = 400 s and is still growing, because the two remaining anchors lie down-wave of the platform.
 The intact lines slacken as it approaches them (`FairTen2` mean 1.29 MN over 300–400 s, no peak
 above the 2.51 MN at the break). Run longer (`TMax`) to reach the new equilibrium. The 400 s run
@@ -146,9 +148,9 @@ takes about 60 s.
 - **Channels.** CableDyn channels are selected under the deck's `OUTPUTS` section, not in the
   `.fst` `OutList`. The deck requests `FairTen`, `AnchTen`, `FairIncl`, and `AnchIncl` for each
   line; their t = 0 values are printed after the static solve.
-- **Time step.** Without a deck `dtM`, CableDyn steps at 0.1 s and holds its loads between
-  steps. `<root>.CD.out` has one row per CableDyn step and `<root>.CD.static.out` the static
-  equilibrium. For linearisation use `dtM = DT` and linearise at t = 0 from the still-water
+- **Time step.** The deck's `dtM` equals the glue `DT` (0.025 s), which is also the default
+  without a deck `dtM`. `<root>.CD.out` has one row per CableDyn step and
+  `<root>.CD.static.out` the static equilibrium. For linearisation use `dtM = DT` and linearise at t = 0 from the still-water
   equilibrium.
 - **MoorDyn.** MoorDyn builds its initial state by dynamic relaxation, so its deck uses a small
   `dtM` on this stiff chain. CableDyn solves the static state directly.

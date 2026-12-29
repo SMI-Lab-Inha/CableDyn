@@ -8,7 +8,7 @@ who only run coupled cases should use the released `openfast.exe` and the
 [OpenFAST guide](../../doc/openfast.rst).
 
 The patches in [`patches/`](patches/) apply to the public OpenFAST upstream commit
-`2895884d2be01862173c88d70f86b358d2f1a50a` (the OpenFAST v5.0.0 release, used by
+`190ed7ec464f341c7a66861480610b356e96aa9f` (the OpenFAST v5.0.1 release, used by
 CableDyn v0.5.1). They add only the OpenFAST host integration; the CableDyn sources come from
 this repository.
 
@@ -24,7 +24,7 @@ this repository.
 
 ```powershell
 git clone https://github.com/OpenFAST/openfast.git openfast-cabledyn
-git -C openfast-cabledyn checkout 2895884d2be01862173c88d70f86b358d2f1a50a
+git -C openfast-cabledyn checkout 190ed7ec464f341c7a66861480610b356e96aa9f
 ./integration/openfast/prepare_openfast_source.ps1 -OpenFASTRoot ./openfast-cabledyn
 ```
 
@@ -61,13 +61,16 @@ separate C API handles, may step on several threads at once. Every configuration
 adapter target of the CMake route, compiles with the value-safe floating-point model
 (`/fp:precise`, `-fp-model precise` off Windows), as every Intel build of the core does: the
 ifx default, `/fp:fast`, may reassociate sums and flush subnormals to zero.
+The template leaves multi-processor compilation (`/MP`) off, as the OpenFAST v5.0.1 projects do:
+within one project it may compile a source before the module it uses. Visual Studio still builds
+independent projects in parallel.
 
 ## Version string
 
-OpenFAST names its version with `git describe --dirty`, which would read `v5.0.0-dirty` on
+OpenFAST names its version with `git describe --dirty`, which would read `v5.0.1-dirty` on
 the patched tree. A CableDyn-enabled executable names itself
 `OpenFAST-<OpenFAST base>-CableDyn-<CableDyn version>` instead, here
-`OpenFAST-v5.0.0-CableDyn-0.5.1` (printed by `openfast.exe -v` and at the start of every run).
+`OpenFAST-v5.0.1-CableDyn-0.5.1` (printed by `openfast.exe -v` and at the start of every run).
 The OpenFAST part is `git describe --tags --abbrev=8` of the checked-out commit, the
 unpatched base; the CableDyn part is the project version in the CableDyn `CMakeLists.txt`.
 Patch `0021` sets it in the CMake build, and `integrate_openfast_vs_solution.ps1` in the

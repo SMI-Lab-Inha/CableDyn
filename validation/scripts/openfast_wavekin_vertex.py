@@ -9,13 +9,19 @@ OpenFAST tree with CableDyn, target ``cabledyn_wavekin_check``). The checker ini
 builds the node-wise field from its components as the CableDyn module does, and compares the
 velocity, acceleration, dynamic pressure and elevation with SeaState's grid at the grid vertices and
 a set of wave steps; with stretching (WaveStMod 1 to 3) also the stretched values with SeaState's own
-sampler where it reads grid levels only. It fails when a difference exceeds 1e-5 of the largest grid
-value of that quantity (the single-precision round-off of SeaState's FFT).
+sampler where it reads grid levels only. At points on and up to 5 m below the seabed, where a grounded
+line rests, it compares the fluid of both routes at the seabed. It fails when a difference exceeds
+1e-5 of the largest grid value of that quantity (the single-precision round-off of SeaState's FFT).
 
 Cases: long-crested JONSWAP at 0, 30 and 90 deg in 50 m and 200 m of water and in 1000 m (deep
 components, k h > 89.4); a short-crested sea (WaveDirMod 1); a regular wave (WaveMod 1); a
 constrained wave (ConstWaveMod 1); WaveStMod 1, 2 and 3; FAST.Farm's Mod_WaveField = 2 phase shift
-(a turbine at (500, -300) m). The grids are small (WaveTMax 200 s, 13 x 13 x 10 points).
+(a turbine at (500, -300) m); a WaveTimeShift with and without stretching.
+The grids are small (WaveTMax 200 s, 13 x 13 x 10 points).
+
+Use a checker built in double precision. In a single-precision build the WaveStMod 3 cases differ by
+about 6e-4 at the still-water level: the Wheeler depth of a node there is rounded to 1e-5 m below it,
+which SeaState's stretched vertical coordinate, steep at the surface, reads as part of a grid cell.
 
 usage: openfast_wavekin_vertex.py --check <cabledyn_wavekin_check> --seastate <SeaState.dat>
                                   --work <dir>
@@ -72,6 +78,10 @@ CASES: dict[str, tuple[dict[str, str], float, list[str]]] = {
     "stretch2_h200": ({"WaveStMod": "2", "WaveDir": "30"}, 200.0, []),
     "stretch3_h200": ({"WaveStMod": "3", "WaveDir": "30"}, 200.0, []),
     "farm_shift_h200": ({"WaveDir": "30"}, 200.0, ["500", "-300"]),
+    "time_shift_h200": ({"WaveDir": "30"}, 200.0, ["0", "0", "0.6"]),
+    "time_shift_long_h200": ({"WaveDir": "30"}, 200.0, ["0", "0", "37.45"]),
+    "time_shift_stretch1_h200": ({"WaveStMod": "1", "WaveDir": "30"}, 200.0, ["0", "0", "0.6"]),
+    "time_shift_stretch3_h200": ({"WaveStMod": "3", "WaveDir": "30"}, 200.0, ["0", "0", "0.6"]),
 }
 
 

@@ -216,7 +216,7 @@ try {
     Invoke-StaticToolchain $openFastBuild
 } catch {
     # IFX occasionally reports an internal compiler error while Visual Studio
-    # parallel-compiles the large upstream NWTC library. A resumed solution
+    # builds the upstream projects in parallel. A resumed solution
     # build recompiles the missing object; a deterministic source/link error
     # fails again and still blocks the release.
     Write-Warning "OpenFAST solution build failed once; retrying the resumable $OpenFASTConfiguration|x64 build"

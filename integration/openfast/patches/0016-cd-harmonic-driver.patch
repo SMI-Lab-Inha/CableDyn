@@ -20,4 +20,3 @@ index 000000000..f74367d6c
 +0.025        dtC         (s)
 +1            InputsMode  {0: held at rest; 1: prescribed motion}
 +"motion.dat" InputsFile
-

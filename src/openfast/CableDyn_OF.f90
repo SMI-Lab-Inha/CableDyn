@@ -138,7 +138,7 @@ MODULE CableDyn
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
    USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
-                                CD_WAVEGRID_DIR_TOL, &
+                                CD_WaveGrid_Sample_Point, CD_WaveGrid_Current_Levels, CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
    USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
@@ -146,7 +146,8 @@ MODULE CableDyn
    USE CableDyn_Provenance, ONLY: CD_Prov, CD_Prov_Write, CD_Fingerprint, CD_Fingerprint_Init, CD_Fingerprint_Add, &
                                   CD_Fingerprint_Hex
    USE CableDyn_Banner, ONLY: CD_Version
-   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_Hermite, &
+   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Locate_Step, CD_NWK_Set_Step, &
+                                    CD_NWK_Eval, CD_NWK_Hermite, &
                                     CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK, &
                                     CD_NWK_Velocity_Ratio
 
@@ -358,7 +359,7 @@ MODULE CableDyn
    INTEGER(IntKi), SAVE :: g_serial = 0   ! monotonic generation counter (Init/rebuild mints)
 
    PUBLIC :: CD_Init
-   PUBLIC :: CD_NWK_From_WaveField
+   PUBLIC :: CD_NWK_From_WaveField, CD_WaveField_Sample_Point, CD_WaveField_Bottom_Level_Empty
    PUBLIC :: CD_UpdateStates
    PUBLIC :: CD_CalcOutput
    PUBLIC :: CD_CalcContStateDeriv
@@ -744,8 +745,10 @@ CONTAINS
       ! Initial platform displacement (PtfmInit): the deck's Coupled/Vessel points are
       ! rigid-transformed BEFORE the build, so the true-Newton static equilibrium is
       ! solved at the DISPLACED pose -- correct by construction, never an implicit step
-      ! from the undisplaced statics. Mirrors MoorDyn-F's convention exactly: the ZYX
-      ! (3-2-1) DCM applied transposed, mesh reference positions kept at the UNDISPLACED
+      ! from the undisplaced statics. The convention is MoorDyn-F's: the ZYX (3-2-1)
+      ! DCM applied transposed, a body's own reference attitude turned by the platform's
+      ! (R = M^T R_ref; MoorDyn-F multiplied the two in the other order before OpenFAST
+      ! 5.0.1), mesh reference positions kept at the UNDISPLACED
       ! deck coordinates, and the initial displacement carried in TranslationDisp (the
       ! glue's motion mapping anchors on reference positions).
       ptfm6 = 0.0_R8Ki
@@ -1131,6 +1134,14 @@ CONTAINS
              InitInp%WaveField%WaveMod /= WaveMod_None) &
             CALL WrScr( '    CableDyn: the line wave kinematics are interpolated on the SeaState grid (WaterKin '// &
                         'SEASTATE_GRID; SEASTATE_SPECTRAL evaluates them at the nodes).' )
+         IF (host_seastate .AND. .NOT. Inst(id)%nwk_on .AND. &
+             CD_WaveField_Bottom_Level_Empty( REAL(InitInp%WaveField%EffWtrDpth, wp), &
+                                              REAL(InitInp%WaveField%GridDepth, wp) )) &
+            CALL WrScr( '   WARNING: SeaState keeps its grid levels in single precision, in which the water depth '// &
+                        TRIM(Num2LStr(InitInp%WaveField%EffWtrDpth))//' m is rounded up: it takes its lowest level to '// &
+                        'be below the seabed and stores no waves or current there, so the fluid velocity falls to '// &
+                        'zero over the last grid cell. Use WaterKin SEASTATE_SPECTRAL, or a depth that single '// &
+                        'precision holds exactly (a multiple of 0.125 m).' )
          ! Seed the held fields at t = 0 (the static-IC positions): with supercycling
          ! (nsuper > 1) the first mooring advance happens only at the END of the first
          ! interval, and every CalcOutput before it would otherwise serve loads from the
@@ -2367,7 +2378,7 @@ CONTAINS
             nodeInWater = 0_IntKi
          ELSE
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., &
+                                           CD_WaveField_Sample_Point( p%WaveField, inst_e%fx_smp(:, i) ), .TRUE., &
                                            inst_e%agg%host_current_enabled, nodeInWater, &
                                            zeta1, zeta2, zeta, pdyn, fv, fa, famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -2420,7 +2431,8 @@ CONTAINS
             ! subtract both, then restore the analytically reconstructed steady
             ! current. The remainder from the first sample is dynamic current.
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., .FALSE., nodeInWater, &
+                                           CD_WaveField_Sample_Point( p%WaveField, inst_e%fx_smp(:, i) ), .TRUE., &
+                                           .FALSE., nodeInWater, &
                                            wave_zeta1, wave_zeta2, wave_zeta, wave_pdyn, wave_fv, wave_fa, &
                                            wave_famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -3007,6 +3019,26 @@ CONTAINS
       END IF
    END FUNCTION fluid_block_label
 
+   PURE FUNCTION CD_WaveField_Sample_Point( wf, x ) RESULT(pos)
+      !! The point, in OpenFAST's real kind, at which SeaState and InflowWind are asked for the
+      !! fluid at x: at the seabed for a node below it (CD_WaveGrid_Sample_Point). Since OpenFAST
+      !! 5.0.1 SeaState returns zero wave kinematics, with its interpolation indices not set, for any
+      !! point below -EffWtrDpth. Every call of their getters goes through here.
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      REAL(wp),                  INTENT(IN   ) :: x(3)
+      REAL(ReKi) :: pos(3)
+      pos = REAL(CD_WaveGrid_Sample_Point( x, REAL(wf%EffWtrDpth, wp) ), ReKi)
+   END FUNCTION CD_WaveField_Sample_Point
+
+   PURE LOGICAL FUNCTION CD_WaveField_Bottom_Level_Empty( depth, grid_depth ) RESULT(empty)
+      !! Whether SeaState's lowest grid level lies below its seabed by round-off. The levels are
+      !! single precision while the water depth has OpenFAST's real kind, and Waves_Init and
+      !! Current_Init leave a level with z < -EffWtrDpth at zero. In a double-precision build this
+      !! happens to a grid that reaches the seabed when the depth is rounded up (30.1 m).
+      REAL(wp), INTENT(IN) :: depth, grid_depth
+      empty = grid_depth >= depth*(1.0_wp - 1.0E-6_wp) .AND. REAL(REAL(depth, SiKi), wp) > depth
+   END FUNCTION CD_WaveField_Bottom_Level_Empty
+
    SUBROUTINE CD_NWK_From_WaveField( wf, g, tol, f, ErrStat, ErrMsg )
       !! Build the node-wise field (CableDyn_WaveNodewise) from SeaState's first-order wave
       !! components: WaveElevC0 (re, im per frequency i = 0 .. NStepWave/2), WaveDirArr, the
@@ -3086,9 +3118,6 @@ CONTAINS
       ELSE IF (inst_e%agg%host_current_enabled .AND. wf%Current_InitInput%CurrMod == 2_IntKi) THEN
          CALL SetErrStat( ErrID_Fatal, HEAD//'the user current of CurrMod 2, which SeaState keeps on its grid '// &
                           'only.'//ALT, ErrStat, ErrMsg, RoutineName )
-      ELSE IF (waves .AND. ABS(wf%WaveTimeShift) > 0.0_DbKi) THEN
-         CALL SetErrStat( ErrID_Fatal, HEAD//'a WaveTimeShift, which SeaState applies to its kinematics but not '// &
-                          'to its elevation.'//ALT, ErrStat, ErrMsg, RoutineName )
       END IF
       IF (ErrStat >= AbortErrLev) RETURN
       nf = inst_e%nfluid
@@ -3204,7 +3233,7 @@ CONTAINS
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
       character(*), parameter :: RoutineName = 'sample_nodewise'
       INTEGER(IntKi) :: i, n, es, stmod
-      REAL(wp) :: dt, s, v(3), xm(3), q(CD_NWK_NQ), z, zc, h, zeta, cur(3), profile_fv(3)
+      REAL(wp) :: dt, s, t_mid, v(3), xm(3), q(CD_NWK_NQ), z, zc, h, zeta, cur(3), profile_fv(3)
       LOGICAL :: waves, wet
       CHARACTER(ErrMsgLen) :: em
 
@@ -3234,10 +3263,12 @@ CONTAINS
       n = 0_IntKi
       s = 0.0_wp
       dt = 0.0_wp
+      t_mid = 0.0_wp
       IF (waves) THEN
          dt = inst_e%nwk%dt
-         n = INT(FLOOR(REAL(t_sample, wp)/dt + 1.0E-9_wp), IntKi)
-         s = MIN(MAX((REAL(t_sample, wp) - REAL(n, wp)*dt)/dt, 0.0_wp), 1.0_wp)
+         ! SeaState reads its whole wave field, the elevation included, at Time + WaveTimeShift; its
+         ! currents at Time
+         CALL CD_NWK_Locate_Step( REAL(t_sample, wp), REAL(wf%WaveTimeShift, wp), dt, n, s, t_mid )
          CALL CD_NWK_Set_Step( inst_e%nwk, INT(n) )
       END IF
       DO i = 1, inst_e%nfluid
@@ -3248,7 +3279,7 @@ CONTAINS
                v = 0.0_wp
                IF (inst_e%nwk_t > inst_e%nwk_tl) v = (inst_e%nwk_x(:, i) - inst_e%nwk_xl(:, i))/ &
                                                      REAL(inst_e%nwk_t - inst_e%nwk_tl, wp)
-               xm = inst_e%fx_xyz(:, i) + v*(REAL(n, wp)*dt + 0.5_wp*dt - REAL(t_pos, wp))
+               xm = inst_e%fx_xyz(:, i) + v*(t_mid - REAL(t_pos, wp))
                inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, &
                                  nwk_eval_depth( inst_e%nwk, MAX(z, xm(3)), ABS(v(3))*0.5_wp*dt ) )
                CALL CD_NWK_Eval( inst_e%nwk, xm(1), xm(2), xm(3), INT(inst_e%nwk_p(i)), inst_e%nwk_val(:, :, i), &
@@ -3280,7 +3311,7 @@ CONTAINS
                END IF
             END IF
             IF (wf%hasCurrField) THEN
-               inst_e%nwk_pos(:, 1) = REAL(inst_e%fx_xyz(:, i), ReKi)
+               inst_e%nwk_pos(:, 1) = CD_WaveField_Sample_Point( wf, inst_e%fx_xyz(:, i) )
                CALL IfW_FlowField_GetVelAcc( wf%CurrField, -1_IntKi, t_sample, inst_e%nwk_pos, inst_e%nwk_dcv, &
                                              inst_e%nwk_dca, es, em, PosOffset=[0.0_ReKi, 0.0_ReKi, wf%EffWtrDpth] )
                IF (es >= AbortErrLev) THEN
@@ -3702,7 +3733,9 @@ CONTAINS
       DO i = 1, inst_e%nfluid
          surface = MIN(inst_e%fx_wl(i), 0.0_wp)
          IF (inst_e%fx_smp(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
-         pos = [inst_e%fx_smp(1, i), inst_e%fx_smp(2, i), inst_e%fx_smp(3, i) + dep]
+         ! the point the field is read at: a node in the seabed reads it at the seabed
+         pos = CD_WaveGrid_Sample_Point( inst_e%fx_smp(:, i), dep )
+         pos(3) = pos(3) + dep
          IF (wf%CurrField%RotateWindBox) THEN
             rel = MATMUL(REAL(wf%CurrField%RotToWind, wp), pos - REAL(wf%CurrField%RefPosition, wp)) + &
                   REAL(wf%CurrField%RefPosition, wp)
@@ -6737,21 +6770,18 @@ CONTAINS
    !> only through the run's samples (CD_Init notes it).
    !> nodewise: the profile of a deck on WaterKin SEASTATE_SPECTRAL (static_current_nodewise),
    !> whose steps evaluate the current at each node's depth (sample_nodewise), not on the grid:
-   !> levels at which linear interpolation follows the profile itself, whatever the grid. They
-   !> are uniform in ((z + h)/h)^(1/7), so the 1/7 power law grows by CurrSSV0/NPOW from one to
-   !> the next, and include the seabed, the still-water level and the near-surface knee at
-   !> -CurrNSRef, between which the other parts are linear in z.
+   !> levels at which linear interpolation follows the profile itself, whatever the grid
+   !> (CD_WaveGrid_Current_Levels).
    SUBROUTINE seastate_static_current( wf, prof, ErrStat, ErrMsg, nodewise )
       TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
       REAL(wp), ALLOCATABLE,     INTENT(  OUT) :: prof(:,:)
       INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
       LOGICAL, OPTIONAL,         INTENT(IN   ) :: nodewise
-      INTEGER(IntKi), PARAMETER :: NPOW = 200
       INTEGER(IntKi)  :: k, nz, m, es
-      REAL(wp)        :: zk, v(3), h, zn
+      REAL(wp)        :: zk, v(3), h
       REAL(wp), ALLOCATABLE :: zs(:)
-      LOGICAL         :: exact, knee
+      LOGICAL         :: exact
       CHARACTER(1024) :: em
       ErrStat = ErrID_None
       ErrMsg  = ''
@@ -6761,21 +6791,8 @@ CONTAINS
       h = REAL(wf%EffWtrDpth, wp)
       IF (exact) THEN
          IF (.NOT. h > 0.0_wp) RETURN
-         zn = -REAL(wf%Current_InitInput%CurrNSRef, wp)
-         knee = zn > -h .AND. zn < 0.0_wp
-         ALLOCATE (zs(NPOW + 2))
-         nz = 0
-         DO k = 0, NPOW
-            zk = -h + h*(REAL(k, wp)/REAL(NPOW, wp))**7
-            IF (k == NPOW) zk = 0.0_wp
-            IF (knee .AND. zn < zk) THEN
-               nz = nz + 1
-               zs(nz) = zn
-               knee = .FALSE.
-            END IF
-            nz = nz + 1
-            zs(nz) = zk
-         END DO
+         zs = CD_WaveGrid_Current_Levels( h, -REAL(wf%Current_InitInput%CurrNSRef, wp) )
+         nz = SIZE(zs)
       ELSE
          nz = wf%VolGridParams%n(4)
          IF (nz < 2) RETURN

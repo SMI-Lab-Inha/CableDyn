@@ -1,8 +1,8 @@
 diff --git a/modules/version/CMakeLists.txt b/modules/version/CMakeLists.txt
-index 1c714c368..8a91bea44 100644
+index 4e99eaf83..c38199e97 100644
 --- a/modules/version/CMakeLists.txt
 +++ b/modules/version/CMakeLists.txt
-@@ -22,10 +22,34 @@ if( DEFINED GIT_DESCRIBE )
+@@ -23,10 +23,34 @@ if( DEFINED GIT_DESCRIBE )
      "Version information has been set as a CMake flag. This should only used when the git-version cannot be set automatically."
    )
  else()

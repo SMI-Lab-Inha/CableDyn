@@ -514,6 +514,13 @@ the tow tests it predicts). Inputs, reduction scripts, results, and source prove
   1.7e-9) and heeled 6-DOF tangent (FD 1.3e-11) are verified.
 - **L4-1b VolturnUS-S in OpenFAST**: one binary contains CableDyn
   (`CompMooring = 5`) and stock MoorDyn (`= 3`), so each A/B changes one input.
+  The design-load-case results below were obtained with OpenFAST v5.0.0.
+  - *Repeat with OpenFAST v5.0.1* (the case of `doc/tutorial_openfast.rst`, JONSWAP Hs 6 m/
+    Tp 12 s, 10–70 s): CableDyn and MoorDyn agree to 0.05 % in the mean and 0.1 % in the standard
+    deviation of surge, heave and pitch, and to 0.003 % and 0.3 % for the fairlead tensions, as
+    with v5.0.0. A run continued from a checkpoint is bit-identical, also with `dtM` > `DT` and
+    through a line failure. The linearised fairlead stiffness agrees to 0.10 % and the line modes to
+    0.30 % (`validation/scripts/openfast_lin_ab.py`).
   - *Settled statics* (600 s quiescent,
     [`validation/scripts/openfast_settled_ab.py`](https://github.com/SMI-Lab-Inha/CableDyn/blob/main/validation/scripts/openfast_settled_ab.py)):
     platform surge/heave/pitch agree to **<0.02%** (sub-mm / sub-0.001°), and fairlead

@@ -18,7 +18,9 @@ only), and reports, per line and for the hull:
 * the wave route: the deck's WaterKin, and whether WaterKin SEASTATE_SPECTRAL can take the case
   (what it refuses: second-order kinematics, WaveMod 6, WvCrntMod 1 or 2, CurrMod 2);
 * a hull-only grid for the spectral route: half-widths over the hull joints plus the margin, a
-  spacing of a tenth of the shortest wavelength, and its memory.
+  spacing of a tenth of the shortest wavelength, and its memory;
+* the intervals of the controller DLL and of OLAF's wake (DLL_DT, DTfvw), which OpenFAST 5.0.1
+  requires to be whole multiples of DT when it may repeat a step (NumCrctn > 0 or ModCoupling 3).
 
 The files are read as CableDyn and OpenFAST read them (OpenFAST's GetWords and ChkParseData,
 CableDyn's deck sections, option aliases and WaterKin file, SeaState's rules for spreading and
@@ -30,7 +32,7 @@ the seabed. Run CableDyn for the exact check: the guard tests every node at ever
 
 usage: cabledyn_preflight.py <case.fst> [--margin M] [--peak-ratio R] [--json out.json]
 exit code: 0 when nothing stops the run, 1 when CableDyn would stop it (the wave-grid guard, or an
-initialisation check), 2 on unreadable input or a case that is not a CableDyn one.
+initialisation check) or OpenFAST would (DLL_DT, DTfvw), 2 on unreadable input or a case that is not a CableDyn one.
 """
 
 from __future__ import annotations
@@ -529,6 +531,59 @@ def point_position(deck: Deck, pid: int, margin: float, notes: list[str], lid: i
     return (x, y, z, margin if low in COUPLED_TYPES else 0.0)
 
 
+def module_file(parent: Path, inputs: Values, key: str) -> Path:
+    """The file an input names, relative to the file that names it."""
+    return parent / (inputs.get(key) or "").strip("\"'")
+
+
+def step_repeat(fst: Path, f: Values) -> tuple[list[str], list[str]]:
+    """What stops OpenFAST 5.0.1 (its CheckStepRepeatDT) and what could not be read. A step may be
+    repeated when NumCrctn > 0 or ModCoupling = 3; the Bladed-style DLL and OLAF's wake must then
+    be updated at most once per step, so DLL_DT and DTfvw must be whole multiples of DT. A DLL that
+    only structural controllers use is not looked for."""
+    stops: list[str] = []
+    notes: list[str] = []
+    glue_dt = number(f.get("DT"), 0.0)
+    correcting = number(f.get("NumCrctn"), 0.0) > 0.0
+    if glue_dt <= 0.0 or not (correcting or number(f.get("ModCoupling"), 0.0) == 3.0):
+        return stops, notes
+    condition = f"whole multiple of DT ({glue_dt:g} s), which OpenFAST requires with " + (
+        "NumCrctn > 0" if correcting else "ModCoupling = 3")
+
+    if number(f.get("CompServo"), 0.0) == 1.0:
+        path = module_file(fst.parent, f, "ServoFile")
+        if not path.is_file():
+            notes.append(f"the ServoDyn file {path} was not found, so DLL_DT is not checked")
+        else:
+            srvd = values(path)
+            modes = ("PCMode", "YCMode", "VSContrl", "HSSBrMode", "AfCmode", "CCmode")
+            if any(number(srvd.get(mode), 0.0) == 5.0 for mode in modes):
+                servo_dt = number(srvd.get("DT"), glue_dt)
+                dll_dt = number(srvd.get("DLL_DT"), servo_dt)
+                if servo_dt > 0.0 and round(dll_dt / servo_dt) % max(round(glue_dt / servo_dt), 1) != 0:
+                    stops.append(f"ServoDyn DLL_DT = {dll_dt:g} s is not a {condition}")
+
+    if number(f.get("CompAero"), 0.0) == 2.0:
+        path = module_file(fst.parent, f, "AeroFile")
+        if not path.is_file():
+            notes.append(f"the AeroDyn file {path} was not found, so OLAF's DTfvw is not checked")
+            return stops, notes
+        aero = values(path)
+        if number(aero.get("Wake_Mod", aero.get("WakeMod")), 0.0) == 3.0:
+            olaf = module_file(path.parent, aero, "OLAFInputFileName")
+            rows = olaf.read_text(encoding="latin-1").splitlines() if olaf.is_file() else []
+            # OLAF reads its file by position: two header lines, a section line, IntMethod, DTfvw
+            words = get_words(rows[4]) if len(rows) > 4 else []
+            if not words:
+                notes.append(f"DTfvw could not be read from the OLAF file {olaf}, so it is not checked")
+                return stops, notes
+            dtfvw = number(words[0], number(aero.get("DTAero"), glue_dt))
+            ratio = dtfvw / glue_dt
+            if round(ratio) < 1 or abs(ratio - round(ratio)) > 1e-6:
+                stops.append(f"OLAF DTfvw = {dtfvw:g} s is not a {condition}")
+    return stops, notes
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("fst", type=Path)
@@ -551,6 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         deck = read_deck(deck_path)
         joints = hull_joints(hd_path) if hd_path.is_file() else []
         host_wave, host_current, route = waterkin_flags(deck, deck_path)
+        step_stops, step_notes = step_repeat(fst, f)
     except (KeyError, OSError, CaseError) as error:
         print(f"cannot read the case: {error}")
         return 2
@@ -601,6 +657,10 @@ def main(argv: list[str] | None = None) -> int:
     if ambient and host_wave != host_current and curr_mod == 2:
         stops.append("the WaterKin file takes SeaState's waves and current separately, which CurrMod 2 "
                       "(a user current) does not allow")
+
+    # what stops OpenFAST itself at initialisation
+    stops += step_stops
+    notes += step_notes
 
     # the wave components and their directions, as the guard judges them
     components: list[tuple[float, float, float]] = []

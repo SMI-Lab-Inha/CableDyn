@@ -13,6 +13,8 @@ PROGRAM test_wave_nodewise
   !!     h (h + z)/(h + eta) - h;
   !!   * cubic Hermite interpolation over a wave step is exact at the ends and within (omega dt)^4
   !!     of the field between them;
+  !!   * the wave step of a simulation time, with a wave time shift: the sea is the unshifted one
+  !!     read at time + shift, also at a negative wave time;
   !!   * truncation: the kept prefix grows toward the surface, the dropped velocity and acceleration
   !!     variances, relative to the totals at the node's depth, stay within the tolerance there and
   !!     at every depth below, and tol = 0 keeps every component.
@@ -35,6 +37,7 @@ PROGRAM test_wave_nodewise
   CALL derivatives()
   CALL stretching()
   CALL hermite()
+  CALL time_shift()
   CALL truncation()
   CALL wheeler_truncation()
   CALL limits()
@@ -271,6 +274,32 @@ CONTAINS
       CALL require(err <= 1.01_wp*bound, 'Hermite within (omega dt)^4/384 inside the step')
     END DO
   END SUBROUTINE hermite
+
+  SUBROUTINE time_shift()
+    REAL(wp), PARAMETER :: SHIFTS(5) = [0.0_wp, 2.0_wp*DT, -3.0_wp*DT, 0.37_wp, -40.21_wp]
+    REAL(wp), PARAMETER :: TIMES(4) = [0.0_wp, 0.2_wp, 7.0_wp*DT, 31.43_wp]
+    REAL(wp) :: val(CD_NWK_NQ, 2), der(CD_NWK_NQ, 2), ve(CD_NWK_NQ, 2), q(CD_NWK_NQ), s, t_mid
+    INTEGER :: i, k, m
+    CALL three_components(60.0_wp, 0, 0.0_wp)
+    DO i = 1, SIZE(SHIFTS)
+      DO k = 1, SIZE(TIMES)
+        CALL CD_NWK_Locate_Step(TIMES(k), SHIFTS(i), DT, m, s, t_mid)
+        CALL require(ABS((REAL(m, wp) + s)*DT - (TIMES(k) + SHIFTS(i))) <= 1.0e-9_wp*DT, &
+                     'the wave step and fraction are those of time + shift')
+        ! at the simulation time t_mid the wave time is the middle of the step
+        CALL require(ABS(t_mid + SHIFTS(i) - (REAL(m, wp) + 0.5_wp)*DT) <= 1.0e-12_wp*MAX(1.0_wp, ABS(SHIFTS(i))), &
+                     'the middle of the step in simulation time')
+        CALL require(ABS(t_mid - TIMES(k)) <= (0.5_wp + 1.0e-9_wp)*DT, 'the node is advanced by half a step at most')
+        CALL CD_NWK_Set_Step(f, m)
+        CALL CD_NWK_Eval(f, 3.0_wp, -4.0_wp, -6.0_wp, f%m, val, der)
+        CALL CD_NWK_Hermite(val, der, DT, s, q)
+        CALL CD_NWK_Set_Times(f, TIMES(k) + SHIFTS(i), TIMES(k) + SHIFTS(i))
+        CALL CD_NWK_Eval(f, 3.0_wp, -4.0_wp, -6.0_wp, f%m, ve, der)
+        ! (omega dt)^4/384 of the shortest component is below 1e-3 of the amplitudes
+        CALL require(MAXVAL(ABS(q(1:7) - ve(1:7, 1))) <= 2.0e-3_wp, 'the sea is the one of time + shift')
+      END DO
+    END DO
+  END SUBROUTINE time_shift
 
   SUBROUTINE truncation()
     REAL(wp) :: dv, da, z, vf(CD_NWK_NQ, 2), vt(CD_NWK_NQ, 2), dd(CD_NWK_NQ, 2)

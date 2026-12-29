@@ -8,6 +8,8 @@
   grid of 100 m half-widths stops on the line ends outside it, but not on the node-wise route;
   the node-wise route refuses WvCrntMod 1; the stored memory follows the documented formula and the
   Catmull-Rom amplitude midway between grid points is 9/8 cos(phi/2) - 1/8 cos(3 phi/2);
+  DLL_DT and OLAF's DTfvw stop the run unless they are whole multiples of DT when OpenFAST may
+  repeat a step (NumCrctn > 0 or ModCoupling 3), and a file that is missing is a note;
 * log scanner: the guard messages of a stopped run (wrapped at 100 columns, as OpenFAST prints
   them) give the per-line count, time and nodes, and a provenance record beside the log is read;
   a FAST.Farm log ends normally and takes its route from its record.
@@ -136,6 +138,51 @@ def main() -> int:
           "the Catmull-Rom mid-cell amplitude")
     check(abs(pre.kept_amplitude(10.0, 100.0) - 0.99647) < 1e-4, "0.35 % lost at a tenth of the wavelength")
     check(pre.kept_amplitude(100.0, 40.9) == 0.0, "nothing kept beyond half a wavelength (aliased)")
+
+    # OpenFAST 5.0.1 may repeat a step with NumCrctn > 0 or ModCoupling 3: DLL_DT and DTfvw
+    # must then be whole multiples of DT
+    def repeats(name: str, servo: str | None = None, olaf: str | None = None, coupling: str = "3",
+                crctn: str = "0") -> tuple[int, dict]:
+        """The exit code and report of a case with DT 0.025 s; servo: the rows of its ServoDyn file,
+        olaf: its DTfvw."""
+        case = write_case(out / f"repeat_{name}", {})
+        rows = ["0.025  DT - x", f"{coupling}  ModCoupling - x", f"{crctn}  NumCrctn - x"]
+        for stale in ("ServoDyn.dat", "AeroDyn.dat", "OLAF.dat"):
+            (case.parent / stale).unlink(missing_ok=True)
+        if servo is not None:
+            rows += ["1  CompServo - x", '"ServoDyn.dat"  ServoFile - x']
+            if servo:
+                (case.parent / "ServoDyn.dat").write_text("ServoDyn\n" + servo, encoding="ascii")
+        if olaf is not None:
+            rows += ["2  CompAero - x", '"AeroDyn.dat"  AeroFile - x']
+            (case.parent / "AeroDyn.dat").write_text(
+                'AeroDyn\n"default"  DTAero - x\n3  Wake_Mod - x\n"OLAF.dat"  OLAFInputFileName - x\n',
+                encoding="ascii")
+            (case.parent / "OLAF.dat").write_text(
+                f"--- OLAF\nfree wake\n--- GENERAL OPTIONS\n5  IntMethod - x\n{olaf}  DTfvw - x\n",
+                encoding="ascii")
+        case.write_text(case.read_text(encoding="ascii") + "\n".join(rows) + "\n", encoding="ascii")
+        report = case.parent / "report.json"
+        code = pre.main([str(case), "--margin", "0", "--json", str(report)])
+        return code, json.loads(report.read_text(encoding="utf-8"))
+
+    dll = "{dt}  DT - x\n5  PCMode - x\n{dll_dt}  DLL_DT - x\n"
+    default = dll.format(dt='"default"', dll_dt='"default"')
+    finer = dll.format(dt="0.0125", dll_dt="0.0125")
+    check(repeats("dll_default", default)[0] == 0, "DLL_DT default passes")
+    check(repeats("dll_multiple", dll.format(dt="0.0125", dll_dt="0.05"))[0] == 0, "DLL_DT = 2 DT passes")
+    code, data = repeats("dll_finer", finer)
+    check(code == 1 and any("DLL_DT" in stop for stop in data["stops"]), "DLL_DT = DT/2 stops with ModCoupling 3")
+    check(repeats("dll_1p5", dll.format(dt="0.0125", dll_dt="0.0375"))[0] == 1, "DLL_DT = 1.5 DT stops")
+    check(repeats("dll_loose", finer, coupling="1")[0] == 0, "a step that is not repeated takes any DLL_DT")
+    check(repeats("dll_corrected", finer, coupling="1", crctn="1")[0] == 1, "NumCrctn 1 stops on DLL_DT = DT/2")
+    check(repeats("no_dll", finer.replace("5  PCMode", "3  PCMode"))[0] == 0, "without the DLL its interval is unused")
+    code, data = repeats("no_servo_file", "")
+    check(code == 0 and any("ServoDyn" in note for note in data["notes"]), "a missing ServoDyn file is a note")
+    check(repeats("olaf_default", olaf='"default"')[0] == 0, "DTfvw default passes")
+    check(repeats("olaf_multiple", olaf="0.1")[0] == 0, "DTfvw = 4 DT passes")
+    code, data = repeats("olaf_1p2", olaf="0.03")
+    check(code == 1 and any("DTfvw" in stop for stop in data["stops"]), "DTfvw = 1.2 DT stops")
 
     # the shortest wavelength is judged on the band SeaState keeps, WvLowCOff to WvHiCOff
     band = {"WaveMod": "2", "WaveHs": "6", "WaveTp": "12", "WavePkShp": "DEFAULT", "WvLowCOff": "0", "WvHiCOff": "6.28"}

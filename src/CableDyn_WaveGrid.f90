@@ -27,12 +27,18 @@ MODULE CableDyn_WaveGrid
   !! SeaState does not use WaveDir in that mode: the grid data are the sea. A coarse axis is then
   !! judged from the data themselves (CD_WaveGrid_Field_Varies): the field must be the same at
   !! every grid point along that axis, within CD_WAVEGRID_FIELD_RTOL of its largest magnitude.
+  !!
+  !! The module also holds the point at which the host's fields are read for a node
+  !! (CD_WaveGrid_Sample_Point): a node resting in the seabed takes the kinematics at the seabed;
+  !! and the levels at which the host's steady current is tabulated for the static start of a deck
+  !! that evaluates it at the nodes (CD_WaveGrid_Current_Levels).
   USE CableDyn_Precision, ONLY: wp
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance
+  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
+            CD_WaveGrid_Sample_Point, CD_WaveGrid_Current_Levels
 
   !> the tolerance on a wave direction taken as along a grid axis (deg)
   REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_DIR_TOL = 1.0E-4_wp
@@ -43,6 +49,65 @@ MODULE CableDyn_WaveGrid
   INTEGER, PARAMETER, PUBLIC :: CD_WAVEGRID_COARSE_HALF_NODES = 2
 
 CONTAINS
+
+  PURE FUNCTION CD_WaveGrid_Sample_Point(x, depth) RESULT(xs)
+    !! The point at which the host's wave and current fields are read for a node at x: x itself,
+    !! raised to the seabed z = -depth when the node lies below it. A grounded line rests a small
+    !! static penetration into the seabed springs, where the fluid acting on it is that at the
+    !! seabed. SeaState returns no wave kinematics below -EffWtrDpth (OpenFAST 5.0.1; earlier
+    !! versions clamped the depth themselves), so without this a grounded node would lose them.
+    !!
+    !! `depth` is the host's depth, converted exactly from the host's real kind. The result may
+    !! then be converted back to that kind: rounding is monotone and -depth is one of its numbers,
+    !! so no rounding puts the point below the host's seabed. A NaN stays a NaN.
+    REAL(wp), INTENT(IN) :: x(3), depth
+    REAL(wp) :: xs(3)
+
+    xs = x
+    IF (x(3) < -depth) xs(3) = -depth
+  END FUNCTION CD_WaveGrid_Sample_Point
+
+  PURE FUNCTION CD_WaveGrid_Current_Levels(h, z_ns) RESULT(z)
+    !! The levels, ascending from the seabed z = -h to the still-water level z = 0, at which
+    !! linear interpolation in z follows SeaState's CurrMod 1 current. They are uniform in
+    !! ((z + h)/h)^(1/7), so that the 1/7 power law of the sub-surface part grows by the same
+    !! step from one to the next, and include the lower end z_ns of the near-surface part where
+    !! it lies between the two ends; the other parts are linear in z.
+    !!
+    !! The seventh power puts the first levels closer to the seabed than the spacing of the real
+    !! numbers there, and z_ns may fall next to another level. A profile needs levels that
+    !! increase clearly (CD_Current_Profile_Velocity), so a level less than 1e-9 h above the one
+    !! before it is left out; the power law reaches 5 % of its surface value over such a height,
+    !! and does so linearly between the levels kept.
+    REAL(wp), INTENT(IN) :: h, z_ns
+    REAL(wp), ALLOCATABLE :: z(:)
+    INTEGER, PARAMETER :: N = 200
+    REAL(wp), PARAMETER :: GAP = 1.0E-9_wp
+    REAL(wp) :: zk, zs(N + 2)
+    LOGICAL :: knee
+    INTEGER :: k, m
+
+    knee = z_ns > -h .AND. z_ns < 0.0_wp
+    zs(1) = -h
+    m = 1
+    DO k = 1, N
+      zk = -h + h*(REAL(k, wp)/REAL(N, wp))**7
+      IF (k == N) zk = 0.0_wp
+      IF (knee .AND. z_ns < zk) THEN
+        knee = .FALSE.
+        IF (z_ns - zs(m) > GAP*h) THEN
+          m = m + 1
+          zs(m) = z_ns
+        END IF
+      END IF
+      IF (zk - zs(m) > GAP*h) THEN
+        m = m + 1
+        zs(m) = zk
+      END IF
+    END DO
+    zs(m) = 0.0_wp
+    z = zs(1:m)
+  END FUNCTION CD_WaveGrid_Current_Levels
 
   PURE LOGICAL FUNCTION CD_WaveGrid_Along_Axis(direction, axis) RESULT(along)
     !! Whether a wave direction (deg, from +x toward +y, the direction of travel) is along the

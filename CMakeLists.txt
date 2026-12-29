@@ -3108,6 +3108,7 @@ add_test(NAME driver_advisories
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/driver_advisories
     -DNO_SEABED_DECK=${CMAKE_CURRENT_SOURCE_DIR}/examples/iea15mw_umaine_openfast_cabledyn.dat
     -DSEABED_DECK=${CMAKE_CURRENT_SOURCE_DIR}/examples/chain_catenary_shallow_30m.dat
+    -DBODY_DECK=${CMAKE_CURRENT_SOURCE_DIR}/examples/mixed_body_rods_points.dat
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_driver_advisories.cmake)
 set_tests_properties(driver_advisories PROPERTIES LABELS "fortran;driver;integration")
 # The fold note of an EI = 0 line, once per folded line and never on a usual layout: a current

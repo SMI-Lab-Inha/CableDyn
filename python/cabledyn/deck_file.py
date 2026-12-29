@@ -337,6 +337,7 @@ _SCALAR_OPTION_KEYWORDS = frozenset(_OPTION_ALIASES) | {
     "currents",
     "inertialf",
     "inertialf_rampt",
+    "wavekin_rampt",
 }
 # Native CD_DECK_NAMELEN: the longest OUTPUTS channel name the reader stores.
 _NATIVE_NAME_LENGTH = 64
@@ -387,6 +388,12 @@ _INERTIAL_F_MESSAGE = (
     "CableDyn returns the inertia of coupled bodies and rods with their coupled loads, as "
     "MoorDyn-F's inertialF 1; inertialF 0 (MoorDyn-F's default: no inertia) and 2 (the inertia "
     "ramped in) are not supported: use 1 or remove the row"
+)
+# native apply_option: MoorDyn-F's WAVEKIN_RAMPT (OpenFAST 5.0.1) other than 0
+_WAVEKIN_RAMPT_MESSAGE = (
+    "MoorDyn-F's linear ramp of the waves and currents is not supported: CableDyn's static "
+    "start already carries the steady current. Use 0 or remove the row; rampTime ramps the "
+    "waves of a standalone deck"
 )
 # Bodies pinned to a host node (MoorDyn CoupledPinned/VesselPinned): coupled hosts only
 _PINNED_BODY_TYPES = frozenset({"coupledpinned", "cpldpin", "vesselpinned", "vespin"})
@@ -1283,6 +1290,7 @@ def _scalar_option_value_error(keyword: str, value: str) -> str | None:
         "dtout",
         "inertialf",
         "inertialf_rampt",
+        "wavekin_rampt",
     }:
         lower, upper = None, None
     else:
@@ -1321,6 +1329,7 @@ def _scalar_option_value_error(keyword: str, value: str) -> str | None:
         "waverefy",
         "inertialf",
         "inertialf_rampt",
+        "wavekin_rampt",
     }:
         try:
             numeric = _native_float(value)
@@ -3795,6 +3804,10 @@ class DeckFile:
         if keyword.lower() == "inertialf" and _native_float(tokens[0]) != 1.0:
             # native apply_option: CableDyn always returns the coupled objects' inertia
             raise DeckFormatError(f"{where}: OPTION inertialF {tokens[0]}: {_INERTIAL_F_MESSAGE}")
+        if keyword.lower() == "wavekin_rampt" and _native_float(tokens[0]) != 0.0:
+            raise DeckFormatError(
+                f"{where}: OPTION WAVEKIN_RAMPT {tokens[0]}: {_WAVEKIN_RAMPT_MESSAGE}"
+            )
         _raise_option_defect(where, tokens)
         value = _strip_quotes(tokens[0]) if keyword.lower() in _PATH_OPTIONS else tokens[0]
         return OptionRecord(index, keyword, (value,), description, False, tuple(tokens[2:]))

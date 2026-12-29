@@ -1,16 +1,16 @@
 diff --git a/glue-codes/fast-farm/src/FAST_Farm_Registry.txt b/glue-codes/fast-farm/src/FAST_Farm_Registry.txt
-index 110734ec5..986a9a4d2 100644
+index e998b71eb..ed7dd0535 100644
 --- a/glue-codes/fast-farm/src/FAST_Farm_Registry.txt
 +++ b/glue-codes/fast-farm/src/FAST_Farm_Registry.txt
-@@ -14,6 +14,7 @@ include Registry_NWTC_Library.txt
+@@ -15,6 +15,7 @@
+ 
+ # ...... Include files (definitions from NWTC Library) ............................................................................
+ include Registry_NWTC_Library.txt
 +usefrom CableDyn_Registry.txt
  usefrom FASTWrapper_Registry.txt
  usefrom WakeDynamics_Registry.txt
  usefrom AWAE_Registry.txt
- 
- param FAST_Farm/Farm    -  INTEGER  NumFFModules      - 5 -  "The number of modules available in FAST.Farm" -
- param        ^          -  INTEGER  ModuleFF_None     - 0 -  "No module selected" -
-@@ -98,6 +98,8 @@ typedef    ^    ^                 IntKi         n_Out            - - - "Time ind
+@@ -101,6 +102,8 @@ typedef    ^    ^                 IntKi         n_Out            - - - "Time ind
  
  typedef    ^    ^                 MeshMapType   FWrap_2_MD   {:}   - -  "Map platform kinematics from each FAST instance to MD"
  typedef    ^    ^                 MeshMapType   MD_2_FWrap   {:}   - -  "Map MD loads at the array level to each FAST instance"
@@ -19,7 +19,7 @@ index 110734ec5..986a9a4d2 100644
  
  
  # ..... FASTWrapper data .......................................................................................................
-@@ -147,6 +149,18 @@ typedef    ^    ^                 logical                   IsInitialized -   .F
+@@ -150,6 +153,18 @@ typedef    ^    ^                 logical                   IsInitialized -   .F
  typedef    ^    ^                 IntKi                     VTK_count     -   0         -   "Counter for VTK output of shared moorings"
  typedef    ^    ^                 IntKi                     VTK_TWidth    -   -         -   "width for VTK_count field in output name"
  typedef    ^    ^                 character(1024)           VTK_OutFileRoot   -   -         -   "Rootfilename for VTK output"
@@ -38,7 +38,7 @@ index 110734ec5..986a9a4d2 100644
  # ..... WAT InflowWind data ............................................................................................
  typedef    ^    WAT_IfW_data      InflowWind_ContinuousStateType  x             -   -         -   "Continuous states"
  typedef    ^    ^                 InflowWind_DiscreteStateType    xd            -   -         -   "Discrete states"
-@@ -164,6 +178,7 @@ typedef    ^   All_FastFarm_Data  FASTWrapper_Data          FWrap     {:}  -   -
+@@ -167,6 +182,7 @@ typedef    ^   All_FastFarm_Data  FASTWrapper_Data          FWrap     {:}  -   -
  typedef    ^   All_FastFarm_Data  WakeDynamics_Data         WD        {:}  -   -   "WakeDynamics (WD) data" -
  typedef    ^   All_FastFarm_Data  AWAE_Data                 AWAE       -   -   -   "Ambient Wind & Array Effects (AWAE) data" -
  typedef    ^   All_FastFarm_Data  MD_Data                   MD         -   -   -   "Farm-level MoorDyn model data" -

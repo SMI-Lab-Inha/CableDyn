@@ -32,11 +32,11 @@ What is on the release page
      - the standalone solver: reads a CableDyn ``.dat`` deck, writes ``.out`` tables
        (:doc:`standalone_driver`)
    * - ``openfast.exe``
-     - OpenFAST v5.0.0 (maintained by NLR, the National Laboratory of the Rockies, formerly
+     - OpenFAST v5.0.1 (maintained by NLR, the National Laboratory of the Rockies, formerly
        NREL) with CableDyn built in as ``CompMooring = 5``; stock MoorDyn
        (``CompMooring = 3``) is still available in the same binary (:doc:`openfast`). It is the
        double-precision build (``Precision: double`` in ``openfast.exe -v``) and names itself
-       ``OpenFAST-v5.0.0-CableDyn-0.5.1`` (``openfast.exe -v`` and the start of every run).
+       ``OpenFAST-v5.0.1-CableDyn-0.5.1`` (``openfast.exe -v`` and the start of every run).
    * - ``cabledyn-0.5.1-py3-none-any.whl``
      - the pure-Python package: deck editing, case generation, driver automation, result
        readers, fatigue and spectral post-processing (:doc:`python`)

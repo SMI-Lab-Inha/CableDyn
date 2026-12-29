@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8d6bfa66f..da43fef8c 100644
+index 77ef6a5bd..6216557e7 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -236,6 +236,7 @@ set(OPENFAST_MODULES
+@@ -243,6 +243,7 @@ set(OPENFAST_MODULES
    extptfm
    feamooring
    moordyn
@@ -10,7 +10,7 @@ index 8d6bfa66f..da43fef8c 100644
    icedyn
    icefloe
    wakedynamics
-@@ -254,6 +255,15 @@ set_registry_includes("modules" ${OPENFAST_MODULES})
+@@ -261,6 +262,15 @@ set_registry_includes("modules" ${OPENFAST_MODULES})
  set(OPENFAST_REGISTRY_INCLUDES
    ${OPENFAST_REGISTRY_INCLUDES} -I ${CMAKE_SOURCE_DIR}/modules/icefloe/src/interfaces/FAST/
    CACHE INTERNAL "Registry includes paths")
@@ -26,4 +26,3 @@ index 8d6bfa66f..da43fef8c 100644
  
  foreach(IDIR IN ITEMS ${OPENFAST_MODULES})
    add_subdirectory("${CMAKE_SOURCE_DIR}/modules/${IDIR}")
-
