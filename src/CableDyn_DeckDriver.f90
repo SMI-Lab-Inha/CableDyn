@@ -1696,7 +1696,7 @@ CONTAINS
       note = note//TRIM(int_to_str(bodies(i)%id))
     END DO
     IF (LEN(note) > 0) note = 'BODY '//note//': the angles are applied as Rx(r0) Ry(p0) Rz(y0). MoorDyn-F applies '// &
-      'them as Rz(y0) Ry(p0) Rx(r0) since OpenFAST v5.0.1; convert the angles of a deck written for it'
+                       'them as Rz(y0) Ry(p0) Rx(r0) since OpenFAST v5.0.1; convert the angles of a deck written for it'
   END SUBROUTINE body_angle_note
 
   SUBROUTINE print_note(unit, lead, text)
@@ -10175,7 +10175,8 @@ CONTAINS
     CALL standalone_provenance(opts, lines, prov)
     CALL CD_Prov_Write(prov, TRIM(out_root)//'.CD.provenance.json', 'init', prov_es, prov_em)
     IF (prov_es /= 0) WRITE (output_unit, '(A)') '  Note: '//TRIM(prov_em)
-    CALL deck_start_notes(bodies, lines, channels, opts, opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
+    CALL deck_start_notes(bodies, lines, channels, opts, &
+                          opts%has_dtm .AND. opts%has_tmax .AND. opts%tmax > CD_ZERO, .TRUE.)
     IF (ANY([(line_torsion_active(lines(li)), li=1, SIZE(lines))])) THEN
       IF (opts%has_tmax .AND. opts%tmax > CD_ZERO .AND. .NOT. opts%alpha_force_blend) THEN
         CALL fail(ErrStat, ErrMsg, TORSION_NEEDS_FORCE_BLEND); RETURN
