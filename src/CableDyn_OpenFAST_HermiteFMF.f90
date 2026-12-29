@@ -43,7 +43,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
                                           CD_HermiteCable_Dyn_Section_Curvature, &
                                           CD_HermiteCable_Dyn_Snapshot, CD_HermiteCable_Dyn_Restore, &
                                           CD_HermiteCable_Dyn_Release_End, CD_HermiteCable_Dyn_Set_Released, &
-                                          CD_HermiteCable_Dyn_Node_Recovery, &
+                                          CD_HermiteCable_Dyn_Node_Recovery, CD_HermiteCable_Dyn_End_Force, &
                                           CD_HermiteCable_Dyn_End, CD_HCDYN_OK, &
                                           CD_HermiteCable_Dyn_Set_Torsion, CD_HermiteCable_Dyn_Set_Torsion_Drive, &
                                           CD_HermiteCable_Dyn_Set_Torsion_Frames, &
@@ -92,7 +92,7 @@ MODULE CableDyn_OpenFAST_HermiteFMF
   PUBLIC :: CD_HFMF_GetCoupledKinematics
   PUBLIC :: CD_HFMF_Set_Moving_End_B, CD_HFMF_GetEndBKinematics
   PUBLIC :: CD_HFMF_Set_Releasable, CD_HFMF_Release_End, CD_HFMF_End_Released, CD_HFMF_ReleaseMirrorSize
-  PUBLIC :: CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, CD_HFMF_LimitMirrorSize
+  PUBLIC :: CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, CD_HFMF_LimitMirrorSize, CD_HFMF_End_Tension
   PUBLIC :: CD_HFMF_CalcOutput
   PUBLIC :: CD_HFMF_Curvature, CD_HFMF_Curvature_Exact
   PUBLIC :: CD_HFMF_Set_Section_Reference, CD_HFMF_Section_Curvature
@@ -1136,10 +1136,41 @@ CONTAINS
     ErrMsg = ''
   END SUBROUTINE CD_HFMF_Set_Limits
 
+  SUBROUTINE CD_HFMF_End_Tension(self, end_a, tension, ErrStat, ErrMsg)
+    !! The end force of deck End A (end_a) or End B at the committed state, the magnitude FairTen and
+    !! AnchTen report, positive while the line pulls on its point and negative while it pushes. The
+    !! magnitude alone does not tell the two apart, and a cable does push for a moment: the
+    !! unloading wave of a release arrives at the far end as a compression of about the tension that
+    !! was released. A breaking load or a FailTen is a tension.
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
+    LOGICAL, INTENT(IN) :: end_a
+    REAL(wp), INTENT(OUT) :: tension
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    REAL(wp) :: force(3), inward(3)
+    INTEGER :: es, node, base
+    CHARACTER(1024) :: em
+    ErrStat = CD_HFMF_OK
+    ErrMsg = ''
+    tension = CD_ZERO
+    node = MERGE(self%line%nn, 1, end_a)
+    CALL CD_HermiteCable_Dyn_End_Force(self%line, node, force, es, em)
+    IF (es /= CD_HCDYN_OK) THEN
+      ErrStat = CD_HFMF_SOLVEFAIL; ErrMsg = 'CD_HFMF_End_Tension: '//TRIM(em); RETURN
+    END IF
+    ! the tangent runs from node 1 (End B) to node nn (End A)
+    base = 6*(node - 1)
+    inward = self%line%q(base + 4:base + 6)
+    IF (end_a) inward = -inward
+    tension = NORM2(force)
+    IF (DOT_PRODUCT(force, inward) < CD_ZERO) tension = -tension
+  END SUBROUTINE CD_HFMF_End_Tension
+
   SUBROUTINE sample_limits(self, ErrStat, ErrMsg)
     !! Compare the committed state with the cable's limits (CD_HFMF_Set_Limits): the effective
     !! tension and the curvature at every node from nodal equilibrium, the values of the Ten and
-    !! Curv channels. Only the record lim_rec changes: per limit (1 tension, 2 curvature) whether it
+    !! Curv channels (an end that pushes on its point counts as compressed, CD_HFMF_End_Tension).
+    !! Only the record lim_rec changes: per limit (1 tension, 2 curvature) whether it
     !! was exceeded and, of the first exceedance and of the largest value, the time, the arc length
     !! from End A, the node (1 = End A) and the value. Time runs forward here: a step taken back
     !! takes its samples with it (CD_HFMF_Restore).
@@ -1155,6 +1186,12 @@ CONTAINS
     CALL CD_HermiteCable_Dyn_Node_Recovery(self%line, es, em, tension=self%lim_ten, curvature=self%lim_curv)
     IF (es /= CD_HCDYN_OK) THEN
       ErrStat = CD_HFMF_SOLVEFAIL; ErrMsg = 'cable limit monitor: '//TRIM(em); RETURN
+    END IF
+    IF (self%limit(1) > CD_ZERO) THEN
+      ! internal order: node 1 is End B, node nn End A
+      CALL CD_HFMF_End_Tension(self, .TRUE., self%lim_ten(self%line%nn), ErrStat, ErrMsg)
+      IF (ErrStat == CD_HFMF_OK) CALL CD_HFMF_End_Tension(self, .FALSE., self%lim_ten(1), ErrStat, ErrMsg)
+      IF (ErrStat /= CD_HFMF_OK) RETURN
     END IF
     DO k = 1, 2
       IF (.NOT. self%limit(k) > CD_ZERO) CYCLE

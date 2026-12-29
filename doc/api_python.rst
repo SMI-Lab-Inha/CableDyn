@@ -392,7 +392,7 @@ Deck object model
    :members:
 
 The row and object classes (``LineType``, ``Line``, ``Section``, ``Point``, ``Body``, ``Rod``,
-``Failure``, ``EndConnection``, ...) are dataclasses in ``cabledyn.builder``.
+``Failure``, ``LineLimits``, ``EndConnection``, ...) are dataclasses in ``cabledyn.builder``.
 
 Snapshots and animation
 -----------------------

@@ -43,7 +43,7 @@ PROGRAM test_openfast_aggregate
                                          CD_AGG_Get_Rod_States, CD_AGG_Set_Rod_States, &
                                          CD_AGG_Range_Sample, CD_AGG_Range_Write, CD_AGG_Range_Discard, &
                                          CD_AGG_Range_Graphs, CD_AGG_Range_MirrorSize, CD_AGG_Range_Get_State, &
-                                         CD_AGG_Range_Set_State, CD_AGG_EvalChannels
+                                         CD_AGG_Range_Set_State, CD_AGG_EvalChannels, CD_AGG_Cable_Notes
   USE CableDyn_RangeOutput, ONLY: CD_RQ_TENSION, CD_RQ_CURVATURE, CD_RQ_BEND, CD_RQ_DECLINATION
   USE CableDyn_OpenFAST_FMF, ONLY: CD_FMF_ModuleType, CD_FMF_Init_From_Deck, CD_FMF_NMovingPoints, &
                                    CD_FMF_GetMovingPointMesh, CD_FMF_Step_Moving, CD_FMF_CalcOutput, &
@@ -69,7 +69,8 @@ PROGRAM test_openfast_aggregate
                              CD_System_NFrictionPoints, CD_Get_System_Point_Friction_Anchors, &
                              CD_Set_System_Point_Friction_Anchors
   USE CableDyn_DeckDriver, ONLY: CD_Init_Deck_System
-  USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_FrictionMirrorSize, CD_HFMF_ModuleType, CD_HFMF_End
+  USE CableDyn_OpenFAST_HermiteFMF, ONLY: CD_HFMF_FrictionMirrorSize, CD_HFMF_ModuleType, CD_HFMF_End, &
+                                          CD_HFMF_Get_Limits
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE, IEEE_VALUE, IEEE_QUIET_NAN
   USE, INTRINSIC :: IEEE_EXCEPTIONS, ONLY: IEEE_USUAL, IEEE_GET_HALTING_MODE, IEEE_SET_HALTING_MODE, IEEE_SET_FLAG
@@ -178,6 +179,7 @@ PROGRAM test_openfast_aggregate
   CALL case_farm_shared_anchor()
   CALL case_aggregate_failures()
   CALL case_failures_with_cable()
+  CALL case_cable_release()
   CALL case_aggregate_line_control()
   CALL case_aggregate_cable_control()
   CALL case_restart_cable_control()
@@ -3645,8 +3647,8 @@ CONTAINS
 
   SUBROUTINE case_failures_with_cable()
     !! Line failures of EI = 0 chains beside a finite-EI cable (chains 7 and 12 share fairlead
-    !! point 1, chain 20 has its own, cable 9; the line ids have gaps). (a) A row that lists the
-    !! cable is refused by name. (b) The chains of a FAILURE deck carry frictionMu with and
+    !! point 1, chain 20 has its own, cable 9; the line ids have gaps; case_cable_release has the
+    !! rows that list the cable). (b) The chains of a FAILURE deck carry frictionMu with and
     !! without a cable, as the cable does. Then, without and with seabed friction
     !! (failures_with_cable_march): (c) With the cable last, first or between the chains the same
     !! line breaks, and under a prescribed motion the chains move bit for bit as in the deck
@@ -3662,12 +3664,6 @@ CONTAINS
     INTEGER :: es, ni, k, place
     LOGICAL :: cv, st
     CHARACTER(512) :: em
-
-    ! (a) scope
-    CALL write_fail_cable_deck('agg_fcab_cable.dat', 'last', failure_row='1 P30 9 1.0 0.0')
-    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_cable.dat', DT, es, em)
-    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'FAILURE 1 lists line 9') > 0 .AND. &
-                 INDEX(em, 'finite-EI cable') > 0, 'failcable: a row on the cable is refused by name: '//TRIM(em))
 
     ! (b) seabed friction beside a failure row, without and with a cable
     DO place = 1, 2
@@ -3827,6 +3823,135 @@ CONTAINS
       CALL CD_AGG_End(agg(k), es, em)
     END DO
   END SUBROUTINE failures_with_cable_march
+
+  SUBROUTINE case_cable_release()
+    !! A FAILURE row that releases the finite-EI cable 9 of the deck of case_failures_with_cable, at
+    !! its hang-off (End A, point 30) or at its seabed end (End B, point 41), by time and by tension,
+    !! with seabed friction, a LIMITS row and a chain breaking in a second row. (a) Bit for bit the
+    !! intact deck before the release, the chains also after it. (b) From the release on the end
+    !! carries nothing: FairTen9 or AnchTen9 is zero, and with End A the load on the host.
+    !! (c) A rewind across the release puts the end back and the re-advance repeats it. (d) A fresh
+    !! instance overlaid with the state just before or well after the release repeats the run bit for
+    !! bit, limit record included. (e) A tension row does not fire on the compression the unloading
+    !! wave brings to the other end.
+    TYPE(CD_AGG_ModuleType) :: ref, agg, rst
+    REAL(wp), PARAMETER :: DT = 0.05_wp
+    INTEGER, PARAMETER :: NFIRE = 6, NEND = 40
+    REAL(wp) :: r0(3, 3), vel(3, 3), acc(3, 3), tgt(3, 3), p3(3, 3), v3(3, 3), a3(3, 3), ld(3, 3), ldr(3, 3)
+    REAL(wp) :: lds(3, 3), vref(5), v(5), v_keep(5), w, lim(2), rec(9, 2), recr(9, 2), ld_keep(3, 3)
+    INTEGER :: es, ni, s, k, nd, iv, n
+    LOGICAL :: cv, st, flg(2)
+    CHARACTER(512) :: em, notes(3)
+    CHARACTER(8) :: tag
+
+    DO k = 1, 3
+      ! k = 1 End A by time, k = 2 End B by time, k = 3 End A by a tension below its static one
+      iv = MERGE(5, 4, k == 2)
+      tag = ACHAR(IACHAR('0') + k)
+      SELECT CASE (k)
+      CASE (1)
+        CALL write_fail_cable_deck('agg_crel_1.dat', 'middle', failure_row='1 P30 9 0.27 0.0', &
+                                   failure_row2='2 P41 9 0.0 1.0e6', extra_option='0.35 frictionMu', &
+                                   second_end=.TRUE., limits_row='9 1.0e5 20.0')
+      CASE (2)
+        CALL write_fail_cable_deck('agg_crel_2.dat', 'middle', failure_row='1 P41 9 0.27 0.0', &
+                                   failure_row2='2 P4 20 50.0 0.0', extra_option='0.35 frictionMu', &
+                                   second_end=.TRUE., limits_row='9 1.0e5 20.0')
+      CASE (3)
+        CALL write_fail_cable_deck('agg_crel_3.dat', 'middle', failure_row='1 P30 9 0.0 1.0e3', &
+                                   failure_row2='2 P4 20 50.0 0.0', extra_option='0.35 frictionMu', &
+                                   second_end=.TRUE., limits_row='9 1.0e5 20.0')
+      END SELECT
+      CALL write_fail_cable_deck('agg_crel_ref.dat', 'middle', extra_option='0.35 frictionMu', second_end=.TRUE.)
+      CALL CD_AGG_Init_From_Deck(ref, 'agg_crel_ref.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'cablerel: reference init: '//TRIM(em))
+      IF (es /= CD_AGG_OK) RETURN
+      CALL CD_AGG_Init_From_Deck(agg, 'agg_crel_'//TRIM(tag)//'.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'cablerel: init: '//TRIM(em))
+      IF (es /= CD_AGG_OK) RETURN
+      CALL CD_AGG_GetMovingPointMesh(ref, r0, vel, acc, ldr, es, em)
+      n = MERGE(1, NFIRE, k == 3)
+      DO s = 1, NEND
+        tgt = r0
+        vel = 0.0_wp
+        acc = 0.0_wp
+        w = 2.0_wp*PI/8.0_wp
+        tgt(1, :) = r0(1, :) + 0.5_wp*(1.0_wp - COS(w*REAL(s, wp)*DT))
+        vel(1, :) = 0.5_wp*w*SIN(w*REAL(s, wp)*DT)
+        acc(1, :) = 0.5_wp*w*w*COS(w*REAL(s, wp)*DT)
+        CALL CD_AGG_Step_Moving(ref, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'cablerel: reference step: '//TRIM(em))
+        CALL CD_AGG_EvalChannels(ref, vref, nd, es, em)
+        CALL CD_AGG_CalcOutput(ref, es, em)
+        CALL CD_AGG_GetMovingPointMesh(ref, p3, v3, a3, ldr, es, em)
+        IF (s == n .OR. s == n + 1) THEN
+          ! (c) the release, and the first step after it, twice as a correction iteration does
+          CALL CD_AGG_Snapshot(agg, es, em)
+          CALL CD_AGG_Step_Moving(agg, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+          CALL require(es == CD_AGG_OK .AND. cv, 'cablerel: first pass: '//TRIM(em))
+          CALL CD_AGG_Get_Failure_Flags(agg, flg, es, em)
+          CALL require(flg(1), 'cablerel: fired on the first pass')
+          CALL CD_AGG_EvalChannels(agg, v_keep, nd, es, em)
+          CALL CD_AGG_CalcOutput(agg, es, em)
+          CALL CD_AGG_GetMovingPointMesh(agg, p3, v3, a3, ld_keep, es, em)
+          CALL CD_AGG_Restore(agg, es, em)
+          CALL require(es == CD_AGG_OK, 'cablerel: rewind: '//TRIM(em))
+          CALL CD_AGG_Get_Failure_Flags(agg, flg, es, em)
+          CALL require(flg(1) .EQV. s > n, 'cablerel: the rewind puts the row back')
+        END IF
+        CALL CD_AGG_Step_Moving(agg, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'cablerel: step: '//TRIM(em))
+        IF (es /= CD_AGG_OK) RETURN
+        CALL CD_AGG_Get_Failure_Flags(agg, flg, es, em)
+        CALL require(flg(1) .EQV. s >= n, 'cablerel: the row fires at its committed time')
+        CALL require(.NOT. flg(2), 'cablerel: a tension row does not fire on a compression')
+        CALL CD_AGG_EvalChannels(agg, v, nd, es, em)
+        CALL require(es == CD_AGG_OK .AND. nd == 5, 'cablerel: channels: '//TRIM(em))
+        CALL CD_AGG_CalcOutput(agg, es, em)
+        CALL CD_AGG_GetMovingPointMesh(agg, p3, v3, a3, ld, es, em)
+        IF (s == n .OR. s == n + 1) CALL require(nan_max_abs(v - v_keep) <= 0.0_wp .AND. &
+                                                 nan_max_abs(ld - ld_keep) <= 0.0_wp, &
+                                                 'cablerel: the re-advance repeats the release')
+        ! (a), (b)
+        CALL require(nan_max_abs(v(1:3) - vref(1:3)) <= 0.0_wp .AND. nan_max_abs(ld(:, 1:2) - ldr(:, 1:2)) <= 0.0_wp, &
+                     'cablerel: the chains move as without the release')
+        IF (s < n) CALL require(nan_max_abs(v - vref) <= 0.0_wp .AND. nan_max_abs(ld - ldr) <= 0.0_wp, &
+                                'cablerel: bit-identical before the release')
+        IF (s >= n) CALL require(ABS(v(iv)) <= 0.0_wp, 'cablerel: no force at the released end')
+        IF (s >= n .AND. iv == 4) CALL require(nan_max_abs(ld(:, 3)) <= 0.0_wp, 'cablerel: no load on the host')
+        IF (s >= n .AND. iv == 5) CALL require(nan_max_abs(ld(:, 3)) > 1.0e3_wp, 'cablerel: End A stays held')
+        ! (d)
+        IF (s == n - 1 .OR. s == n .OR. s == NEND - 10) THEN
+          CALL CD_AGG_End(rst, es, em)
+          CALL CD_AGG_Init_From_Deck(rst, 'agg_crel_'//TRIM(tag)//'.dat', DT, es, em)
+          CALL require(es == CD_AGG_OK, 'cablerel: restart init: '//TRIM(em))
+          CALL overlay_failure_state(agg, rst)
+        ELSE IF (rst%initialized) THEN
+          CALL CD_AGG_Step_Moving(rst, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+          CALL require(es == CD_AGG_OK .AND. cv, 'cablerel: restarted step: '//TRIM(em))
+          CALL CD_AGG_EvalChannels(rst, v_keep, nd, es, em)
+          CALL CD_AGG_CalcOutput(rst, es, em)
+          CALL CD_AGG_GetMovingPointMesh(rst, p3, v3, a3, lds, es, em)
+          CALL require(nan_max_abs(v(4:5) - v_keep(4:5)) <= 0.0_wp .AND. nan_max_abs(ld(:, 3) - lds(:, 3)) <= 0.0_wp, &
+                       'cablerel: the restarted cable continues the saved one bit for bit')
+          CALL CD_HFMF_Get_Limits(agg%cables(1), lim, rec, es, em)
+          CALL CD_HFMF_Get_Limits(rst%cables(1), lim, recr, es, em)
+          CALL require(nan_max_abs(rec - recr) <= 0.0_wp, 'cablerel: the limit record continues')
+        END IF
+      END DO
+      CALL CD_AGG_Cable_Notes(agg, 1, notes, nd)
+      CALL require(nd == 3 .AND. INDEX(notes(1), 'Release audit: line 9 released '// &
+                                       MERGE('End B', 'End A', k == 2)) == 1 .AND. &
+                   INDEX(notes(2), 'Limit monitor: line 9 breaking load') == 1 .AND. &
+                   INDEX(notes(3), 'Limit monitor: line 9 minimum bend radius') == 1, 'cablerel: the run notes')
+      DO s = 1, nd
+        WRITE (*, '(2A)') '  cablerel: ', TRIM(notes(s))
+      END DO
+      CALL CD_AGG_End(ref, es, em)
+      CALL CD_AGG_End(agg, es, em)
+      CALL CD_AGG_End(rst, es, em)
+    END DO
+  END SUBROUTINE case_cable_release
 
   SUBROUTINE case_aggregate_line_control()
     !! Active line control on the coupled aggregate: (a) a zero command is
@@ -4724,12 +4849,14 @@ CONTAINS
     CLOSE (u)
   END SUBROUTINE write_agg_failure_deck
 
-  SUBROUTINE write_fail_cable_deck(path, place, failure_row, extra_option)
+  SUBROUTINE write_fail_cable_deck(path, place, failure_row, extra_option, failure_row2, second_end, limits_row)
     !! Three EI = 0 chains and a finite-EI cable on a 200 m seabed: chains 7 and 12 on fairlead
     !! point 1, chain 20 on point 4, cable 9 between points 30 and 41. place writes the cable
     !! 'last', 'first' or in the 'middle' of the LINES rows, 'none' leaves it and its points out.
+    !! failure_row2 adds a second FAILURE row, second_end the channel AnchTen9, limits_row a LIMITS row.
     CHARACTER(*), INTENT(IN) :: path, place
-    CHARACTER(*), INTENT(IN), OPTIONAL :: failure_row, extra_option
+    CHARACTER(*), INTENT(IN), OPTIONAL :: failure_row, extra_option, failure_row2, limits_row
+    LOGICAL, INTENT(IN), OPTIONAL :: second_end
     INTEGER :: u, ios
 
     OPEN (NEWUNIT=u, FILE=path, STATUS='REPLACE', ACTION='WRITE', IOSTAT=ios)
@@ -4781,6 +4908,13 @@ CONTAINS
       WRITE (u, '(A)') 'FailID Point Lines FailTime FailTen'
       WRITE (u, '(A)') '(-) (-) (-) (s) (N)'
       WRITE (u, '(A)') TRIM(failure_row)
+      IF (PRESENT(failure_row2)) WRITE (u, '(A)') TRIM(failure_row2)
+    END IF
+    IF (PRESENT(limits_row)) THEN
+      WRITE (u, '(A)') '--- LIMITS ---'
+      WRITE (u, '(A)') 'LineID BreakingLoad MinBendRadius'
+      WRITE (u, '(A)') '(-) (N) (m)'
+      WRITE (u, '(A)') TRIM(limits_row)
     END IF
     WRITE (u, '(A)') '--- OPTIONS ---'
     WRITE (u, '(A)') '9.80665 g'
@@ -4796,6 +4930,9 @@ CONTAINS
     WRITE (u, '(A)') 'FairTen12'
     WRITE (u, '(A)') 'FairTen20'
     IF (place /= 'none') WRITE (u, '(A)') 'FairTen9'
+    IF (PRESENT(second_end)) THEN
+      IF (second_end) WRITE (u, '(A)') 'AnchTen9'
+    END IF
     WRITE (u, '(A)') '--- end ---'
     CLOSE (u)
   END SUBROUTINE write_fail_cable_deck

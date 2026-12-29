@@ -132,7 +132,7 @@ Deck reference
 * Only the standalone driver reads the file. The coupling to OpenFAST (maintained by NLR, the
   National Laboratory of the Rockies, formerly NREL) rejects it
   because the host drives the coupled boundary (``... not a deck motionFile;
-  remove the motionFile OPTION``). Decks with a ``FAILURE`` section, decks with
+  remove the motionFile OPTION``). ``EI = 0`` decks with a ``FAILURE`` section, decks with
   ``Connect``/``Free`` dynamic points, and mixed ``EI = 0``/finite-EI decks also
   reject it. :doc:`driver_format` lists the supported routes.
 

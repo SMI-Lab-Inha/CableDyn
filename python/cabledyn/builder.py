@@ -73,6 +73,7 @@ __all__ = [
     "ExternalLoad",
     "Failure",
     "Line",
+    "LineLimits",
     "LineType",
     "MoorDynBody",
     "ObjectCollection",
@@ -749,6 +750,28 @@ class Stiffener:
 
 
 @dataclass(eq=False)
+class LineLimits:
+    """One ``LIMITS`` row: the breaking load and minimum bend radius a run watches on a line.
+
+    The run prints when and where a limit was first passed and the extreme value; its results do not
+    change. At least one of the two is positive.
+
+    Attributes
+    ----------
+    line : Line
+        The finite-EI line; one row per line.
+    breaking_load : float
+        Effective tension not to be exceeded, in N; ``0`` leaves it out.
+    min_bend_radius : float
+        Bend radius not to be undershot, in m; ``0`` leaves it out.
+    """
+
+    line: Line
+    breaking_load: float = 0.0
+    min_bend_radius: float = 0.0
+
+
+@dataclass(eq=False)
 class SyropeIC:
     """One ``SYROPE IC`` row: the prior load history of Syrope lines.
 
@@ -776,7 +799,8 @@ class Failure:
     point : Point
         The point the lines detach from.
     lines : list[Line]
-        The lines that detach; each must attach to :attr:`point`.
+        The lines that detach; each must attach to :attr:`point`. A finite-EI line keeps its
+        mesh and its end becomes free.
     fail_time : float
         Trigger time in s; ``0`` disables the time trigger.
     fail_tension : float
@@ -1391,6 +1415,7 @@ class DeckModel:
         self._equivalent_buoyancy: list[EquivalentBuoyancy] = []
         self._attachments: list[Attachment] = []
         self._stiffeners: list[Stiffener] = []
+        self._limits: list[LineLimits] = []
         self._syrope_ic: list[SyropeIC] = []
         self._failures: list[Failure] = []
         self._controls: list[Control] = []
@@ -1564,6 +1589,11 @@ class DeckModel:
     def stiffeners(self) -> tuple[Stiffener, ...]:
         """``STIFFENERS`` rows."""
         return tuple(self._stiffeners)
+
+    @property
+    def limits(self) -> tuple[LineLimits, ...]:
+        """``LIMITS`` rows."""
+        return tuple(self._limits)
 
     @property
     def syrope_ic(self) -> tuple[SyropeIC, ...]:
@@ -2213,6 +2243,24 @@ class DeckModel:
         self._stiffeners.append(item)
         return item
 
+    def add_limits(
+        self,
+        line: Line | int,
+        *,
+        breaking_load: float = 0.0,
+        min_bend_radius: float = 0.0,
+    ) -> LineLimits:
+        """Add a ``LIMITS`` row; see :class:`LineLimits`.
+
+        Returns
+        -------
+        LineLimits
+            The new row.
+        """
+        item = LineLimits(self._line(line), breaking_load, min_bend_radius)
+        self._limits.append(item)
+        return item
+
     def add_syrope_ic(
         self, lines: Line | int | Iterable[Line | int], tmax0: float, tmean0: float
     ) -> SyropeIC:
@@ -2360,6 +2408,7 @@ class DeckModel:
             (EquivalentBuoyancy, self._equivalent_buoyancy),
             (Attachment, self._attachments),
             (Stiffener, self._stiffeners),
+            (LineLimits, self._limits),
             (SyropeIC, self._syrope_ic),
             (Failure, self._failures),
             (Control, self._controls),
@@ -2444,6 +2493,7 @@ class DeckModel:
             found.extend(row for row in self._end_connections if row.line is obj)
             found.extend(row for row in self._attachments if row.line is obj)
             found.extend(row for row in self._stiffeners if row.line is obj)
+            found.extend(row for row in self._limits if row.line is obj)
             for rows in (self._syrope_ic, self._failures, self._controls):
                 found.extend(row for row in rows if any(line is obj for line in row.lines))
             found.extend(self._line_options(obj.id))
@@ -2607,10 +2657,11 @@ class DeckModel:
                 self._member(point.body, self._bodies, "body")
             if point.rod_end is not None:
                 self._member(point.rod_end.rod, self._rods, "rod")
-        owners: list[EndConnection | Attachment | Stiffener] = [
+        owners: list[EndConnection | Attachment | Stiffener | LineLimits] = [
             *self._end_connections,
             *self._attachments,
             *self._stiffeners,
+            *self._limits,
         ]
         for owned in owners:
             self._member(owned.line, self._lines, "line")
@@ -2675,6 +2726,7 @@ class DeckModel:
         _emit(out, "VIV FRAME", *self._viv_frame_table())
         _emit(out, "VIV STOCHASTIC", *self._viv_sto_table())
         _emit(out, "VIV DAMPING", *self._viv_damp_table())
+        _emit(out, "LIMITS", *self._limits_table())
         _emit(out, "FAILURE", *self._failure_table())
         _emit(out, "CONTROL", *self._control_table())
         _emit(out, "EXTERNAL LOADS", *self._external_load_table())
@@ -3040,6 +3092,14 @@ class DeckModel:
         header = "LineID End Length RootOD TipOD InnerD E Density"
         return header, "(-) (-) (m) (m) (m) (m) (Pa) (kg/m^3)", rows
 
+    def _limits_table(self) -> tuple[str, str, list[list[str]]]:
+        rows: list[list[str]] = []
+        for row in self._limits:
+            what = f"line {row.line.id} limits"
+            values = (row.breaking_load, row.min_bend_radius)
+            rows.append([_int(row.line.id, what), *(_num(value, what) for value in values)])
+        return "LineID BreakingLoad MinBendRadius", "(-) (N) (m)", rows
+
     def _viv_table(self) -> tuple[str, str, list[list[str]]]:
         rows: list[list[str]] = []
         for item in self._line_types:
@@ -3369,6 +3429,11 @@ class _Loader:
         for row in self.rows("STIFFENERS"):
             t = row.tokens
             model.add_stiffener(_native_int(t[0]), t[1][-1], *(_f(token) for token in t[2:8]))
+        for row in self.rows("LIMITS"):
+            t = row.tokens
+            model.add_limits(
+                _native_int(t[0]), breaking_load=_f(t[1]), min_bend_radius=_f(t[2])
+            )
         for row in self.rows("VIV"):
             t = row.tokens
             item = model.line_types[t[0]]

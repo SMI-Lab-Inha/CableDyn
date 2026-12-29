@@ -134,8 +134,8 @@ exist. A conventional layout is:
 
 LINE TYPES → BODIES → EXTERNAL LOADS → ROD TYPES → RODS → POINTS → TURBINES → LINES → SYROPE IC →
 SECTIONS → END CONNECTIONS / EQUIVALENT BUOYANCY / ATTACHMENTS / STIFFENERS / VIV / WAKE OSCILLATOR /
-VIV AMPLITUDE / VIV DIAMETER / VIV DAMPING / VIV FRAME / VIV STOCHASTIC / FAILURE / CONTROL → OPTIONS →
-OUTPUTS
+VIV AMPLITUDE / VIV DIAMETER / VIV DAMPING / VIV FRAME / VIV STOCHASTIC / LIMITS / FAILURE / CONTROL →
+OPTIONS → OUTPUTS
 
 Within LINE TYPES, the header row must precede the data rows because it selects their column
 order.
@@ -218,6 +218,7 @@ are collapsed. It must match one of the spellings below; any other name fails wi
 | VIV DAMPING | `VIV DAMPING` |
 | VIV FRAME | `VIV FRAME`, `VIV FRAMES` |
 | VIV STOCHASTIC | `VIV STOCHASTIC` |
+| LIMITS | `LIMITS`, `LINE LIMITS`, `CABLE LIMITS` |
 | FAILURE | `FAILURE`, `FAILURES` |
 | CONTROL | `CONTROL`, `CONTROLS` |
 | TURBINES | `TURBINES`, `TURBINE` |
@@ -491,8 +492,8 @@ row. On this route:
   field;
 - a finite-EI cable cannot share a coupled deck with Rigid6 bodies, rods, or `Connect`/`Free`
   points;
-- FAILURE rows detach `EI = 0` lines, also beside finite-EI cables; a row that lists a cable is
-  rejected by name (see [FAILURE](#failure-optional-ei--0-lines)). CONTROL rows may name
+- FAILURE rows detach `EI = 0` lines and release the ends of finite-EI cables (see
+  [FAILURE](#failure-optional)). CONTROL rows may name
   finite-EI cables (see [CONTROL](#control-optional-openfast-line-control));
 - `Coupled`/`Vessel` rods are platform-borne and need no `motionFile`: each is a node of the
   OpenFAST mesh at its End A, turns rigidly with the platform orientation (its deck coordinates,
@@ -1538,9 +1539,50 @@ Behaviour:
   A row fails if it is not `TypeName a b [c]`, names an undefined or already named type or one
   without an amplitude table, or holds a value out of range.
 
-### FAILURE (optional, EI = 0 lines)
+### LIMITS (optional, finite-EI lines)
 
-A FAILURE row detaches line ends from a point during a dynamic run, with MoorDyn's trigger rules.
+The breaking load and the minimum bend radius of a cable, which the run watches. The model itself
+has no strength: a cable drawn taut by a drifting platform holds it with any tension.
+
+```text
+--------------------- LIMITS -------------------------------------------
+LineID  BreakingLoad  MinBendRadius
+(-)     (N)           (m)
+4       1.2e6         2.5
+```
+
+| Column | Meaning |
+|--------|---------|
+| `LineID` | existing `LINES` id of a finite-EI line; one row per line |
+| `BreakingLoad` | effective tension not to be exceeded [N]; `0` leaves it out |
+| `MinBendRadius` | bend radius not to be undershot [m]; `0` leaves it out |
+
+After every time step `dtM` the effective tension and the curvature of every node, the values of the
+`Ten<L>N<J>` and `Curv<L>N<J>` channels recovered from nodal equilibrium (whatever `OutputRecovery`),
+are compared with the limits. An end that pushes on its point counts as compressed, although
+`FairTen` and `AnchTen` give the magnitude. The run prints one line per limit at its end, also when it
+stopped with an error:
+
+```text
+Limit monitor: line 4 breaking load 1200000.0 N EXCEEDED first at t = 212.4000 s, 0.000 m from End A (node 1): 1200871.3 N; largest tension at t = 231.0750 s, 0.000 m from End A (node 1): 4311520.8 N.
+Limit monitor: line 4 minimum bend radius 2.5000 m not exceeded; smallest radius at t = 40.1250 s, 0.500 m from End A (node 2): 6.9120 m.
+```
+
+- The results are those of the deck without the section. Only a [FAILURE](#failure-optional) row
+  with `FailTen` releases the cable.
+- The comparison is made at the nominal time steps, so a peak between two of them, and one inside
+  the subdivided steps after a release, is not seen.
+- The record is kept across an OpenFAST restart; a step that OpenFAST takes back for a correction
+  leaves nothing in it.
+- An `EI = 0` line, a second row on a line, a row with both limits `0` and a negative or non-finite
+  value are rejected. The C API, which has no end of run, rejects the section.
+
+(failure-optional-ei--0-lines)=
+### FAILURE (optional)
+
+A FAILURE row detaches line ends from a point during a dynamic run, with MoorDyn's trigger rules:
+an `EI = 0` line that breaks at its fairlead, or a finite-EI cable that parts there or whose
+connection lets go.
 
 ```text
 --------------------- FAILURE ------------------------------------------
@@ -1555,15 +1597,15 @@ FailID  Point  Line(s)  FailTime  FailTen
 | `Point` | the point the lines detach from: `P<n>` or a positive integer id. Rod ends (`R<n>A`/`R<n>B`) are rejected |
 | `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point` |
 | `FailTime` | trigger time [s]; `0` (or a negative value) disables the time trigger |
-| `FailTen` | trigger tension [N] at the attached line end, compared with the line's `FairTen<L>` or `AnchTen<L>` there; `0` (or a negative value) disables the tension trigger |
+| `FailTen` | trigger tension [N] at the attached line end; `0` (or a negative value) disables the tension trigger. It is compared with the line's `FairTen<L>` or `AnchTen<L>` there, for a cable only while the end pulls on its point (the two channels give a magnitude) |
 
 At least one of `FailTime > 0` or `FailTen > 0` is required; both must be finite. At each
 committed step an unfailed row fires when `t >= FailTime` (if positive) or when the attached-end
-tension of any listed line reaches `FailTen` (if positive). Firing moves the listed line ends onto
-a new free point with id = largest deck point id + row number, and prints
-`CableDyn: FAILURE <id> triggered at t = ...`. A row whose lines were already detached by an
-earlier row has no effect. At the end of a completed run a row that never fired is reported with
-`CableDyn: FAILURE <id> did not trigger during the run`.
+tension of any listed line reaches `FailTen` (if positive). Firing moves the listed `EI = 0`
+line ends onto a new free point with id = largest deck point id + row number, releases the listed
+cable ends (below), and prints `CableDyn: FAILURE <id> triggered at t = ...`. A row whose lines were
+already detached by an earlier row has no effect. A row may list lines and cables together. At the end of a completed run a
+row that never fired is reported with `CableDyn: FAILURE <id> did not trigger during the run`.
 
 After the break nothing holds the released end: its load leaves the point at once (`Point<P>F`), and
 the end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), its end-node tension
@@ -1576,25 +1618,50 @@ Where the free end comes to rest on the seabed depends on `dtM` and the mesh (te
 850 m chain), so do not read a clearance from one run. A stiff, taut rope that snaps back needs a
 smaller `dtM` than the intact line; compare two steps.
 
-FAILURE rows are used by three routes: the standalone EI = 0 dynamic point-system run, the
-standalone Rigid6 body run, and the OpenFAST aggregate for non-FAST.Farm decks without Rigid6
-bodies. In the standalone driver a FAILURE deck needs `dtM` and `TMax`;
-finite-EI lines, rods and `motionFile` are each rejected by name. A FAILURE deck with
+FAILURE rows are used by these routes: the standalone EI = 0 dynamic point-system run, the
+standalone Rigid6 body run (`EI = 0` lines), the standalone run of finite-EI lines, the mixed
+standalone run of `EI = 0` lines and cables, and the OpenFAST aggregate for non-FAST.Farm decks
+without Rigid6 bodies. In the standalone driver a FAILURE deck needs `dtM` and `TMax`; rods are
+rejected by name, and so is `motionFile` on a deck without a finite-EI line.
+OpenFAST linearisation of a FAILURE deck is refused. A FAILURE deck with
 free Rigid6 bodies runs on the staggered body scheme (`bodyScheme` is overridden, with a note) and
 may not also hold `Connect`/`Free` points or `Point3` bodies; a detached line end is integrated as
 a free point while the bodies carry on with the remaining lines. This models a line break at a
 fairlead in an accidental limit state (ALS) analysis; see
 `examples/als_volturnus_line_break_time.dat`.
 
-In OpenFAST a FAILURE deck may also hold finite-EI cables:
+**A finite-EI cable that lets go.** A row may list a cable at the point of its End A (the hang-off)
+or of its End B:
 
-- Only `EI = 0` lines can break. A row that lists a cable stops the run at initialisation with a
-  message naming the row and the line. The cables may stand anywhere in the LINES rows, and line and
-  point ids may have gaps.
+- From the trigger on, that end is free in position and rotation: its `Rigid` or spring connection,
+  its torsional restraint and the prescribed motion of the point no longer act, and the host gets no
+  force or moment from it. `FairTen` (or `AnchTen`) and the point's `Point<P>F…` share are zero.
+  Bend stiffeners, attachments and seabed friction stay with the cable. The other end may be released
+  by a second row.
+- The end force is lost at once, and the unloading runs along the cable as a wave of speed
+  `√(EA/m)`, behind which the cable recoils at `T/√(EA m)`. A coupled time step spans many elements of
+  that wave, so the intervals after a release, four travel times of the wave along the line, are
+  solved in steps no longer than its travel time through the shortest element (at most 256 per
+  interval); output and coupling times stay as they are. The end of the run prints the count:
+  `Release audit: line 4 released End A at t = ...; 29 nominal interval(s) subdivided to resolve the
+  unloading wave, at most 45 steps in one.` A step that does not converge even in finer steps stops
+  the run.
+- At a held far end the wave reflects as a compression of about the released tension, and
+  `AnchTen`, a magnitude, shows it as a peak. `FailTen` ignores it.
+- Rows of the output before the trigger are those of the deck without the FAILURE section.
+- On a line with torque–tension coupling the released line is free in torsion too, so its stretch
+  turns the free end.
+- A cable whose End B is already free (a `Free` point), a cable beside Rigid6 bodies, rods or
+  `Connect`/`Free` points in the standalone driver, and a cable in FAST.Farm are rejected by name.
+
+FAILURE decks with both kinds of line, in OpenFAST and in the mixed standalone run:
+
+- The cables may stand anywhere in the LINES rows, and line and point ids may have gaps.
 - Lines that share the fairlead with the broken one stay attached, unless the row lists them too.
-- A cable has no breaking strength. When the platform drifts beyond the reach of the cable, the
-  cable becomes taut and holds the platform like a mooring line. Compare `FairTen<L>` and `AnchTen<L>`
-  of the cable with its breaking load. An element stretched beyond `maxStrain` stops the run.
+- A cable not listed in a row does not break. When the platform drifts beyond the reach of the cable,
+  the cable becomes taut and holds the platform like a mooring line. Give it a row with `FailTen`, or
+  watch its breaking load with [LIMITS](#limits-optional-finite-ei-lines). An element stretched
+  beyond `maxStrain` stops the run.
 
 See `examples/openfast/CableDyn_UMaine_line_failure_cable.dat`.
 

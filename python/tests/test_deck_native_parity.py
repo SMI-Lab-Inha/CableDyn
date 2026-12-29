@@ -1307,10 +1307,38 @@ def test_failure_needs_the_dynamic_point_system_route():
     DeckFile.from_text(_section(_HELD, *_FAILURE))
     _rejects(_section(_STATIC, *_FAILURE), r"FAILURE requires a dynamic deck \(dtM and TMax\)")
     DeckFile.from_text(_section(_options(_HELD, "0.5 frictionMu"), *_FAILURE))
+    # a finite-EI line runs its rows, with friction too, unless its deck needs the body march
     finite = _edit(_HELD, ("1.674e9 -1.0 0.0", "1.674e9 -1.0 1.0e4"))
-    _rejects(_section(finite, *_FAILURE), "FAILURE is not supported on finite-EI decks")
+    DeckFile.from_text(_section(finite, *_FAILURE))
+    DeckFile.from_text(_section(_options(finite, "0.5 frictionMu"), *_FAILURE))
     rod_failure = ("FAILURE", "ID Point Lines FailTime FailTen", "1 3 1 10.0 0")
     _rejects(_section(_spar(), *rod_failure), "ROD decks")
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("1 1.2e6", "LIMITS rows must be: LineID BreakingLoad MinBendRadius"),
+        ("x 1.2e6 2.5", "LIMITS LineID must be an integer"),
+        ("2 1.2e6 2.5", "LIMITS row references undefined LINE id 2"),
+        ("1 1.2e6 r", "LIMITS BreakingLoad and MinBendRadius must be plain numbers"),
+        ("1 -1.0 2.5", "must be finite, not negative and at most 1e15"),
+        ("1 1.0e16 2.5", "must be finite, not negative and at most 1e15"),
+        ("1 0 0", "the LIMITS row of line 1 gives no limit"),
+        ("1 1.2e6 0\n1 0 2.5", "line 1 has more than one LIMITS row"),
+    ],
+)
+def test_limits_rows_are_native(row, message):
+    finite = _edit(_HELD, ("1.674e9 -1.0 0.0", "1.674e9 -1.0 1.0e4"))
+    header = "LineID BreakingLoad MinBendRadius"
+    DeckFile.from_text(_section(finite, "LIMITS", header, "1 1.2e6 0"))
+    DeckFile.from_text(_section(finite, "CABLE LIMITS", header, "1 0 2.5"))
+    _rejects(_section(finite, "LIMITS", header, row), message)
+
+
+def test_limits_need_a_finite_ei_line():
+    text = _section(_HELD, "LIMITS", "LineID BreakingLoad MinBendRadius", "1 1.2e6 2.5")
+    _rejects(text, "LIMITS name line 1, which is not a finite-EI line")
 
 
 def test_failure_on_rigid6_decks_takes_no_other_dynamic_point_or_motion():
@@ -3070,3 +3098,47 @@ def test_free_cable_end_matches_the_driver(clump, extra, endconn, message, tmp_p
     else:
         assert completed.returncode == 1, completed.stderr[-600:]
         assert message in completed.stderr
+
+
+def test_release_rows_and_limits_match_the_driver(tmp_path):
+    # FAILURE and LIMITS rows of finite-EI lines, judged as the driver judges them
+    fixed = ("2 Free 0.0 0.0 -7.5 0 0 0 0", "2 Fixed 1.0 0.0 -7.4 0 0 0 0")
+    free = _FREE_END_DECK.format(clump="0 0 0 0", extra="", endconn="")
+    held = _edit(free, fixed)
+    failure = ("FAILURE", "ID Point Lines FailTime FailTen")
+    limits = ("LIMITS", "LineID BreakingLoad MinBendRadius")
+    body = _edit(
+        held, ("2 Fixed 1.0", "3 Fixed 0 0 -9 0 0 0 0\n4 Connect 3 0 -9 100 0 0 0\n2 Fixed 1.0")
+    )
+    body = _edit(body, ("1 cable 1 2 7.0 70 -", "1 cable 1 2 7.0 70 -\n2 cable 3 4 3.0 20 -"))
+    cases = (
+        (_section(held, *failure, "1 1 1 0.02 0"), None),
+        (_section(held, *failure, "1 2 1 0 1.0e6"), None),
+        (_section(free, *failure, "1 1 1 0.02 0"), None),
+        (_section(free, *failure, "1 2 1 0.02 0"), "where the cable already has a free end"),
+        (_section(body, *failure, "1 1 1 0.02 0"), "finite-EI lines beside bodies"),
+        (_section(held, *limits, "1 1.0e6 0.5"), None),
+        (_section(held, *limits, "1 0 0"), "gives no limit"),
+    )
+    for number, (text, message) in enumerate(cases):
+        if message is None:
+            DeckFile.from_text(text)
+        else:
+            _rejects(text, message)
+        if not _PARITY_DRIVER or not Path(_PARITY_DRIVER).is_file():
+            continue
+        deck = tmp_path / f"release{number}.dat"
+        deck.write_text(text, encoding="utf-8")
+        completed = subprocess.run(
+            [_PARITY_DRIVER, str(deck), str(tmp_path / f"release{number}")],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            cwd=tmp_path,
+            timeout=600,
+            env={**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+            check=False,
+        )
+        assert completed.returncode == (0 if message is None else 1), completed.stderr[-600:]
+        if message is not None:
+            assert message in completed.stderr

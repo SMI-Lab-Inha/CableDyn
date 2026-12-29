@@ -137,7 +137,7 @@ point mesh. It supports:
   stored in the OpenFAST state record;
 - linearisation with the line dynamics (line, cable and twist states, as MoorDyn-F's);
 - FAST.Farm shared moorings;
-- line failures of `EI = 0` lines, also beside finite-EI cables, and active tension control of `EI = 0` lines and finite-EI cables;
+- line failures of `EI = 0` lines, released ends of finite-EI cables, and active tension control of `EI = 0` lines and finite-EI cables;
 - WaterKin files with independent selection of host wave and host current. SeaState's standard
   steady current is reconstructed on the same vertical nodes and weights SeaState uses, so it can
   be removed or kept exactly; a host field that cannot be separated is rejected.

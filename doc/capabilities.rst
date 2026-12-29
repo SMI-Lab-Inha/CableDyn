@@ -294,8 +294,8 @@ OpenFAST coverage
 
 The ``CompMooring = 5`` shell covers normal coupled time-domain stepping with its own ``dtM``,
 nonzero ``PtfmInit``, correction iterations, SeaState fields, checkpoint/restart, scoped
-linearisation with the line dynamics, line failures (``EI = 0`` lines, also on a deck with
-finite-EI cables), active-tension control of ``EI = 0`` lines
+linearisation with the line dynamics, line failures (``EI = 0`` lines and the ends of finite-EI
+cables), active-tension control of ``EI = 0`` lines
 (linear-elastic, viscoelastic or Syrope segments) and finite-EI cables, and FAST.Farm shared
 moorings. Restart and linearisation do not arise under
 FAST.Farm, which does not call those module operations, and active-tension control is rejected

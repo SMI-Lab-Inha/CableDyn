@@ -303,6 +303,8 @@ Output streams
        ``Dynamic simulation:`` header and ``Progress:`` records with elapsed time and ETA;
        ``Recovery audit:`` lines (dynamic ``EI = 0`` line and finite-EI routes, when recovery
        substeps were used); ``Tensile monitor:`` lines (finite-EI ``tensile_safety warn``);
+       ``Release audit:`` and ``Limit monitor:`` lines (finite-EI cables with a ``FAILURE`` or a
+       ``LIMITS`` row);
        ``CableDyn: FAILURE ...`` event lines; and, last, the completion line
        ``CableDyn_driver: converged run written to <output_root>.out``
 

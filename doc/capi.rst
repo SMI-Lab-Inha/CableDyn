@@ -999,6 +999,9 @@ The deck is validated under the standalone-deck rules:
      - the standalone driver (prescribe motion through ``CableDyn_Step`` instead)
    * - a ``FAILURE`` section (line failures)
      - the standalone driver; the OpenFAST module
+   * - a ``LIMITS`` section (breaking load and bend radius watched to the end of the run)
+     - the standalone driver; the OpenFAST module. A C API host compares
+       ``CableDyn_GetLineValues`` with its limits
    * - the ``LINES`` ``Outputs`` flag ``r`` (range graph)
      - the standalone driver; the OpenFAST module in a single-turbine run
    * - a ``CONTROL`` section (active line control)

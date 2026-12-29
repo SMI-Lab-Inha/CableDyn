@@ -132,7 +132,7 @@ MODULE CableDyn_DeckDriver
                                           CD_HFMF_Set_Mass_Damping, &
                                           CD_HFMF_Set_AddedMass, CD_HFMF_Set_ModifiedNewton, &
                                           CD_HFMF_Set_Tensile_Monitor, CD_HFMF_Get_Tensile_Diagnostics, &
-                                          CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, &
+                                          CD_HFMF_Set_Limits, CD_HFMF_Get_Limits, CD_HFMF_End_Tension, &
                                           CD_HFMF_Get_Recovery_Diagnostics, &
                                           CD_HFMF_Set_Recovery_Max_Substeps, &
                                           CD_HFMF_Set_EndConnection, CD_HFMF_Set_Attachments, CD_HFMF_Set_Torsion, &
@@ -22869,10 +22869,10 @@ CONTAINS
   SUBROUTINE CD_Cable_Failure_Triggers(cables, cable_ids, cable_points, failures, t, fire, ErrStat, ErrMsg)
     !! Evaluate the FAILURE rows on the finite-EI cables at a committed state: fire(k) for an
     !! unfailed row that lists a cable and whose time has come (t >= FailTime, when > 0) or whose
-    !! tension is reached (FailTen, when > 0): the magnitude of the end force of a listed cable at
-    !! the row's point, the value of FairTen or AnchTen there. An end already released carries
-    !! none. cable_ids(c) is the deck line id of cable c, cable_points(:, c) the point ids of its
-    !! End A and End B.
+    !! tension is reached (FailTen, when > 0): the end force of a listed cable at the row's point,
+    !! the value of FairTen or AnchTen there, while the cable pulls on the point (FairTen is a
+    !! magnitude, CD_HFMF_End_Tension). An end already released carries none. cable_ids(c) is the
+    !! deck line id of cable c, cable_points(:, c) the point ids of its End A and End B.
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: cables(:)
     INTEGER, INTENT(IN) :: cable_ids(:), cable_points(:, :)
     TYPE(DeckFailure), INTENT(IN) :: failures(:)
@@ -22880,8 +22880,9 @@ CONTAINS
     LOGICAL, INTENT(OUT) :: fire(:)
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
-    INTEGER :: k, j, c
+    INTEGER :: k, j, c, es
     REAL(wp) :: tension
+    CHARACTER(1024) :: em
 
     ErrStat = CD_DECKDRV_OK
     ErrMsg = ''
@@ -22894,9 +22895,11 @@ CONTAINS
         IF (failures(k)%fail_time > CD_ZERO .AND. t >= failures(k)%fail_time) fire(k) = .TRUE.
         IF (fire(k)) EXIT
         IF (.NOT. failures(k)%fail_ten > CD_ZERO) CYCLE
-        CALL cable_end_tension(cables(c), MERGE(cables(c)%line%nn, 1, cable_points(1, c) == failures(k)%point_id), &
-                               tension, ErrStat, ErrMsg)
-        IF (ErrStat /= CD_DECKDRV_OK) RETURN
+        CALL CD_HFMF_End_Tension(cables(c), cable_points(1, c) == failures(k)%point_id, tension, es, em)
+        IF (es /= CD_HFMF_OK) THEN
+          CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension of cable line '//TRIM(int_to_str(cable_ids(c)))// &
+                          ' failed: '//TRIM(em)); RETURN
+        END IF
         IF (tension >= failures(k)%fail_ten) THEN
           fire(k) = .TRUE.
           EXIT

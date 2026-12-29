@@ -1092,11 +1092,15 @@ estimated from the average wall time per committed step::
      Dynamic simulation: 2000 step(s), simulated duration      200.000 s, dtM =  1.00000E-01 s.
      Progress:    5.0% | t =       10.000 s | elapsed 000:00:02 | ETA 000:00:38
 
-Two further stdout records may follow a completed march: ``Recovery audit: …`` when the
+Further stdout records may follow a completed march: ``Recovery audit: …`` when the
 integrator subdivided nominal steps (with the number of subdivided intervals and the maximum
 sub-step count used), and, on cubic-Hermite decks with the tensile monitor in warning mode,
 ``Tensile monitor: line <L> …`` summarising compression events (``tensile_safety warn`` in
-``OPTIONS``, see :doc:`options`). The final stdout line of a
+``OPTIONS``, see :doc:`options`). A finite-EI cable whose end a ``FAILURE`` row released adds
+``Release audit: line <L> …``, with the time of the release and how many intervals were subdivided
+to resolve the unloading wave, and a cable with a ``LIMITS`` row adds ``Limit monitor: line <L> …``
+per limit, with the first exceedance and the extreme (:doc:`driver_format`). These two are also printed when
+the march stopped with an error, and OpenFAST prints them at its end. The final stdout line of a
 successful run is described in :doc:`cli`.
 
 In OpenFAST

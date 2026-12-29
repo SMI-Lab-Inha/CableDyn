@@ -3,10 +3,11 @@ CableDyn input file: IEA-15MW VolturnUS-S (OpenFAST, CompMooring = 5), chain 1 b
 -- The three chains and the lazy-wave power cable of ../iea15mw_umaine_mixed_cabledyn.dat with a
 -- FAILURE row: at t = 100 s chain 1 detaches from its fairlead, and the platform carries on with
 -- chains 2 and 3 and the cable (line 4). FairTen4, AnchTen4 and the Curv4N* channels give the cable's
--- response to the drift. Only EI = 0 lines can break: a row that lists line 4 is refused.
--- frictionMu holds the cable and the chains on the seabed, chain 1 also after the break. The cable
--- has no breaking strength: when the platform drifts beyond its reach it becomes taut and holds the
--- platform, so compare FairTen4 with its breaking load.
+-- response to the drift. The second row is the weak link of the cable's hang-off: at 1.0 MN the
+-- cable lets go of the platform; it does not fire in this run, which bends the cable instead.
+-- The LIMITS row makes the end of the run report when the cable passed its breaking load or its
+-- minimum bend radius (illustrative values).
+-- frictionMu holds the cable and the chains on the seabed, chain 1 also after the break.
 --------------------------- LINE TYPES ----------------------------------------
 Name  Diam   Mass    EA       BA    EI      Cdn   Cdt   Can   Cat
 (-)   (m)    (kg/m)  (N)      (-)   (Nm2)   (-)   (-)   (-)   (-)
@@ -45,10 +46,15 @@ LineID  LineType  Length  NumSegs
 -- (w = 157.8 N/m) 5.02 m -> 2.51 m, 2.0 m and 2.5 m elements; buoyancy section (|w| = 80.1 N/m)
 -- 6.28 m -> 3.14 m, 2.5 m elements. A coarser mesh (10 m along the grounded run) reads the
 -- planar equilibrium as unstable out of its plane at touchdown (see doc/modeling.rst, step 5).
+--------------------------- LIMITS --------------------------------------------
+LineID  BreakingLoad  MinBendRadius
+(-)     (N)           (m)
+4       1.2e6         6.0
 --------------------------- FAILURE -------------------------------------------
 FailID  Point  Line(s)  FailTime  FailTen
 (-)     (-)    (-)      (s)       (N)
 1       P1     1        100.0     0
+2       P7     4        0         1.0e6
 --------------------------- OPTIONS -------------------------------------------
 9.80665  g                - Gravitational acceleration (m/s^2); overridden by OpenFAST [default: 9.80665]
 1025.0   rhoW             - Water density (kg/m^3); overridden by OpenFAST [default: 1025]

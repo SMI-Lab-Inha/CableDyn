@@ -8788,7 +8788,8 @@ CONTAINS
   SUBROUTINE CD_HermiteCable_Dyn_Element_Twist(model, twist, ErrStat, ErrMsg)
     !! The twist of every element of a line restrained in torsion at the committed state [rad]:
     !! M_t l0/GJ less, under torque-tension coupling, the twist the element's stretch takes up.
-    !! Element order is the model's (End B first); zero for a line without torsion.
+    !! Element order is the model's (End B first); zero for a line without torsion. A line of
+    !! condensed torsion whose end was released carries no torque and keeps the stretch part.
     TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
     REAL(wp), INTENT(OUT) :: twist(:)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -8801,7 +8802,18 @@ CONTAINS
       ErrStat = CD_HCDYN_BADINPUT
       ErrMsg = 'CD_HermiteCable_Dyn_Element_Twist: twist must have one entry per element'; RETURN
     END IF
-    IF (.NOT. model%torsion%active) RETURN
+    IF (.NOT. model%torsion%active) THEN
+      IF (.NOT. (model%rel_base .AND. model%rel_torsion .AND. ALLOCATED(model%torsion%couple))) RETURN
+      BLOCK
+        REAL(wp) :: qe(12)
+        DO e = 1, model%ne
+          CALL gather_elem(model, e, qe)
+          twist(e) = -model%torsion%couple(e)* &
+                     (CD_HermiteTorsion_Element_Stretch(qe, model%l0(e), model%torsion%quadrature_order) - model%l0(e))
+        END DO
+      END BLOCK
+      RETURN
+    END IF
     IF (model%tw_active) THEN
       ! nodal twist: phi_{e+1} - phi_e + beta_e - h_e at the committed state
       BLOCK
