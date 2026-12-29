@@ -8,8 +8,35 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The OpenFAST integration targets OpenFAST v5.0.1 (`190ed7ec`) and its r-test (`63be288b`); the
+  patches no longer apply to v5.0.0. OpenFAST 5.0.1 changes its own tight-coupling solver, so a
+  `CompMooring = 5` and a `CompMooring = 3` model both give slightly different histories than with
+  5.0.0; CableDyn's own solution is unchanged.
+- The Visual Studio project of the OpenFAST module compiles without `/MP`, as OpenFAST's own
+  projects do since v5.0.1.
+- MoorDyn-F's `WAVEKIN_RAMPT` option (OpenFAST v5.0.1) is recognised: `0` is accepted, any other
+  value stops the run with a message naming it.
+
+### Added
+
+- `WaterKin SEASTATE_SPECTRAL` follows SeaState's `WaveTimeShift`, which it refused before.
+- The preflight reports a FAST.Farm `DT_Low` or `DTfvw` that does not fit the CableDyn step.
+- A MoorDyn `BODIES` row with two or more nonzero angles prints the order in which CableDyn applies
+  them (x-y'-z''). MoorDyn-F applies them as z-y'-x'' since OpenFAST v5.0.1.
+- The OpenFAST log warns when SeaState's lowest grid level holds no waves or current because the
+  water depth is rounded up in single precision (30.1 m).
+
 ### Fixed
 
+- With OpenFAST v5.0.1, nodes that rest on the seabed or sink slightly into it took no current or
+  waves from SeaState, whose sampler returns zero below the seabed. They are sampled at the seabed.
+- A coupled run with `WaterKin SEASTATE_SPECTRAL` and `CurrMod = 1` stopped at the start in water
+  shallower than the reference depth of SeaState's near-surface current.
+- A near-surface current with `CurrNSRef = 0` is accepted where SeaState accepts it.
+- The CMake build of the OpenFAST module passes the archiver to the CableDyn core, which stopped
+  with `CMAKE_AR-NOTFOUND` under a prefixed MinGW toolchain.
 - The validation scripts with `VIV AMPLITUDE` drag amplification (Delta Flume, NDP, FLOTANT,
   SJTU oscillatory flow, Southampton catenary) take `CdAmp` from Chaplin et al. (2005, Eq. 4),
   `Cd/Cd0 = 1 + 2.3 s + 1.7 s^2`. That is a global relation: `s` is the r.m.s. cross-flow

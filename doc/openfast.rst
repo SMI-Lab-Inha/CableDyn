@@ -311,10 +311,16 @@ interpolation and the truncation are in :ref:`theory-nodewise-waves`.
   is read as SeaState reads it. A WaterKin ``CurrentMod 1`` table is added as on the grid route.
 * **Not supported** (the run stops at initialisation and names ``SEASTATE_GRID``): second-order
   wave kinematics (``WvDiffQTF``, ``WvSumQTF``), ``WaveMod = 6`` (kinematics read from files),
-  wave-current interaction (``WvCrntMod`` 1 or 2), SeaState's user current (``CurrMod = 2``), a
-  ``WaveTimeShift``, and the C API, whose host supplies the kinematics itself. FAST.Farm's
-  ``Mod_WaveField = 2`` needs nothing further: SeaState shifts the phases of its components for
-  each turbine before the grid and the node-wise sums use them.
+  wave-current interaction (``WvCrntMod`` 1 or 2), SeaState's user current (``CurrMod = 2``), and
+  the C API, whose host supplies the kinematics itself. A SeaState ``WaveTimeShift`` applies to
+  the node-wise sums as to the grid. FAST.Farm's ``Mod_WaveField = 2`` needs nothing further:
+  SeaState shifts the phases of its components for each turbine before the grid and the node-wise
+  sums use them.
+* **Lowest grid level.** SeaState keeps its grid levels in single precision. In a double-precision
+  OpenFAST a grid that reaches the seabed at a water depth that single precision rounds up (30.1 m)
+  has its lowest level below the seabed, where SeaState stores no waves or current, so
+  ``SEASTATE_GRID`` reads a fluid velocity that falls to zero over the last grid cell. The log
+  warns of it. ``SEASTATE_SPECTRAL`` is not affected, nor is a depth that is a multiple of 0.125 m.
 * **Restart and linearisation.** A checkpoint carries each node's values for its wave step, so a
   restarted run continues as the uninterrupted one. SeaState linearises only in still water, where
   the route has nothing to evaluate.

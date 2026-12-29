@@ -1737,7 +1737,8 @@ set the dynamic Newton controls with `dynamic_solver`. The stock MoorDyn keyword
 because CableDyn uses a Newton static initial condition, an implicit integrator, and
 caller-controlled output cadence. MoorDyn-F's `inertialF` is accepted as `1` only (CableDyn
 always returns the inertia of coupled bodies and rods; `0` and `2` are rejected by name), and
-`inertialF_rampT` is accepted and ignored.
+`inertialF_rampT` is accepted and ignored. MoorDyn-F's `WAVEKIN_RAMPT` (OpenFAST v5.0.1) is
+accepted as `0` only.
 
 (moordyn-c-wavekin)=
 ### MoorDyn-C `WaveKin` and `Currents` modes

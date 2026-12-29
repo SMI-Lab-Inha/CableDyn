@@ -126,7 +126,9 @@ The channels to read for an ALS check:
 
 - `<root>.CD.out`: `FairTen<L>` and `AnchTen<L>` of the intact lines give the tension transient
   and peak; the broken line's `FairTen1` falls to zero at the break and `AnchTen1` decays as the
-  line settles on the seabed.
+  line settles on the seabed. After the break `FairTen1` belongs to a free, slack end and can
+  show single-step spikes of a few MN; they act on no platform fairlead and are not design
+  loads.
 - `<root>.out`: the ElastoDyn `PtfmSurge`, `PtfmSway` and `PtfmYaw` channels give the platform
   drift and its new mean position.
 - The static equilibrium of every line is in `<root>.CD.static.out`.

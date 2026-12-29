@@ -188,7 +188,7 @@ index 000000000..4582c925b
 +)
 +
 +# Vertex check of the node-wise wave kinematics (WaterKin SEASTATE_SPECTRAL) against SeaState's own
-+# grid, with no coupled run: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]
++# grid, with no coupled run: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY] [WaveTimeShift]
 +add_executable(cabledyn_wavekin_check ${CABLEDYN_ROOT}/src/openfast/CableDyn_WaveKin_Check.f90)
 +target_link_libraries(cabledyn_wavekin_check cabledynlib versioninfolib)
 +
