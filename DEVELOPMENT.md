@@ -242,7 +242,7 @@ source tree. To build and check it locally:
 
 ```powershell
 git clone https://github.com/OpenFAST/openfast.git <openfast>
-git -C <openfast> checkout 2895884d2be01862173c88d70f86b358d2f1a50a
+git -C <openfast> checkout 190ed7ec464f341c7a66861480610b356e96aa9f
 ./integration/openfast/prepare_openfast_source.ps1 -OpenFASTRoot <openfast>
 cmake -S <openfast> -B <openfast-build-dir> -DCABLEDYN_ROOT=<CableDyn checkout>
 powershell -File integration/openfast/openfast_build_gate.ps1 -BuildDir <openfast-build-dir> -CaseFst <case.fst>

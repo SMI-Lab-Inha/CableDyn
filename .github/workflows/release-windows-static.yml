@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OpenFAST/openfast
-          ref: 2895884d2be01862173c88d70f86b358d2f1a50a
+          ref: 190ed7ec464f341c7a66861480610b356e96aa9f
           path: openfast
           # the history and tags: openfast.exe names its base by `git describe --tags`
           fetch-depth: 0
@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OpenFAST/r-test
-          ref: dd5feaaaa500ba7283140107806300d551cff0a7
+          ref: 63be288b3a252c86fe7340459151a8f34864e17f
           path: external-r-test
           persist-credentials: false
 

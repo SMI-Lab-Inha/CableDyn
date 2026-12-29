@@ -8,7 +8,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$OpenFASTRoot,
-    [string]$ExpectedRevision = '2895884d2be01862173c88d70f86b358d2f1a50a'
+    [string]$ExpectedRevision = '190ed7ec464f341c7a66861480610b356e96aa9f'
 )
 
 $ErrorActionPreference = 'Stop'
