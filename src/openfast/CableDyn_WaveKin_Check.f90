@@ -14,9 +14,11 @@ PROGRAM CableDyn_WaveKin_Check
    !! must give the values at the seabed: SeaState's sampler is asked there as the module asks it
    !! (CD_WaveField_Sample_Point), since it returns no kinematics below its water depth.
    !!
-   !!    cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]
+   !!    cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY] [WaveTimeShift]
    !!
-   !! A PtfmLocation pair applies FAST.Farm's Mod_WaveField = 2 phase shift. The program prints, per
+   !! A PtfmLocation pair applies FAST.Farm's Mod_WaveField = 2 phase shift. A WaveTimeShift (s)
+   !! moves the times at which SeaState's sampler is asked, the elevation included; the stored grid
+   !! is not shifted. The program prints, per
    !! quantity, the largest difference relative to the largest grid magnitude, and stops with a
    !! nonzero code when one exceeds TOL (single-precision FFT round-off of the grid).
    USE NWTC_Library
@@ -25,7 +27,7 @@ PROGRAM CableDyn_WaveKin_Check
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE GridInterp_Types, ONLY: GridInterp_MiscVarType
    USE CableDyn_Precision, ONLY: wp
-   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_NQ
+   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Locate_Step, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_NQ
    USE CableDyn, ONLY: CD_NWK_From_WaveField, CD_WaveField_Sample_Point
    IMPLICIT NONE
 
@@ -43,19 +45,20 @@ PROGRAM CableDyn_WaveKin_Check
    TYPE(SeaSt_InitOutputType)      :: InitOut
    TYPE(CD_NWK_Field)              :: f
    TYPE(GridInterp_MiscVarType)    :: gm
-   REAL(DbKi)                      :: interval
+   REAL(DbKi)                      :: interval, t_sim
    INTEGER(IntKi)                  :: ErrStat, nx, ny, nz, nt, i, j, k, it, nsel, steps(8), st, ix, iy, q
    CHARACTER(ErrMsgLen)            :: ErrMsg
    CHARACTER(1024)                 :: arg
    REAL(wp)                        :: val(CD_NWK_NQ, 2), der(CD_NWK_NQ, 2), xv, yv, zv, h, dz, gmax(4), dmax(4)
-   REAL(wp)                        :: smax(4), sdmax(4), zp, zlev, zeta, vb(CD_NWK_NQ, 2)
+   REAL(wp)                        :: smax(4), sdmax(4), zp, zlev, zeta, vb(CD_NWK_NQ, 2), s, t_mid
    REAL(SiKi)                      :: z1, z2, zt, pd, fv(3), fa(3), fam(3)
    INTEGER(IntKi)                  :: inwater, stride(2), stmod
    LOGICAL                         :: fail
 
    CALL NWTC_Init()
    IF (COMMAND_ARGUMENT_COUNT() < 1) THEN
-      WRITE (*, '(A)') 'usage: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]'
+      WRITE (*, '(A)') 'usage: cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY] '// &
+         '[WaveTimeShift]'
       STOP 2
    END IF
    CALL GET_COMMAND_ARGUMENT(1, InitInp%InputFile)
@@ -81,6 +84,10 @@ PROGRAM CableDyn_WaveKin_Check
    InitInp%defMSL2SWL = 0.0_ReKi
    InitInp%TMax = 10.0_DbKi
    InitInp%WaveTimeShift = 0.0_DbKi
+   IF (COMMAND_ARGUMENT_COUNT() >= 5) THEN
+      CALL GET_COMMAND_ARGUMENT(5, arg)
+      READ (arg, *) InitInp%WaveTimeShift
+   END IF
    InitInp%HasIce = .FALSE.
    InitInp%hasCurrField = .FALSE.
    InitInp%MHK = 0
@@ -148,7 +155,9 @@ PROGRAM CableDyn_WaveKin_Check
       smax = 0.0_wp
       sdmax = 0.0_wp
       DO it = 1, nsel
-         st = steps(it)
+         ! the simulation time whose wave time is the wave step steps(it), and that step again
+         t_sim = REAL(steps(it), DbKi)*REAL(f%dt, DbKi) - p%WaveField%WaveTimeShift
+         CALL CD_NWK_Locate_Step(REAL(t_sim, wp), REAL(p%WaveField%WaveTimeShift, wp), f%dt, st, s, t_mid)
          CALL CD_NWK_Set_Step(f, st)
          DO iy = 1, ny, stride(2)
             yv = REAL(p%WaveField%VolGridParams%pZero(3) + (iy - 1)*p%WaveField%VolGridParams%delta(3), wp)
@@ -162,7 +171,7 @@ PROGRAM CableDyn_WaveKin_Check
                   ELSE
                      zp = 0.4_wp*REAL(k, wp)
                   END IF
-                  CALL WaveField_GetNodeWaveKin(p%WaveField, gm, REAL(st, DbKi)*REAL(f%dt, DbKi), &
+                  CALL WaveField_GetNodeWaveKin(p%WaveField, gm, t_sim, &
                                                 REAL([xv, yv, zp], ReKi), .TRUE., .FALSE., inwater, z1, z2, zt, pd, &
                                                 fv, fa, fam, ErrStat, ErrMsg)
                   CALL CD_NWK_Eval(f, xv, yv, zp, f%m, val, der)
@@ -189,7 +198,9 @@ PROGRAM CableDyn_WaveKin_Check
       gmax = 0.0_wp
       dmax = 0.0_wp
       DO it = 1, nsel
-         st = steps(it)
+         ! the simulation time whose wave time is the wave step steps(it), and that step again
+         t_sim = REAL(steps(it), DbKi)*REAL(f%dt, DbKi) - p%WaveField%WaveTimeShift
+         CALL CD_NWK_Locate_Step(REAL(t_sim, wp), REAL(p%WaveField%WaveTimeShift, wp), f%dt, st, s, t_mid)
          CALL CD_NWK_Set_Step(f, st)
          DO iy = 1, ny, stride(2)
             yv = REAL(p%WaveField%VolGridParams%pZero(3) + (iy - 1)*p%WaveField%VolGridParams%delta(3), wp)
@@ -198,7 +209,7 @@ PROGRAM CableDyn_WaveKin_Check
                CALL CD_NWK_Eval(f, xv, yv, -h, f%m, vb, der)
                DO k = 1, SIZE(PEN)
                   zp = -h - PEN(k)
-                  CALL WaveField_GetNodeWaveKin(p%WaveField, gm, REAL(st, DbKi)*REAL(f%dt, DbKi), &
+                  CALL WaveField_GetNodeWaveKin(p%WaveField, gm, t_sim, &
                                                 CD_WaveField_Sample_Point(p%WaveField, [xv, yv, zp]), .TRUE., &
                                                 .FALSE., inwater, z1, z2, zt, pd, fv, fa, fam, ErrStat, ErrMsg)
                   CALL CD_NWK_Eval(f, xv, yv, zp, f%m, val, der)

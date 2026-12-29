@@ -146,7 +146,8 @@ MODULE CableDyn
    USE CableDyn_Provenance, ONLY: CD_Prov, CD_Prov_Write, CD_Fingerprint, CD_Fingerprint_Init, CD_Fingerprint_Add, &
                                   CD_Fingerprint_Hex
    USE CableDyn_Banner, ONLY: CD_Version
-   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_Hermite, &
+   USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Init, CD_NWK_Locate_Step, CD_NWK_Set_Step, &
+                                    CD_NWK_Eval, CD_NWK_Hermite, &
                                     CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_NQ, CD_NWK_OK, &
                                     CD_NWK_Velocity_Ratio
 
@@ -3098,9 +3099,6 @@ CONTAINS
       ELSE IF (inst_e%agg%host_current_enabled .AND. wf%Current_InitInput%CurrMod == 2_IntKi) THEN
          CALL SetErrStat( ErrID_Fatal, HEAD//'the user current of CurrMod 2, which SeaState keeps on its grid '// &
                           'only.'//ALT, ErrStat, ErrMsg, RoutineName )
-      ELSE IF (waves .AND. ABS(wf%WaveTimeShift) > 0.0_DbKi) THEN
-         CALL SetErrStat( ErrID_Fatal, HEAD//'a WaveTimeShift, which SeaState applies to its kinematics but not '// &
-                          'to its elevation.'//ALT, ErrStat, ErrMsg, RoutineName )
       END IF
       IF (ErrStat >= AbortErrLev) RETURN
       nf = inst_e%nfluid
@@ -3216,7 +3214,7 @@ CONTAINS
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
       character(*), parameter :: RoutineName = 'sample_nodewise'
       INTEGER(IntKi) :: i, n, es, stmod
-      REAL(wp) :: dt, s, v(3), xm(3), q(CD_NWK_NQ), z, zc, h, zeta, cur(3), profile_fv(3)
+      REAL(wp) :: dt, s, t_mid, v(3), xm(3), q(CD_NWK_NQ), z, zc, h, zeta, cur(3), profile_fv(3)
       LOGICAL :: waves, wet
       CHARACTER(ErrMsgLen) :: em
 
@@ -3246,10 +3244,12 @@ CONTAINS
       n = 0_IntKi
       s = 0.0_wp
       dt = 0.0_wp
+      t_mid = 0.0_wp
       IF (waves) THEN
          dt = inst_e%nwk%dt
-         n = INT(FLOOR(REAL(t_sample, wp)/dt + 1.0E-9_wp), IntKi)
-         s = MIN(MAX((REAL(t_sample, wp) - REAL(n, wp)*dt)/dt, 0.0_wp), 1.0_wp)
+         ! SeaState reads its whole wave field, the elevation included, at Time + WaveTimeShift; its
+         ! currents at Time
+         CALL CD_NWK_Locate_Step( REAL(t_sample, wp), REAL(wf%WaveTimeShift, wp), dt, n, s, t_mid )
          CALL CD_NWK_Set_Step( inst_e%nwk, INT(n) )
       END IF
       DO i = 1, inst_e%nfluid
@@ -3260,7 +3260,7 @@ CONTAINS
                v = 0.0_wp
                IF (inst_e%nwk_t > inst_e%nwk_tl) v = (inst_e%nwk_x(:, i) - inst_e%nwk_xl(:, i))/ &
                                                      REAL(inst_e%nwk_t - inst_e%nwk_tl, wp)
-               xm = inst_e%fx_xyz(:, i) + v*(REAL(n, wp)*dt + 0.5_wp*dt - REAL(t_pos, wp))
+               xm = inst_e%fx_xyz(:, i) + v*(t_mid - REAL(t_pos, wp))
                inst_e%nwk_p(i) = CD_NWK_Prefix( inst_e%nwk, &
                                  nwk_eval_depth( inst_e%nwk, MAX(z, xm(3)), ABS(v(3))*0.5_wp*dt ) )
                CALL CD_NWK_Eval( inst_e%nwk, xm(1), xm(2), xm(3), INT(inst_e%nwk_p(i)), inst_e%nwk_val(:, :, i), &

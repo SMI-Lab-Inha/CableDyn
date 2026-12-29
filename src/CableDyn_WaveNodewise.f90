@@ -68,7 +68,7 @@ MODULE CableDyn_WaveNodewise
   PRIVATE
 
   PUBLIC :: CD_NWK_Field, CD_NWK_Init, CD_NWK_Set_Step, CD_NWK_Set_Times, CD_NWK_Eval, CD_NWK_Hermite
-  PUBLIC :: CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_Velocity_Ratio
+  PUBLIC :: CD_NWK_Locate_Step, CD_NWK_Prefix, CD_NWK_Dropped, CD_NWK_End, CD_NWK_Velocity_Ratio
 
   INTEGER, PARAMETER, PUBLIC :: CD_NWK_OK = 0, CD_NWK_BADINPUT = 1
   !> quantities: 1-3 velocity, 4-6 acceleration, 7 free-surface elevation, 8 dynamic pressure
@@ -347,6 +347,21 @@ CONTAINS
     r = -1.0_wp
     IF (den > 0.0_wp) r = SQRT(num/den)
   END FUNCTION CD_NWK_Velocity_Ratio
+
+  PURE SUBROUTINE CD_NWK_Locate_Step(time, shift, dt, n, s, t_mid)
+    !! The wave step n and the fraction s in [0, 1] of it at which the sea of the simulation time
+    !! `time` is read: the wave time is time + shift (SeaState's WaveTimeShift), which may be
+    !! negative (the components are periodic, CD_NWK_Set_Step). t_mid is the simulation time of the
+    !! middle of that step, to which a node is advanced for its evaluation.
+    REAL(wp), INTENT(IN) :: time, shift, dt
+    INTEGER, INTENT(OUT) :: n
+    REAL(wp), INTENT(OUT) :: s, t_mid
+    REAL(wp) :: tw
+    tw = time + shift
+    n = FLOOR(tw/dt + 1.0E-9_wp)
+    s = MIN(MAX((tw - REAL(n, wp)*dt)/dt, 0.0_wp), 1.0_wp)
+    t_mid = REAL(n, wp)*dt + 0.5_wp*dt - shift
+  END SUBROUTINE CD_NWK_Locate_Step
 
   SUBROUTINE CD_NWK_Set_Step(f, n)
     !! Hold the time phasors exp(j omega t) of wave steps n and n + 1 (shared by every node).
