@@ -138,7 +138,7 @@ MODULE CableDyn
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
    USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
-                                CD_WAVEGRID_DIR_TOL, &
+                                CD_WaveGrid_Sample_Point, CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
    USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
@@ -358,7 +358,7 @@ MODULE CableDyn
    INTEGER(IntKi), SAVE :: g_serial = 0   ! monotonic generation counter (Init/rebuild mints)
 
    PUBLIC :: CD_Init
-   PUBLIC :: CD_NWK_From_WaveField
+   PUBLIC :: CD_NWK_From_WaveField, CD_WaveField_Sample_Point
    PUBLIC :: CD_UpdateStates
    PUBLIC :: CD_CalcOutput
    PUBLIC :: CD_CalcContStateDeriv
@@ -2367,7 +2367,7 @@ CONTAINS
             nodeInWater = 0_IntKi
          ELSE
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., &
+                                           CD_WaveField_Sample_Point( p%WaveField, inst_e%fx_smp(:, i) ), .TRUE., &
                                            inst_e%agg%host_current_enabled, nodeInWater, &
                                            zeta1, zeta2, zeta, pdyn, fv, fa, famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -2420,7 +2420,8 @@ CONTAINS
             ! subtract both, then restore the analytically reconstructed steady
             ! current. The remainder from the first sample is dynamic current.
             CALL WaveField_GetNodeWaveKin( p%WaveField, m%WaveField_m, t_sample, &
-                                           REAL(inst_e%fx_smp(:, i), ReKi), .TRUE., .FALSE., nodeInWater, &
+                                           CD_WaveField_Sample_Point( p%WaveField, inst_e%fx_smp(:, i) ), .TRUE., &
+                                           .FALSE., nodeInWater, &
                                            wave_zeta1, wave_zeta2, wave_zeta, wave_pdyn, wave_fv, wave_fa, &
                                            wave_famcf, ErrStat2, ErrMsg2 )
             CALL SetErrStat( ErrStat2, ErrMsg2, ErrStat, ErrMsg, RoutineName )
@@ -3007,6 +3008,17 @@ CONTAINS
       END IF
    END FUNCTION fluid_block_label
 
+   PURE FUNCTION CD_WaveField_Sample_Point( wf, x ) RESULT(pos)
+      !! The point, in OpenFAST's real kind, at which SeaState and InflowWind are asked for the
+      !! fluid at x: at the seabed for a node below it (CD_WaveGrid_Sample_Point). Since OpenFAST
+      !! 5.0.1 SeaState returns zero wave kinematics, with its interpolation indices not set, for any
+      !! point below -EffWtrDpth. Every call of their getters goes through here.
+      TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
+      REAL(wp),                  INTENT(IN   ) :: x(3)
+      REAL(ReKi) :: pos(3)
+      pos = REAL(CD_WaveGrid_Sample_Point( x, REAL(wf%EffWtrDpth, wp) ), ReKi)
+   END FUNCTION CD_WaveField_Sample_Point
+
    SUBROUTINE CD_NWK_From_WaveField( wf, g, tol, f, ErrStat, ErrMsg )
       !! Build the node-wise field (CableDyn_WaveNodewise) from SeaState's first-order wave
       !! components: WaveElevC0 (re, im per frequency i = 0 .. NStepWave/2), WaveDirArr, the
@@ -3280,7 +3292,7 @@ CONTAINS
                END IF
             END IF
             IF (wf%hasCurrField) THEN
-               inst_e%nwk_pos(:, 1) = REAL(inst_e%fx_xyz(:, i), ReKi)
+               inst_e%nwk_pos(:, 1) = CD_WaveField_Sample_Point( wf, inst_e%fx_xyz(:, i) )
                CALL IfW_FlowField_GetVelAcc( wf%CurrField, -1_IntKi, t_sample, inst_e%nwk_pos, inst_e%nwk_dcv, &
                                              inst_e%nwk_dca, es, em, PosOffset=[0.0_ReKi, 0.0_ReKi, wf%EffWtrDpth] )
                IF (es >= AbortErrLev) THEN
@@ -3702,7 +3714,9 @@ CONTAINS
       DO i = 1, inst_e%nfluid
          surface = MIN(inst_e%fx_wl(i), 0.0_wp)
          IF (inst_e%fx_smp(3, i) > MAX(inst_e%fx_wl(i), surface)) CYCLE
-         pos = [inst_e%fx_smp(1, i), inst_e%fx_smp(2, i), inst_e%fx_smp(3, i) + dep]
+         ! the point the field is read at: a node in the seabed reads it at the seabed
+         pos = CD_WaveGrid_Sample_Point( inst_e%fx_smp(:, i), dep )
+         pos(3) = pos(3) + dep
          IF (wf%CurrField%RotateWindBox) THEN
             rel = MATMUL(REAL(wf%CurrField%RotToWind, wp), pos - REAL(wf%CurrField%RefPosition, wp)) + &
                   REAL(wf%CurrField%RefPosition, wp)

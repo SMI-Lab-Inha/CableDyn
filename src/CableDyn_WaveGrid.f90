@@ -27,12 +27,16 @@ MODULE CableDyn_WaveGrid
   !! SeaState does not use WaveDir in that mode: the grid data are the sea. A coarse axis is then
   !! judged from the data themselves (CD_WaveGrid_Field_Varies): the field must be the same at
   !! every grid point along that axis, within CD_WAVEGRID_FIELD_RTOL of its largest magnitude.
+  !!
+  !! The module also holds the point at which the host's fields are read for a node
+  !! (CD_WaveGrid_Sample_Point): a node resting in the seabed takes the kinematics at the seabed.
   USE CableDyn_Precision, ONLY: wp
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance
+  PUBLIC :: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
+            CD_WaveGrid_Sample_Point
 
   !> the tolerance on a wave direction taken as along a grid axis (deg)
   REAL(wp), PARAMETER, PUBLIC :: CD_WAVEGRID_DIR_TOL = 1.0E-4_wp
@@ -43,6 +47,23 @@ MODULE CableDyn_WaveGrid
   INTEGER, PARAMETER, PUBLIC :: CD_WAVEGRID_COARSE_HALF_NODES = 2
 
 CONTAINS
+
+  PURE FUNCTION CD_WaveGrid_Sample_Point(x, depth) RESULT(xs)
+    !! The point at which the host's wave and current fields are read for a node at x: x itself,
+    !! raised to the seabed z = -depth when the node lies below it. A grounded line rests a small
+    !! static penetration into the seabed springs, where the fluid acting on it is that at the
+    !! seabed. SeaState returns no wave kinematics below -EffWtrDpth (OpenFAST 5.0.1; earlier
+    !! versions clamped the depth themselves), so without this a grounded node would lose them.
+    !!
+    !! `depth` is the host's depth, converted exactly from the host's real kind. The result may
+    !! then be converted back to that kind: rounding is monotone and -depth is one of its numbers,
+    !! so no rounding puts the point below the host's seabed. A NaN stays a NaN.
+    REAL(wp), INTENT(IN) :: x(3), depth
+    REAL(wp) :: xs(3)
+
+    xs = x
+    IF (x(3) < -depth) xs(3) = -depth
+  END FUNCTION CD_WaveGrid_Sample_Point
 
   PURE LOGICAL FUNCTION CD_WaveGrid_Along_Axis(direction, axis) RESULT(along)
     !! Whether a wave direction (deg, from +x toward +y, the direction of travel) is along the

@@ -10,6 +10,9 @@ PROGRAM CableDyn_WaveKin_Check
    !! elevation are compared with the stored grid. With wave stretching (WaveStMod 1 to 3) the
    !! stretched values are compared with SeaState's own sampler (WaveField_GetNodeWaveKin) at
    !! points above or beside the vertices where the sampler reads grid levels only.
+   !! At points below the seabed, where a grounded line rests in the seabed springs, both routes
+   !! must give the values at the seabed: SeaState's sampler is asked there as the module asks it
+   !! (CD_WaveField_Sample_Point), since it returns no kinematics below its water depth.
    !!
    !!    cabledyn_wavekin_check <SeaState input> [WtrDpth] [PtfmLocationX PtfmLocationY]
    !!
@@ -23,10 +26,11 @@ PROGRAM CableDyn_WaveKin_Check
    USE GridInterp_Types, ONLY: GridInterp_MiscVarType
    USE CableDyn_Precision, ONLY: wp
    USE CableDyn_WaveNodewise, ONLY: CD_NWK_Field, CD_NWK_Set_Step, CD_NWK_Eval, CD_NWK_NQ
-   USE CableDyn, ONLY: CD_NWK_From_WaveField
+   USE CableDyn, ONLY: CD_NWK_From_WaveField, CD_WaveField_Sample_Point
    IMPLICIT NONE
 
    REAL(wp), PARAMETER :: TOL = 1.0E-5_wp
+   REAL(wp), PARAMETER :: PEN(5) = [0.0_wp, 1.0E-7_wp, 1.0E-4_wp, 0.02_wp, 5.0_wp] !< depths below the seabed (m)
    TYPE(SeaSt_InitInputType)       :: InitInp
    TYPE(SeaSt_InputType)           :: u
    TYPE(SeaSt_ParameterType)       :: p
@@ -44,7 +48,7 @@ PROGRAM CableDyn_WaveKin_Check
    CHARACTER(ErrMsgLen)            :: ErrMsg
    CHARACTER(1024)                 :: arg
    REAL(wp)                        :: val(CD_NWK_NQ, 2), der(CD_NWK_NQ, 2), xv, yv, zv, h, dz, gmax(4), dmax(4)
-   REAL(wp)                        :: smax(4), sdmax(4), zp, zlev, zeta
+   REAL(wp)                        :: smax(4), sdmax(4), zp, zlev, zeta, vb(CD_NWK_NQ, 2)
    REAL(SiKi)                      :: z1, z2, zt, pd, fv(3), fa(3), fam(3)
    INTEGER(IntKi)                  :: inwater, stride(2), stmod
    LOGICAL                         :: fail
@@ -179,6 +183,43 @@ PROGRAM CableDyn_WaveKin_Check
       CALL report('stretched velocity', 1)
       CALL report('stretched acceleration', 2)
       CALL report('stretched pressure', 3)
+   END IF
+   ! a grounded node: a few penetrations into the seabed, from round-off to metres, at the vertices
+   IF (REAL(p%WaveField%GridDepth, wp) >= h*(1.0_wp - 1.0E-6_wp)) THEN
+      gmax = 0.0_wp
+      dmax = 0.0_wp
+      DO it = 1, nsel
+         st = steps(it)
+         CALL CD_NWK_Set_Step(f, st)
+         DO iy = 1, ny, stride(2)
+            yv = REAL(p%WaveField%VolGridParams%pZero(3) + (iy - 1)*p%WaveField%VolGridParams%delta(3), wp)
+            DO ix = 1, nx, stride(1)
+               xv = REAL(p%WaveField%VolGridParams%pZero(2) + (ix - 1)*p%WaveField%VolGridParams%delta(2), wp)
+               CALL CD_NWK_Eval(f, xv, yv, -h, f%m, vb, der)
+               DO k = 1, SIZE(PEN)
+                  zp = -h - PEN(k)
+                  CALL WaveField_GetNodeWaveKin(p%WaveField, gm, REAL(st, DbKi)*REAL(f%dt, DbKi), &
+                                                CD_WaveField_Sample_Point(p%WaveField, [xv, yv, zp]), .TRUE., &
+                                                .FALSE., inwater, z1, z2, zt, pd, fv, fa, fam, ErrStat, ErrMsg)
+                  CALL CD_NWK_Eval(f, xv, yv, zp, f%m, val, der)
+                  IF (ANY(ABS(val(:, 1) - vb(:, 1)) > 0.0_wp)) THEN
+                     WRITE (*, '(A)') '  the node-wise value below the seabed is not the one at the seabed'
+                     fail = .TRUE.
+                  END IF
+                  DO q = 1, 3
+                     CALL acc(1, REAL(fv(q), wp), val(q, 1))
+                     CALL acc(2, REAL(fa(q), wp), val(q + 3, 1))
+                  END DO
+                  CALL acc(3, REAL(pd, wp), val(8, 1))
+                  CALL acc(4, REAL(zt, wp), val(7, 1))
+               END DO
+            END DO
+         END DO
+      END DO
+      CALL report('seabed velocity', 1)
+      CALL report('seabed acceleration', 2)
+      CALL report('seabed pressure', 3)
+      CALL report('elevation there', 4)
    END IF
    IF (fail) THEN
       WRITE (*, '(A)') 'FAIL: the node-wise kinematics differ from the SeaState grid beyond the tolerance'

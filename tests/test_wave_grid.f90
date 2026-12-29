@@ -9,12 +9,15 @@ PROGRAM test_wave_grid
   !!     short-crested sea; NX = 2 for every sea not along y; an aligned sea (NY = 2 at 0 or
   !!     180 deg, NX = 2 at 90 or 270 deg) and a finer grid (NX = NY = 3) are never coarse;
   !!   * positions read at one time and sampled at another are advanced by their velocity;
+  !!   * a node below the seabed is sampled at the seabed, also after the point is rounded to the
+  !!     host's single precision; any other point is sampled as it is;
   !!   * OPTION waveGridCheck reaches the coupled aggregate (the mixed IEA-15 MW example deck, the
   !!     first argument): error by default and as written, warn as written, any other value is
   !!     refused by name.
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, &
-                               CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL, CD_WaveGrid_Advance
+                               CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL, CD_WaveGrid_Advance, &
+                               CD_WaveGrid_Sample_Point
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_End, CD_AGG_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_VALUE, IEEE_QUIET_NAN
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
@@ -126,6 +129,45 @@ PROGRAM test_wave_grid
     CALL require(.NOT. ANY(ABS(xs - x0) > 0.0_wp), 'without a history the positions are sampled as read')
     xs = CD_WaveGrid_Advance(x0 + u, x0, 1.0_wp, 0.5_wp, 1.0_wp)
     CALL require(.NOT. ANY(ABS(xs - (x0 + u)) > 0.0_wp), 'at their own time the positions are sampled as read')
+  END BLOCK
+
+  ! the point the host is asked at for a node in the seabed. The depths have no exact single- or
+  ! double-precision value, and the penetrations go from below the round-off of the depth to 5 m
+  BLOCK
+    REAL(wp), PARAMETER :: DEPTHS(4) = [14.1_wp, 200.1_wp, 86.7_wp, 1830.3_wp]
+    REAL(wp), PARAMETER :: PEN(7) = [0.0_wp, 1.0e-12_wp, 1.0e-7_wp, 1.0e-6_wp, 1.0e-4_wp, 0.02_wp, 5.0_wp]
+    REAL(REAL32) :: h4, p4
+    REAL(wp) :: h8, x(3), xs(3)
+    INTEGER :: i, j
+    DO i = 1, SIZE(DEPTHS)
+      h4 = REAL(DEPTHS(i), REAL32)
+      h8 = DEPTHS(i)
+      DO j = 1, SIZE(PEN)
+        ! a single-precision host: SeaState's test is pos(3) < -EffWtrDpth in REAL32
+        x = [12.3_wp, -4.5_wp, -REAL(h4, wp) - PEN(j)]
+        xs = CD_WaveGrid_Sample_Point(x, REAL(h4, wp))
+        p4 = REAL(xs(3), REAL32)
+        CALL require(.NOT. p4 < -h4 .AND. .NOT. p4 > -h4, 'a node in the seabed is sampled at the seabed (single)')
+        CALL require(.NOT. ANY(ABS(xs(1:2) - x(1:2)) > 0.0_wp), 'its horizontal position is kept')
+        ! the node of a double-precision deck depth, above or below the rounded host depth
+        x(3) = -h8 - PEN(j)
+        xs = CD_WaveGrid_Sample_Point(x, REAL(h4, wp))
+        p4 = REAL(xs(3), REAL32)
+        CALL require(.NOT. p4 < -h4, 'the round-off of the depth puts no node below the seabed')
+        ! a double-precision host
+        xs = CD_WaveGrid_Sample_Point(x, h8)
+        CALL require(.NOT. ABS(xs(3) + h8) > 0.0_wp, 'a node in the seabed is sampled at the seabed (double)')
+      END DO
+      x = [12.3_wp, -4.5_wp, -h8 + 0.01_wp]
+      CALL require(.NOT. ANY(ABS(CD_WaveGrid_Sample_Point(x, h8) - x) > 0.0_wp), &
+                   'a node above the seabed is sampled where it is')
+    END DO
+    x = [0.0_wp, 0.0_wp, 3.0_wp]
+    CALL require(.NOT. ANY(ABS(CD_WaveGrid_Sample_Point(x, 50.0_wp) - x) > 0.0_wp), &
+                 'a node above the still-water level is sampled where it is')
+    x(3) = nan
+    xs = CD_WaveGrid_Sample_Point(x, 50.0_wp)
+    CALL require(xs(3) /= xs(3), 'a NaN position is not hidden')
   END BLOCK
 
   ! the deck option, through the aggregate the OpenFAST shell reads it from
