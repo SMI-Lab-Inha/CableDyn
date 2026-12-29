@@ -160,16 +160,16 @@ def _free_point_deck(tmp_path: Path, friction: str = "none") -> Path:
 
 
 @pytest.mark.parametrize("host_fluid", [False, True], ids=["point", "aggregate"])
-def test_a_route_without_friction_says_so(tmp_path, host_fluid):
+def test_friction_holds_a_line_of_a_free_point(tmp_path, host_fluid):
     with CableDyn() as model:
         model.set_host_fluid(host_fluid)
         model.init_deck(_free_point_deck(tmp_path))
         notes = _drift(model.init_notes)
         assert len(notes) == 1
         assert "line 1 lies" in notes[0]
-        assert "Seabed friction (frictionMu), which would hold it, is not supported" in notes[0]
-        with pytest.raises(CableDynError, match="seabed friction is not supported"):
-            model.init_deck(_free_point_deck(tmp_path, "0.5"))
+        assert "Set frictionMu to hold it" in notes[0]
+        model.init_deck(_free_point_deck(tmp_path, "0.5"))
+        assert _drift(model.init_notes) == []
 
 
 def test_a_failed_initialisation_keeps_its_notes_and_the_model(tmp_path):

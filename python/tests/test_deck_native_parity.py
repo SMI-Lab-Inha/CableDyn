@@ -1306,10 +1306,7 @@ _FAILURE = ("FAILURE", "ID Point Lines FailTime FailTen", "1 1 1 10.0 0")
 def test_failure_needs_the_dynamic_point_system_route():
     DeckFile.from_text(_section(_HELD, *_FAILURE))
     _rejects(_section(_STATIC, *_FAILURE), r"FAILURE requires a dynamic deck \(dtM and TMax\)")
-    _rejects(
-        _section(_options(_HELD, "0.5 frictionMu"), *_FAILURE),
-        "FAILURE deck does not support seabed friction",
-    )
+    DeckFile.from_text(_section(_options(_HELD, "0.5 frictionMu"), *_FAILURE))
     finite = _edit(_HELD, ("1.674e9 -1.0 0.0", "1.674e9 -1.0 1.0e4"))
     _rejects(_section(finite, *_FAILURE), "FAILURE is not supported on finite-EI decks")
     rod_failure = ("FAILURE", "ID Point Lines FailTime FailTen", "1 3 1 10.0 0")
