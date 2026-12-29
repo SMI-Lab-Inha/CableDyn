@@ -3431,9 +3431,7 @@ class _Loader:
             model.add_stiffener(_native_int(t[0]), t[1][-1], *(_f(token) for token in t[2:8]))
         for row in self.rows("LIMITS"):
             t = row.tokens
-            model.add_limits(
-                _native_int(t[0]), breaking_load=_f(t[1]), min_bend_radius=_f(t[2])
-            )
+            model.add_limits(_native_int(t[0]), breaking_load=_f(t[1]), min_bend_radius=_f(t[2]))
         for row in self.rows("VIV"):
             t = row.tokens
             item = model.line_types[t[0]]
