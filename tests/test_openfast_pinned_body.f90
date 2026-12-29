@@ -23,7 +23,10 @@ PROGRAM test_openfast_pinned_body
   !!      restores it leaves the march bit-identical, and a fresh instance overlaid with the
   !!      checkpoint state returns the same loads before the next step and continues bit for bit;
   !!   7) PtfmInit moves the node and turns the body with the platform, and the static initial
-  !!      condition balances the moment about the node (1e-6);
+  !!      condition balances the moment about the node (1e-6); a Coupled and a CoupledPinned body
+  !!      with a reference attitude of their own start at R = R_platform R_ref, by hand for quarter
+  !!      turns and against elementary rotations for roll, pitch and yaw together, and a Coupled
+  !!      body keeps that attitude while the host holds the initial orientation;
   !!   8) a body held by stiff tethers sub-cycles a coarse coupling step it could not take
   !!      explicitly and matches a run at the sub-step size; the node orientation and angular
   !!      rates are ignored;
@@ -79,6 +82,7 @@ PROGRAM test_openfast_pinned_body
   CALL case_probe()
   CALL case_state()
   CALL case_ptfm_static()
+  CALL case_ptfm_reference_attitude()
   CALL case_substep()
   CALL case_mixed_hosts()
   CALL case_shell_start()
@@ -1101,6 +1105,123 @@ CONTAINS
       CALL CD_AGG_End(agg, es, em)
     END DO
   END SUBROUTINE case_ptfm_static
+
+  SUBROUTINE case_ptfm_reference_attitude()
+    !! The order of the platform's initial rotation and a body's own reference attitude. A vector b
+    !! of the body frame is R_ref b in platform axes and R_platform (R_ref b) in global axes, with
+    !! R_ref = Rx(r1) Ry(r2) Rz(r3) (the deck angles) and R_platform = Rz(yaw) Ry(pitch) Rx(roll).
+    !! By hand: a body turned 90 deg about x has its z axis along -y; a platform yaw of 90 deg
+    !! carries -y to +x. In the other order (the yaw first, then 90 deg about x) it would point
+    !! along -y.
+    REAL(wp), PARAMETER :: Q = 90.0_wp
+    REAL(wp) :: rot(3, 3)
+
+    CALL ptfm_attitude('Coupled', [Q, 0.0_wp, 0.0_wp], [0.0_wp, 0.0_wp, Q], rot)
+    CALL require(nan_max_abs(rot(:, 3) - [1.0_wp, 0.0_wp, 0.0_wp]) <= 1.0e-12_wp, &
+                 'ptfm-attitude:Coupled, by hand: the body z axis points along +x')
+    CALL ptfm_attitude('CoupledPinned', [Q, 0.0_wp, 0.0_wp], [0.0_wp, 0.0_wp, Q], rot)
+    CALL require(nan_max_abs(rot(:, 3) - [1.0_wp, 0.0_wp, 0.0_wp]) <= 1.0e-12_wp, &
+                 'ptfm-attitude:CoupledPinned, by hand: the body z axis points along +x')
+    CALL ptfm_attitude('Coupled', [20.0_wp, -35.0_wp, 50.0_wp], [8.0_wp, -11.0_wp, 25.0_wp], rot)
+    CALL ptfm_attitude('CoupledPinned', [20.0_wp, -35.0_wp, 50.0_wp], [8.0_wp, -11.0_wp, 25.0_wp], rot)
+  END SUBROUTINE case_ptfm_reference_attitude
+
+  SUBROUTINE ptfm_attitude(attachment, ref_deg, ptfm_deg, rot)
+    !! One body (attachment Coupled or CoupledPinned) with the deck angles ref_deg on a platform
+    !! displaced by PtfmInit (surge, sway, heave and ptfm_deg): the start pose of the body and of
+    !! its line attachment, and, for a Coupled body, the pose after steps with the host held.
+    CHARACTER(*), INTENT(IN) :: attachment
+    REAL(wp), INTENT(IN) :: ref_deg(3), ptfm_deg(3)
+    REAL(wp), INTENT(OUT) :: rot(3, 3)
+    REAL(wp), PARAMETER :: XB(3) = [4.0_wp, -3.0_wp, -8.0_wp], PB(3) = [0.5_wp, -1.0_wp, 1.5_wp], DT = 0.02_wp
+    REAL(wp), PARAMETER :: D2R = PI/180.0_wp
+    TYPE(CD_AGG_ModuleType) :: agg
+    REAL(wp), ALLOCATABLE :: p(:, :), v(:, :), a(:, :), f(:, :), o(:, :, :), w(:, :)
+    REAL(wp) :: ptfm(6), rp(3, 3), want(3, 3), node(3), s(24)
+    INTEGER :: u, es, n, i, it
+    LOGICAL :: cv, st
+    CHARACTER(512) :: em
+
+    OPEN (NEWUNIT=u, FILE='pinbody_attitude.dat', STATUS='REPLACE', ACTION='WRITE')
+    CALL write_header(u, 'body with a reference attitude on a displaced platform')
+    CALL write_md_body(u, attachment, XB, ref_deg, 300.0_wp, [0.0_wp, 0.0_wp, 0.0_wp], [40.0_wp, 40.0_wp, 40.0_wp], &
+                       0.1_wp)
+    WRITE (u, '(A)') '--- POINTS ---'
+    WRITE (u, '(A)') 'ID Type X Y Z Mass Vol CdA Ca'
+    WRITE (u, '(A)') '(-) (-) (m) (m) (m) (kg) (m3) (m2) (-)'
+    WRITE (u, '(A)') '1 Body1 '//num(PB(1))//' '//num(PB(2))//' '//num(PB(3))//' 0 0 0 0'
+    WRITE (u, '(A)') '2 Fixed 60.0 10.0 -30.0 0 0 0 0'
+    WRITE (u, '(A)') '--- LINES ---'
+    WRITE (u, '(A)') 'ID NodeA NodeB Outputs'
+    WRITE (u, '(A)') '(-) (-) (-) (-)'
+    WRITE (u, '(A)') '1 1 2 -'
+    WRITE (u, '(A)') '--- SECTIONS ---'
+    WRITE (u, '(A)') 'LineID LineType Length NumSegs'
+    WRITE (u, '(A)') '(-) (-) (m) (-)'
+    WRITE (u, '(A)') '1 line 68.0 14'
+    CALL write_options(u, 30.0_wp, 'deck')
+    CLOSE (u)
+
+    ptfm = [2.0_wp, -1.0_wp, 0.5_wp, ptfm_deg*D2R]
+    rp = MATMUL(axis_rotation(3, ptfm(6)), MATMUL(axis_rotation(2, ptfm(5)), axis_rotation(1, ptfm(4))))
+    want = MATMUL(axis_rotation(1, ref_deg(1)*D2R), MATMUL(axis_rotation(2, ref_deg(2)*D2R), &
+                                                           axis_rotation(3, ref_deg(3)*D2R)))
+    want = MATMUL(rp, want)
+    node = ptfm(1:3) + MATMUL(rp, XB)
+    rot = 0.0_wp
+    CALL CD_AGG_Init_From_Deck(agg, 'pinbody_attitude.dat', DT, es, em, ptfm_init=ptfm)
+    CALL require(es == CD_AGG_OK, 'ptfm-attitude:init '//attachment//': '//TRIM(em))
+    IF (es /= CD_AGG_OK) RETURN
+    n = CD_AGG_NMovingPoints(agg, es, em)
+    ALLOCATE (p(3, n), v(3, n), a(3, n), f(3, n), w(3, n), o(3, 3, n))
+    CALL CD_AGG_CalcOutput(agg, es, em)
+    CALL CD_AGG_GetMovingPointMesh(agg, p, v, a, f, es, em)
+    CALL CD_AGG_Get_Rigid6_States(agg, s, es, em)
+    rot = RESHAPE(s(16:24), [3, 3])
+    WRITE (*, '(A,3F7.1,A,3F7.1,A,ES10.3)') 'PtfmInit, '//attachment//' body at ', ref_deg, ' deg, platform at ', &
+      ptfm_deg, ' deg: |R - R_platform R_ref| ', nan_max_abs(rot - want)
+    CALL require(nan_max_abs(s(1:3) - node) <= 1.0e-12_wp .AND. nan_max_abs(p(:, n) - node) <= 1.0e-12_wp, &
+                 'ptfm-attitude:the reference point moves with the platform, '//attachment)
+    CALL require(nan_max_abs(rot - want) <= 1.0e-12_wp, 'ptfm-attitude:R = R_platform R_ref, '//attachment)
+    CALL require(coupled_block(agg, node + MATMUL(want, PB)) > 0, &
+                 'ptfm-attitude:the line starts at the turned attachment, '//attachment)
+    IF (attachment == 'Coupled') THEN
+      ! the host's orientation is the global-to-local matrix, held at its initial value
+      DO i = 1, n
+        o(:, :, i) = TRANSPOSE(rp)
+      END DO
+      v = 0.0_wp
+      a = 0.0_wp
+      w = 0.0_wp
+      DO i = 1, 5
+        CALL CD_AGG_Step_Moving(agg, DT, p, v, a, cv, st, it, es, em, t_committed=REAL(i, wp)*DT, orientation=o, &
+                                angular_velocity=w, angular_acceleration=w)
+        CALL require(es == CD_AGG_OK, 'ptfm-attitude:step: '//TRIM(em))
+        IF (es /= CD_AGG_OK) EXIT
+      END DO
+      CALL CD_AGG_Get_Rigid6_States(agg, s, es, em)
+      CALL require(nan_max_abs(RESHAPE(s(16:24), [3, 3]) - want) <= 1.0e-12_wp, &
+                   'ptfm-attitude:a held host keeps the start attitude')
+    END IF
+    CALL CD_AGG_End(agg, es, em)
+  END SUBROUTINE ptfm_attitude
+
+  PURE FUNCTION axis_rotation(axis, ang) RESULT(r)
+    !! The rotation by ang (rad) about global axis 1, 2 or 3: r carries axis j to axis k by ang,
+    !! (axis, j, k) cyclic.
+    INTEGER, INTENT(IN) :: axis
+    REAL(wp), INTENT(IN) :: ang
+    REAL(wp) :: r(3, 3)
+    INTEGER :: j, k
+    j = MOD(axis, 3) + 1
+    k = MOD(j, 3) + 1
+    r = 0.0_wp
+    r(axis, axis) = 1.0_wp
+    r(j, j) = COS(ang)
+    r(k, j) = SIN(ang)
+    r(j, k) = -SIN(ang)
+    r(k, k) = COS(ang)
+  END FUNCTION axis_rotation
 
   ! --------------------------------------------------------------------------------------------- !
   ! 8: sub-stepping and the ignored node rotation                                                 !

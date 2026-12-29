@@ -745,8 +745,10 @@ CONTAINS
       ! Initial platform displacement (PtfmInit): the deck's Coupled/Vessel points are
       ! rigid-transformed BEFORE the build, so the true-Newton static equilibrium is
       ! solved at the DISPLACED pose -- correct by construction, never an implicit step
-      ! from the undisplaced statics. Mirrors MoorDyn-F's convention exactly: the ZYX
-      ! (3-2-1) DCM applied transposed, mesh reference positions kept at the UNDISPLACED
+      ! from the undisplaced statics. The convention is MoorDyn-F's: the ZYX (3-2-1)
+      ! DCM applied transposed, a body's own reference attitude turned by the platform's
+      ! (R = M^T R_ref; MoorDyn-F multiplied the two in the other order before OpenFAST
+      ! 5.0.1), mesh reference positions kept at the UNDISPLACED
       ! deck coordinates, and the initial displacement carried in TranslationDisp (the
       ! glue's motion mapping anchors on reference positions).
       ptfm6 = 0.0_R8Ki
