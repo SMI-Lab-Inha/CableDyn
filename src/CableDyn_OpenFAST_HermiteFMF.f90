@@ -980,7 +980,9 @@ CONTAINS
         target_d0_acceleration(:, 1) = cross3(alpha_local, target_d0(:, 1)) + cross3(omega_local, target_d0_rate(:, 1))
       END IF
     END IF
-    IF (PRESENT(u_twist) .AND. .NOT. self%line%torsion%active) THEN
+    ! (a cable whose condensed torsion ended with a released end takes the twist without effect)
+    IF (PRESENT(u_twist) .AND. .NOT. (self%line%torsion%active .OR. &
+                                      (self%line%rel_base .AND. self%line%rel_torsion))) THEN
       ErrStat = CD_HFMF_BADINPUT
       ErrMsg = 'CD_HFMF_UpdateStates: u_twist needs a cable with torsion'
       RETURN
@@ -1371,15 +1373,16 @@ CONTAINS
   SUBROUTINE apply_release_flags(self)
     !! A released end follows no parent: its connection direction and torsion frame are switched
     !! off, from the configured flags and the line's released ends (so a rewind or a reload of a
-    !! mirror puts them back).
+    !! mirror puts them back). The condensed torsion ends with the first free end, so no parent
+    !! turns a torsion frame then, not that of the end still held either.
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
     LOGICAL :: free_a
     IF (.NOT. self%releasable) RETURN
     free_a = self%line%released(coupled_end(self))
     self%has_parent_endconn = self%cfg_parent(1) .AND. .NOT. free_a
     self%has_parent_endconn_b = self%cfg_parent(2) .AND. .NOT. self%line%released(1)
-    self%tors_parent = self%cfg_parent(3) .AND. .NOT. free_a
-    self%tors_parent_b = self%cfg_parent(4) .AND. .NOT. self%line%released(1)
+    self%tors_parent = self%cfg_parent(3) .AND. .NOT. free_a .AND. self%line%torsion%active
+    self%tors_parent_b = self%cfg_parent(4) .AND. .NOT. self%line%released(1) .AND. self%line%torsion%active
     self%sc_valid = .FALSE.
   END SUBROUTINE apply_release_flags
 

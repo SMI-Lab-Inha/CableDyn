@@ -26,7 +26,10 @@ PROGRAM test_coupled_torsion
   !!      kinematics, full mirror) after 150 deg of roll continues bit-identically; without the
   !!      torsion mirror first the coupled update is refused (the pi/2 bound);
   !!   8. FAST.Farm: the vertical torsion line under Turbine2 with a farm_ptfm_init yaw gives
-  !!      the static twist and follows that turbine's yaw.
+  !!      the static twist and follows that turbine's yaw;
+  !!   9. release: a FAILURE row frees End B while the platform rolls on. The run goes on, the
+  !!      torque at the free end is gone, and a rewind across the release brings it back and repeats
+  !!      the step (test_hermite_torsion_dynamic has the release with the condensed torsion).
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_DeckDriver, ONLY: CD_Init_Deck_HermiteCable, CD_DECKDRV_OK
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_NMovingPoints, &
@@ -58,12 +61,13 @@ PROGRAM test_coupled_torsion
   CALL check_ptfm_init()
   CALL check_restart()
   CALL check_farm()
+  CALL check_release()
   IF (n_fail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', n_fail, ' coupled torsion check(s) failed'
     ERROR STOP 1
   END IF
   WRITE (*, '(A)') 'PASS: coupled torsion (feedthrough, march, unwrapping, rewind, refusal, PtfmInit, '// &
-    'restart, FAST.Farm)'
+    'restart, FAST.Farm, release)'
 
 CONTAINS
 
@@ -78,7 +82,7 @@ CONTAINS
     END IF
   END SUBROUTINE require
 
-  SUBROUTINE write_deck(path, point_a, vertical, anchor_x)
+  SUBROUTINE write_deck(path, point_a, vertical, anchor_x, failure)
     !! The straight neutral torsion line, End A on point_a, outputs Torq1N1, Torq1N41, Twist1:
     !! along +x from (0, 0, -50) to (100, 0, -50), or with vertical from (0, 0, -20) down to
     !! (anchor_x, 0, -120.5) (anchor_x: the farm-global x of the turbine the line hangs under).
@@ -88,6 +92,7 @@ CONTAINS
     CHARACTER(*), INTENT(IN) :: path, point_a
     LOGICAL, INTENT(IN), OPTIONAL :: vertical
     REAL(wp), INTENT(IN), OPTIONAL :: anchor_x
+    CHARACTER(*), INTENT(IN), OPTIONAL :: failure  !! a FAILURE row
     INTEGER :: u
     LOGICAL :: vert
     REAL(wp) :: ax
@@ -130,6 +135,12 @@ CONTAINS
     ELSE
       WRITE (u, '(A)') '1 A Rigid 1 0 0 Rigid 0 0 1 0'
       WRITE (u, '(A)') '1 B Rigid 1 0 0 Rigid 0 0 1 0'
+    END IF
+    IF (PRESENT(failure)) THEN
+      WRITE (u, '(A)') '--- FAILURE ---'
+      WRITE (u, '(A)') 'FailID Point Lines FailTime FailTen'
+      WRITE (u, '(A)') '(-) (-) (,) (s) (N)'
+      WRITE (u, '(A)') failure
     END IF
     WRITE (u, '(A)') '--- OPTIONS ---'
     WRITE (u, '(A)') '9.80665 g'
@@ -515,5 +526,67 @@ CONTAINS
     CALL require(ABS(tw - 30.0_wp) <= 1.0e-5_wp, '8: the twist follows Turbine2 to 30 deg')
     CALL CD_AGG_End(agg, es, em)
   END SUBROUTINE check_farm
+
+  ! ------------------------------------------------------------------------------------------
+  SUBROUTINE check_release()
+    !! End B is freed in the 4th of 12 steps of a 60 deg/s roll; between the steps the host writes
+    !! the boundary without stepping, as OpenFAST does at every output.
+    REAL(wp), PARAMETER :: RATE = 60.0_wp*DEG
+    INTEGER, PARAMETER :: K_REL = 4
+    TYPE(CD_AGG_ModuleType) :: agg
+    REAL(wp) :: pos(3, 1), vel(3, 1), acc(3, 1), load(3, 1), orient(3, 3, 1), omega(3, 1), alpha(3, 1)
+    REAL(wp) :: ta, tb, tw, before, first(2), again(2)
+    INTEGER :: es, ni, k, rep, nrep
+    LOGICAL :: ok, cv, st
+    CHARACTER(512) :: em
+    CALL write_deck('ctors_rel.dat', 'Coupled', failure='1 P2 1 0.175 0')
+    CALL init_agg(agg, 'ctors_rel.dat', ok)
+    IF (.NOT. ok) RETURN
+    CALL CD_AGG_GetMovingPointMesh(agg, pos, vel, acc, load, es, em, orientation=orient)
+    omega = 0.0_wp
+    alpha = 0.0_wp
+    omega(1, 1) = RATE
+    before = 0.0_wp
+    first = 0.0_wp
+    DO k = 1, 12
+      nrep = MERGE(2, 1, k == K_REL)
+      IF (nrep == 2) CALL CD_AGG_Snapshot(agg, es, em)
+      DO rep = 1, nrep
+        orient(:, :, 1) = roll_dcm(RATE*DT*k)
+        CALL CD_AGG_Step_Moving(agg, DT, pos, vel, acc, cv, st, ni, es, em, t_committed=(k - 1)*DT, &
+                                orientation=orient, angular_velocity=omega, angular_acceleration=alpha)
+        CALL require(es == CD_AGG_OK .AND. cv, '9: the rolling step converges: '//TRIM(em))
+        IF (es /= CD_AGG_OK) RETURN
+        CALL CD_AGG_CalcOutput(agg, es, em)
+        CALL channels(agg, ta, tb, tw)
+        IF (k == K_REL - 1) before = ta
+        IF (k /= K_REL) CYCLE
+        again = [ta, SUM(agg%cables(1)%line%q)]
+        IF (rep == 1) THEN
+          first = again
+          CALL CD_AGG_Restore(agg, es, em)
+          CALL require(es == CD_AGG_OK, '9: the rewind across the release: '//TRIM(em))
+          CALL CD_AGG_CalcOutput(agg, es, em)
+          CALL channels(agg, ta, tb, tw)
+          CALL require(ABS(ta - before) <= 1.0e-9_wp*ABS(before), '9: the rewind brings the torque back')
+        END IF
+      END DO
+      IF (k == K_REL) CALL require(nan_max_abs(again - first) <= 0.0_wp, '9: the step repeats bit for bit')
+      orient(:, :, 1) = roll_dcm(RATE*DT*(k + 0.5_wp))
+      CALL CD_AGG_UpdateStates_Moving(agg, pos, vel, acc, es, em, orientation=orient)
+      CALL require(es == CD_AGG_OK, '9: a boundary written between the steps: '//TRIM(em))
+      IF (es /= CD_AGG_OK) RETURN
+      orient(:, :, 1) = roll_dcm(RATE*DT*k)
+      CALL CD_AGG_UpdateStates_Moving(agg, pos, vel, acc, es, em, orientation=orient)
+      CALL require(es == CD_AGG_OK, '9: the boundary written back: '//TRIM(em))
+    END DO
+    CALL CD_AGG_CalcOutput(agg, es, em)
+    CALL channels(agg, ta, tb, tw)
+    WRITE (*, '(A,3ES12.4)') '9: torque before, Torq A/B after the release ', before, ta, tb
+    CALL require(ABS(before + GJ*RATE*DT*(K_REL - 1)/L) <= 1.0e-6_wp*GJ/L, '9: the torque GJ (-roll) / L before the release')
+    CALL require(ABS(tb) <= 1.0e-9_wp*ABS(before), '9: no torque at the released end')
+    CALL require(ABS(ta) <= 1.0e-2_wp*ABS(before), '9: the held end has lost the torque')
+    CALL CD_AGG_End(agg, es, em)
+  END SUBROUTINE check_release
 
 END PROGRAM test_coupled_torsion

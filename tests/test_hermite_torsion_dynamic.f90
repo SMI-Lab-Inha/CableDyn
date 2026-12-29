@@ -39,7 +39,8 @@ PROGRAM test_hermite_torsion_dynamic
                                           CD_HFMF_Set_Torsion, CD_HFMF_UpdateStates, CD_HFMF_CalcOutput, &
                                           CD_HFMF_Snapshot, CD_HFMF_Restore, CD_HFMF_MirrorSize, &
                                           CD_HFMF_PackMirror, CD_HFMF_UnpackMirror, CD_HFMF_SetCoupledKinematics, &
-                                          CD_HFMF_End, CD_HFMF_OK, CD_HFMF_PreflightCoupledKinematics
+                                          CD_HFMF_End, CD_HFMF_OK, CD_HFMF_PreflightCoupledKinematics, &
+                                          CD_HFMF_Set_Releasable, CD_HFMF_Release_End
   IMPLICIT NONE
 
   REAL(wp), PARAMETER :: PI = 3.14159265358979323846_wp
@@ -54,12 +55,13 @@ PROGRAM test_hermite_torsion_dynamic
   CALL check_boundary_and_mirror()
   CALL check_bordered_and_blend()
   CALL check_lifecycle()
+  CALL check_release()
 
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
     ERROR STOP 1
   END IF
-  WRITE (*, '(A)') 'PASS: Hermite torsion dynamics (step, turning parent, energy, restart, bordered step)'
+  WRITE (*, '(A)') 'PASS: Hermite torsion dynamics (step, turning parent, energy, restart, bordered step, release)'
 
 CONTAINS
 
@@ -235,6 +237,52 @@ CONTAINS
                  'T: a parent roll alone changes the torque by roll/C (the frame turn adds to the imposed twist)')
     CALL CD_HFMF_End(cab)
   END SUBROUTINE check_turning_parent
+
+  ! ------------------------------------------------------------------------------------------
+  SUBROUTINE check_release()
+    !! The free end of a released line ends the condensed torsion, one torque over the whole line.
+    !! With the held node 1 (deck End B) or the coupled node (End A) released, the parent of the
+    !! coupled end turns on: its boundary updates and steps are taken, without a torque. A rewind
+    !! across the release brings the torsion back, and the parent's frame drives it again.
+    TYPE(CD_HFMF_ModuleType) :: cab
+    REAL(wp), PARAMETER :: ZERO3(3) = 0.0_wp
+    REAL(wp) :: q(NDOF), xa(3), mt0, mt, th, f(3), m(3)
+    INTEGER :: k, es, c
+    LOGICAL :: end_a
+    CHARACTER(12) :: label
+    CHARACTER(300) :: em
+    DO c = 1, 2
+      end_a = c == 2
+      label = MERGE('F End A: ', 'F End B: ', end_a)
+      CALL line_seed(0.0_wp, 0.0_wp, q)
+      CALL build_cable(cab, q, 1.0_wp, 0.01_wp, 1.0e-8_wp, 0.8_wp)
+      CALL CD_HFMF_Set_Releasable(cab, es, em)
+      CALL require(es == CD_HFMF_OK, label//'releasable: '//TRIM(em))
+      xa = q(NDOF - 5:NDOF - 3)
+      CALL CD_HFMF_UpdateStates(cab, xa, ZERO3, ZERO3, es, em, u_orientation=roll_x(0.1_wp), u_twist=1.0_wp)
+      CALL CD_HermiteCable_Dyn_Torsion_State(cab%line, th, mt0, es, em)
+      CALL CD_HFMF_Snapshot(cab, es, em)
+      CALL CD_HFMF_Release_End(cab, end_a, es, em)
+      CALL require(es == CD_HFMF_OK, label//'release: '//TRIM(em))
+      DO k = 1, 5
+        CALL CD_HFMF_SetCoupledKinematics(cab, xa, ZERO3, ZERO3, es, em, u_orientation=roll_x(0.1_wp + 0.05_wp*k))
+        CALL require(es == CD_HFMF_OK, label//'a boundary update after the release: '//TRIM(em))
+        CALL CD_HFMF_UpdateStates(cab, xa, ZERO3, ZERO3, es, em, u_orientation=roll_x(0.1_wp + 0.05_wp*k), &
+                                  u_twist=1.0_wp)
+        CALL require(es == CD_HFMF_OK, label//'a step after the release: '//TRIM(em))
+      END DO
+      CALL CD_HFMF_CalcOutput(cab, f, es, em, y_moment=m)
+      CALL require(es == CD_HFMF_OK .AND. nan_max_abs(m) <= 1.0e-9_wp*mt0, label//'no torque after the release')
+      CALL CD_HFMF_Restore(cab, es, em)
+      CALL CD_HermiteCable_Dyn_Torsion_State(cab%line, th, mt, es, em)
+      CALL require(ABS(mt0) > 1.0_wp .AND. ABS(mt - mt0) <= 0.0_wp, label//'the rewind brings the torque back')
+      CALL CD_HFMF_SetCoupledKinematics(cab, xa, ZERO3, ZERO3, es, em, u_orientation=roll_x(0.3_wp))
+      CALL CD_HermiteCable_Dyn_Torsion_State(cab%line, th, mt, es, em)
+      CALL require(es == CD_HFMF_OK .AND. ABS(mt - mt0 - GJ*0.2_wp/LL) <= 1.0e-9_wp, &
+                   label//'the parent frame drives the torsion again after the rewind')
+      CALL CD_HFMF_End(cab)
+    END DO
+  END SUBROUTINE check_release
 
   ! ------------------------------------------------------------------------------------------
   SUBROUTINE energy_run(phi, band, e_vib, t_exchange)
