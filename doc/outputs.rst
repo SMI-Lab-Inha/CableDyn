@@ -1192,7 +1192,7 @@ does not know is ``null``, never a guess:
    * - Key
      - Value
    * - ``schema``, ``cabledyn_version``
-     - ``"cabledyn.provenance/1"``; the CableDyn version, as ``"0.5.3"``
+     - ``"cabledyn.provenance/1"``; the CableDyn version, as ``"0.6.0"``
    * - ``host``, ``host_version``
      - ``"openfast"``, ``"fast.farm"`` or ``"standalone"``; ``null`` (not known to CableDyn)
    * - ``waves.route``

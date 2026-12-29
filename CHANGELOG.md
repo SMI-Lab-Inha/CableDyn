@@ -8,6 +8,8 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Added
 
 - A `FAILURE` row can break an `EI = 0` line at an arc length: `L<line>@<s>` in the `Point` column, by
@@ -1673,7 +1675,8 @@ Corrections made during the pre-release review.
   values of the shipped example decks and states which tension (end element or
   `FairTen` end force) each comparison uses.
 
-[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/SMI-Lab-Inha/CableDyn/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.6.0
 [0.5.3]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.3
 [0.5.2]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.2
 [0.5.1]: https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.1

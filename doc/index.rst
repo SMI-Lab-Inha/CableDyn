@@ -14,12 +14,14 @@ with MoorDyn-C, MoorDyn-F, and OrcaFlex on common reference cases.
 .. admonition:: Release status
    :class: note
 
-   CableDyn ``v0.5.3`` is the current stable release. It is on PyPI with wheels that carry the
+   CableDyn ``v0.6.0`` is the current stable release. It is on PyPI with wheels that carry the
    solver (``pip install cabledyn``). Its release ``openfast.exe`` is OpenFAST v5.0.1 in double
    precision; :ref:`openfast:Moving from OpenFAST v5.0.0` lists what to check in an existing
-   case. A ``FAILURE`` section can now break a mooring line in an OpenFAST model that also holds a
-   power cable. 0.5.0 added SeaState's waves at the line nodes (``SEASTATE_SPECTRAL``), a stopping
-   wave-grid guard and a provenance record for every run.
+   case. A ``FAILURE`` section can break a mooring line at its end or at an arc length, with seabed
+   friction, and let a power cable go at either end, standalone and in OpenFAST; ``LIMITS`` reports
+   when a cable passes its breaking load or minimum bend radius. 0.5.0 added SeaState's waves at
+   the line nodes (``SEASTATE_SPECTRAL``), a stopping wave-grid guard and a provenance record for
+   every run.
    Every comparative-accuracy statement is linked to a passing benchmark in :doc:`validation`.
    The project remains below ``1.0.0``, so public APIs may evolve between minor releases.
 
@@ -55,8 +57,8 @@ Download to first result in five minutes
 ----------------------------------------
 
 #. Download ``CableDyn_driver.exe``, ``SHA256SUMS.txt``, and **Source code (zip)** (for the
-   ``examples`` folder) from the `v0.5.3 release
-   <https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.5.3>`_ and verify the checksum —
+   ``examples`` folder) from the `v0.6.0 release
+   <https://github.com/SMI-Lab-Inha/CableDyn/releases/tag/v0.6.0>`_ and verify the checksum —
    :doc:`installation`. No installer and no runtime DLLs.
 #. Put ``CableDyn_driver.exe`` in a working folder, unzip the source archive, and copy its
    ``examples`` folder next to the executable.
