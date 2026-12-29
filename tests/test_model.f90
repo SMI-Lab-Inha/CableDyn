@@ -48,6 +48,7 @@ PROGRAM test_model
   CALL case_segment_payout_substeps()
   CALL case_segment_force_blend_committed_side()
   CALL case_copy_model_preserves_state()
+  CALL case_loose_end_life_cycle()
   CALL case_prescribed_step_updates_state()
   CALL case_recovery_common_path()
   CALL case_recovery_subdivision_path()
@@ -752,6 +753,45 @@ CONTAINS
     CALL CD_End_Model(src, es, em)
     CALL require(es == CD_MODEL_OK, 'copy:end-src')
   END SUBROUTINE case_copy_model_preserves_state
+
+  SUBROUTINE case_loose_end_life_cycle()
+    !! An end left loose by a line failure stays loose in a copy of the model, a fresh and a used
+    !! one, and a model that is ended and initialized again has no loose end.
+    INTEGER, PARAMETER :: NE = 3, NN = NE + 1, NDOF = 3*NN
+    TYPE(CD_ModelType) :: src, dst
+    TYPE(GenAlphaConfig) :: cfg
+    INTEGER :: conn(2, NE), fixed(6), es, k
+    REAL(wp) :: l0(NE), ea(NE), rho_a(NE), q0(NDOF), v0(NDOF), f_ext(NDOF)
+    REAL(wp) :: first0(3), last0(3), first(3), last(3)
+    CHARACTER(200) :: em
+
+    CALL straight_cable(NE, conn, l0, ea, rho_a, q0, fixed)
+    v0 = 0.0_wp
+    f_ext = 0.0_wp
+    f_ext(2) = -10.0_wp
+    f_ext(NDOF - 1) = -25.0_wp
+    CALL CD_Init_Model(src, q0, v0, conn, l0, ea, rho_a, .FALSE., f_ext, fixed, cfg, es, em)
+    CALL require(es == CD_MODEL_OK, 'loose:init: '//TRIM(em))
+    CALL CD_Get_Model_EndForces(src, first0, last0, es, em)
+    CALL require(es == CD_MODEL_OK .AND. NORM2(first0) > 1.0_wp .AND. NORM2(last0) > 1.0_wp, 'loose:intact')
+    src%loose_end = [.FALSE., .TRUE.]
+    DO k = 1, 2
+      CALL CD_Copy_Model(src, dst, es, em)
+      CALL require(es == CD_MODEL_OK, 'loose:copy: '//TRIM(em))
+      CALL CD_Get_Model_EndForces(dst, first, last, es, em)
+      CALL require(es == CD_MODEL_OK .AND. NORM2(first - first0) < 1.0e-12_wp .AND. &
+                   MAXVAL(ABS(last)) <= 0.0_wp, 'loose:copy keeps the loose end')
+    END DO
+    CALL CD_Init_Model(dst, q0, v0, conn, l0, ea, rho_a, .FALSE., f_ext, fixed, cfg, es, em)
+    CALL require(es == CD_MODEL_OK, 'loose:init again: '//TRIM(em))
+    CALL CD_Get_Model_EndForces(dst, first, last, es, em)
+    CALL require(es == CD_MODEL_OK .AND. NORM2(last - last0) < 1.0e-12_wp, 'loose:a new model is intact')
+    src%loose_end = .FALSE.
+    CALL CD_Copy_Model(src, dst, es, em)
+    CALL require(es == CD_MODEL_OK .AND. .NOT. ANY(dst%loose_end), 'loose:copy of an intact model')
+    CALL CD_End_Model(dst, es, em)
+    CALL CD_End_Model(src, es, em)
+  END SUBROUTINE case_loose_end_life_cycle
 
   SUBROUTINE case_prescribed_step_updates_state()
     !! Prescribed endpoint motion passes through the model boundary and persists in

@@ -408,6 +408,7 @@ CONTAINS
     END IF
     candidate%points = points
     candidate%bindings = bindings
+    CALL mark_loose_ends(candidate)
     CALL MOVE_ALLOC(pbase, candidate%point_dof_base)
     ! Precompute each point's attached-line end-node consistent-mass diagonal share
     ! (rho_a*l0/3 summed over bound end elements). This field is DERIVED, never

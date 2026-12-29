@@ -7859,6 +7859,7 @@ CONTAINS
     IF (ALLOCATED(model%added_mass_cat_elem)) DEALLOCATE (model%added_mass_cat_elem)
     CALL clear_viv(model)
     model%initialized = .FALSE.
+    model%loose_end = .FALSE.
     model%tension_only = .FALSE.
     model%has_seabed = .FALSE.
     model%has_bathymetry = .FALSE.
@@ -7918,6 +7919,7 @@ CONTAINS
 
     work%tension_only = src%tension_only
     work%azimuth_signed = src%azimuth_signed
+    work%loose_end = src%loose_end
     work%n_dof = src%n_dof
     work%n_elem = src%n_elem
     work%has_seabed = src%has_seabed
@@ -8237,6 +8239,7 @@ CONTAINS
     to%initialized = from%initialized
     to%tension_only = from%tension_only
     to%azimuth_signed = from%azimuth_signed
+    to%loose_end = from%loose_end
     to%n_dof = from%n_dof
     to%n_elem = from%n_elem
     to%has_seabed = from%has_seabed
