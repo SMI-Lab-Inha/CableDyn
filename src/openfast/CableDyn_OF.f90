@@ -88,7 +88,7 @@ MODULE CableDyn
                                           CD_AGG_Step_Moving, CD_AGG_CalcOutput, CD_AGG_GetMovingPointMesh, &
                                           CD_AGG_Snapshot, CD_AGG_Restore, &
                                           CD_AGG_NMovingPoints, CD_AGG_NDynamicPoints, CD_AGG_Refresh_PointMesh, &
-                                          CD_AGG_NFailures, CD_AGG_Get_Substep_Counts, &
+                                          CD_AGG_NFailures, CD_AGG_NFired, CD_AGG_Get_Substep_Counts, &
                                           CD_AGG_HasRigid6, CD_AGG_HasRod, CD_AGG_HasPoint3, &
                                           CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &
                                           CD_AGG_Set_Rigid6_States, &
@@ -2054,6 +2054,7 @@ CONTAINS
       CHARACTER(ErrMsgLen)      :: ErrMsg2
       CHARACTER(ErrMsgLen)            :: em
       LOGICAL                   :: conv, stalled
+      INTEGER                   :: n_broken   ! FAILURE rows fired before the step
 
       ErrStat = ErrID_None
       ErrMsg  = ''
@@ -2199,6 +2200,7 @@ CONTAINS
                   RETURN
                END IF
             END IF
+            n_broken = CD_AGG_NFired( Inst(id)%agg )
             IF (Inst(id)%prof_enabled) CALL SYSTEM_CLOCK(prof_phase0)
             CALL CD_AGG_Step_Moving( Inst(id)%agg, Inst(id)%dt_moor, Inst(id)%ws_pos, Inst(id)%ws_vel, &
                                      Inst(id)%ws_acc, conv, stalled, niter, es, em, &
@@ -2216,6 +2218,13 @@ CONTAINS
             ELSE
                Inst(id)%last_n = n
                Inst(id)%last_solve_n = n
+               ! A line broke at this commit: its load is gone at once, and the line through the
+               ! loads before and after would give the platform the lost load with the opposite
+               ! sign over the next mooring step. The committed loads are held for that step.
+               IF (CD_AGG_NFired( Inst(id)%agg ) /= n_broken) THEN
+                  Inst(id)%pred_t = -1.0_DbKi
+                  CALL mirror_predictor_loads( Inst(id), other )
+               END IF
                ! The committed state changed: a served ZOH cache keyed on last_solve_n
                ! alone would go stale on a correction re-advance at the SAME n, so the
                ! cache is invalidated on every successful advance (bit-identical for the

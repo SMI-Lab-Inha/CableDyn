@@ -128,6 +128,7 @@ MODULE CableDyn_OpenFAST_Aggregate
   PUBLIC :: CD_AGG_CalcOutput
   PUBLIC :: CD_AGG_End
   PUBLIC :: CD_AGG_NFailures
+  PUBLIC :: CD_AGG_NFired
   PUBLIC :: CD_AGG_Get_Substep_Counts
   PUBLIC :: CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags
   PUBLIC :: CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl
@@ -2542,6 +2543,13 @@ CONTAINS
     n = 0
     IF (ALLOCATED(self%failures)) n = SIZE(self%failures)
   END FUNCTION CD_AGG_NFailures
+
+  INTEGER FUNCTION CD_AGG_NFired(self) RESULT(n)
+    !! Number of FAILURE rows that have fired at the committed state.
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    n = 0
+    IF (ALLOCATED(self%failures)) n = COUNT(self%failures%failed)
+  END FUNCTION CD_AGG_NFired
 
   SUBROUTINE CD_AGG_Get_Substep_Counts(self, calls, events, max_used, capped, fallbacks)
     !! The rotation- and snap-resolved sub-stepping diagnostics of the EI=0 lines of the

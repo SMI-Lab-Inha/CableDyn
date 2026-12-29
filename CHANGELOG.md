@@ -28,6 +28,9 @@ All notable changes to CableDyn are recorded in this file. The format follows
   integrated without the stiffness of these elements, so the run stopped on the plausibility guard
   within a second at `dtM` 0.025 s and above. `Connect` and `Free` points that carry such lines on
   the staggered scheme (every coupled run) diverged from rest in the same way and now hold.
+- With `dtM` above the OpenFAST `DT`, the load predictor (`predictLoads`) no longer extrapolates
+  across a line failure. For one mooring step after the break it gave the platform the lost line load
+  with the opposite sign; the committed loads are now held for that step.
 
 ## [0.5.2] - 2026-12-29
 
