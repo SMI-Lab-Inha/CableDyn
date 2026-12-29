@@ -10,11 +10,12 @@ Every CableDyn keyword, its default, and whether OpenFAST or the deck owns it ar
 :doc:`options`; units, frames, signs, and the tension and angle definitions are in
 :doc:`conventions`.
 
-CableDyn is statically linked into the CableDyn-enabled ``openfast.exe`` (OpenFAST v5.0.0).
+CableDyn is statically linked into the CableDyn-enabled ``openfast.exe`` (OpenFAST v5.0.1).
 There is no DLL to copy and no second process: OpenFAST calls the module in memory and exchanges
 platform motion, line loads, SeaState fields, checkpoints, and linearisation data through its
-normal glue code. A stock OpenFAST executable does **not** recognise ``CompMooring = 5``; use the
-executable from the CableDyn release or build the integration from ``integration/openfast/``
+normal glue code. `Moving from OpenFAST v5.0.0`_ lists what to check in a case written for
+CableDyn 0.5.1 or earlier. A stock OpenFAST executable does **not** recognise
+``CompMooring = 5``; use the executable from the CableDyn release or build the integration from ``integration/openfast/``
 (:doc:`coupling`). Stock MoorDyn (``CompMooring = 3``) remains available in the same binary.
 
 Required files
@@ -336,7 +337,9 @@ the ``.fst``, its SeaState and HydroDyn files and the CableDyn deck, and reports
 * whether ``SEASTATE_SPECTRAL`` can take the case, and, for that route, a hull-only grid: the
   hull's Morison joints plus the margin, at a tenth of the shortest wavelength at the deepest
   joint, with its memory. Without Morison members the hull reads no grid (the WAMIT excitation
-  with ``ExctnDisp = 0`` is built from the wave components) and the smallest grid serves.
+  with ``ExctnDisp = 0`` is built from the wave components) and the smallest grid serves;
+* whether ``DLL_DT`` in ServoDyn and ``DTfvw`` in OLAF are whole multiples of ``DT`` when
+  OpenFAST may repeat a step (`Moving from OpenFAST v5.0.0`_).
 
 It reads the files as CableDyn and OpenFAST do: an OpenFAST value from either of the first two
 words of its row, without regard to case; the deck's sections under CableDyn's names, its
@@ -346,8 +349,9 @@ take from SeaState (the guard checks only that); SeaState's rules for a short-cr
 ``WaveMod = 6``, the supplied kinematics themselves (up to 256 MB; larger data are judged by
 CableDyn at initialisation). It also stops on what fails CableDyn's initialisation whatever the
 grid: a nonzero ``MSL2SWL`` or a SeaState ``WtrDpth`` other than the ``.fst``'s with SeaState
-waves or current. It exits with 1 when the run would stop, 2 when a file cannot be read or the
-case is not a CableDyn one. The check uses the line end points (a Body point at its body's
+waves or current. A ServoDyn, AeroDyn or OLAF file that it cannot find is a note, not a stop. It
+exits with 1 when the run would stop, 2 when a file cannot be read or the case is not a CableDyn
+one. The check uses the line end points (a Body point at its body's
 position plus its offset; an end above the still-water level carries no fluid load and is left
 out), so a line's sag between them is judged by its deeper end; the guard in the run tests every
 node at every step.
@@ -472,7 +476,7 @@ Example files
 
 The turbine sub-models are not part of this repository. :doc:`tutorial_openfast` gives the exact
 steps to fetch them from OpenFAST's ``r-test`` (``glue-codes/fast-farm/MD_Shared`` at revision
-``dd5feaaaa500ba7283140107806300d551cff0a7``), to reset that farm model's turbine-1 initial
+``63be288b3a252c86fe7340459151a8f34864e17f``), to reset that farm model's turbine-1 initial
 pose to a single turbine at the origin, and to enlarge its SeaState grid to cover the moorings
 (see *SeaState grid*).
 
@@ -615,13 +619,11 @@ without an auxiliary process:
   centre of gravity, the node acceleration and the moments of its lines; MoorDyn-F's coupled pinned
   body), and the node returns the body's net load less its inertia, with zero moment, the angular
   acceleration again solved for the node's current acceleration. ``PtfmInit`` moves and turns such
-  a body with the platform before the static solve balances it about its node (MoorDyn-F's
-  driver keeps the deck orientation of a coupled pinned body: with ``bodyIC deck`` and a
-  ``PtfmInit`` rotation the start poses differ). Its inertias ``Ixx``/``Iyy``/``Izz`` must be
-  positive. Linearisation fails closed on decks with bodies. The force follows MoorDyn-F's
+  a body with the platform before the static solve balances it about its node. Its inertias
+  ``Ixx``/``Iyy``/``Izz`` must be positive. Linearisation fails closed on decks with bodies. The force follows MoorDyn-F's
   coupled pinned body with ``inertialF 1`` (CableDyn always includes the inertia), with the
-  differences given in :doc:`theory` (the centripetal force of the structural mass only, the
-  wetted buoyancy, the lines' consistent end-node inertia).
+  differences given in :doc:`theory` (the wetted buoyancy and the lines' consistent end-node
+  inertia).
 
 Each is a separate qualification: a successful ordinary run does not qualify restart,
 linearisation, control, failure, or farm behaviour for a new model.
@@ -728,3 +730,37 @@ Common mistakes
   ElastoDyn does not match the fairlead and anchor layout of the deck.
 * **Initialisation fails closed:** read the complete message and consult :doc:`troubleshooting`;
   do not bypass a rejected feature combination.
+
+Moving from OpenFAST v5.0.0
+---------------------------
+
+CableDyn 0.5.1 and earlier were built on OpenFAST v5.0.0. The ``.fst`` format and the formats of the
+MoorDyn and CableDyn decks are the same in v5.0.1, and the turbine files the examples take from
+``r-test`` have not changed. Check these points in an existing case:
+
+* **SubDyn outputs.** The member-node inertial load channels (``M1N1FMxe`` and the like, with
+  ``FMye``, ``FMze``, ``MMxe``, ``MMye`` and ``MMze``) were removed. SubDyn stops on an ``OutList``
+  that still names one, so delete these channels.
+* **Controller and wake intervals.** With ``NumCrctn > 0`` or ``ModCoupling = 3`` OpenFAST may
+  repeat a time step. It then requires ``DLL_DT`` in ServoDyn (when a Bladed-style DLL is used) and
+  ``DTfvw`` in OLAF to be whole multiples of ``DT``, and stops at initialisation otherwise. The
+  ``DEFAULT`` values satisfy this unless ServoDyn's or AeroDyn's own time step is smaller than
+  ``DT``. ``integration/openfast/cabledyn_preflight.py`` checks both.
+* **Convergence tolerance.** The error that OpenFAST compares with ``ConvTol`` is now the root mean
+  square of the solver's increments. In v5.0.0 it was their norm divided by their number, which is
+  smaller, so the same ``ConvTol`` is now stricter and a step may take more iterations. A step that
+  does not converge in ``MaxConvIter`` iterations stops the run with ``ModCoupling = 1`` or ``2``.
+  With ``ModCoupling = 3`` OpenFAST repeats the step once with a new Jacobian; if that fails too it
+  warns ``Failed to converge in ... iterations`` and continues. Look for this message in the
+  console. Raise ``MaxConvIter`` or reduce ``DT`` before loosening ``ConvTol``. The example files
+  keep ``ConvTol = 1e-4`` and ``MaxConvIter = 6``, as most ``r-test`` cases do.
+* **SeaState.** Points below the seabed now have zero wave kinematics. CableDyn asks for a line node
+  that lies in the bed at the seabed itself, so grounded nodes keep the kinematics of the bottom.
+* **MoorDyn comparisons** (``CompMooring = 3``). Body angles are now read in the yaw-pitch-roll
+  sequence (:ref:`conventions:Orientation angles`), which matters for bodies with two or more
+  nonzero angles. The optional ``WAVEKIN_RAMPT`` ramps the wave kinematics of MoorDyn's lines.
+  Rerun the MoorDyn side of a comparison with the same executable as the CableDyn side.
+* **Restarts.** A checkpoint must be continued with the executable that wrote it. Finish a
+  v5.0.0 run with the old executable or start it again.
+
+``openfast.exe -v`` reports ``OpenFAST-v5.0.1-CableDyn-<version>``.

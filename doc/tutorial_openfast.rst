@@ -25,7 +25,7 @@ The CableDyn repository ships the mooring decks and ``.fst`` templates in
 WAMIT database, AeroDyn, InflowWind), which are maintained by the OpenFAST project. The templates
 are wired to the IEA-15MW turbine-1 files of OpenFAST's regression-test case
 ``glue-codes/fast-farm/MD_Shared``. Use the revision the release was tested against,
-``dd5feaaaa500ba7283140107806300d551cff0a7``.
+``63be288b3a252c86fe7340459151a8f34864e17f``.
 
 With Git (downloads only that folder, about 7 MB):
 
@@ -35,11 +35,11 @@ With Git (downloads only that folder, about 7 MB):
    git clone --filter=blob:none --no-checkout https://github.com/OpenFAST/r-test.git
    Set-Location r-test
    git sparse-checkout set glue-codes/fast-farm/MD_Shared
-   git checkout dd5feaaaa500ba7283140107806300d551cff0a7
+   git checkout 63be288b3a252c86fe7340459151a8f34864e17f
    Set-Location ..
 
 Without Git, download
-``https://github.com/OpenFAST/r-test/archive/dd5feaaaa500ba7283140107806300d551cff0a7.zip``
+``https://github.com/OpenFAST/r-test/archive/63be288b3a252c86fe7340459151a8f34864e17f.zip``
 (the whole regression suite, much larger) and extract only ``glue-codes/fast-farm/MD_Shared``
 to ``C:\CableDyn\r-test\glue-codes\fast-farm\MD_Shared``.
 
@@ -158,9 +158,8 @@ Division of responsibility:
   given in platform axes; ``Fixed`` anchors in global axes.
 * **The time step.** ``CableDyn_UMaine.dat`` sets ``dtM = 0.025`` = ``DT``, so CableDyn solves
   every glue step, which is also the default without a deck ``dtM``. A larger ``dtM`` solves
-  once per several glue steps and holds the loads between solves, which is faster but delays
-  them. For fatigue, snap, or touchdown work keep ``dtM = DT`` or prove that a coarser value
-  converges.
+  once per several glue steps and extrapolates the loads between solves, which is faster. For
+  fatigue, snap, or touchdown work keep ``dtM = DT`` or prove that a coarser value converges.
 
 The complete ownership table is in :doc:`options`; the coupling contract in :doc:`openfast`.
 
@@ -311,8 +310,8 @@ the main ``.out``. Statistics over 10–70 s from the two main output files:
 The platform motions agree to within 0.2 %, the mean fairlead tensions to within 0.01 % and
 their standard deviations to within 0.5 %. Both codes report the fairlead tension as the force
 at the line end, which includes the end node's share of the chain weight. On this stiff chain
-the MoorDyn deck uses a 0.2 ms explicit step and a dynamic-relaxation start and evaluates the
-SeaState kinematics at every node of every substep, so allow a few minutes for that run.
+the MoorDyn deck uses a 0.2 ms explicit step and a dynamic-relaxation start, so allow a few
+minutes for that run.
 
 To compare in still water instead, set ``WaveMod = 0`` in ``SeaState.dat`` for both runs. To keep
 the waves on the platform but remove them from CableDyn's lines (for example against a MoorDyn

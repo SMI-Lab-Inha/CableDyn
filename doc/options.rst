@@ -751,8 +751,8 @@ Ambient fluid and prescribed motion
      - ``spread``
      - the initial phases of the VIV synchronisation model (:ref:`theory-viv`): ``spread`` starts
        node ``i`` from the deck's End A at ``2 pi i/N``, as MoorDyn-C; ``zero`` starts every node
-       at zero, where MoorDyn-F in OpenFAST v5.0.0 starts (it does not carry its seed into its
-       state). Where two lock-in branches coexist, the seed selects the one a run settles on
+       at zero, where MoorDyn-F in OpenFAST v5.0.0 and v5.0.1 starts (it does not carry its seed
+       into its state). Where two lock-in branches coexist, the seed selects the one a run settles on
      - lines with a LINE TYPES ``Cl > 0``, on every route
      - ``zero VIVphaseSeed``
    * - ``motionFile``

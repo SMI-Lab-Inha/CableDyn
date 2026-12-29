@@ -28,7 +28,7 @@ and `MooringFile`.
 ## Turbine model
 
 The ElastoDyn, HydroDyn, SeaState, and WAMIT files are not included. Copy them from OpenFAST's
-r-test (`glue-codes/fast-farm/MD_Shared/`, revision `dd5feaaaa500ba7283140107806300d551cff0a7`)
+r-test (`glue-codes/fast-farm/MD_Shared/`, revision `63be288b3a252c86fe7340459151a8f34864e17f`)
 into the directory holding a template; the templates use its turbine-1 file names.
 
 `MD_Shared` places turbine 1 at its farm pose (20.3 m surge, 180° yaw, `PtfmRefY = 180`).
@@ -146,9 +146,9 @@ takes about 60 s.
 - **Channels.** CableDyn channels are selected under the deck's `OUTPUTS` section, not in the
   `.fst` `OutList`. The deck requests `FairTen`, `AnchTen`, `FairIncl`, and `AnchIncl` for each
   line; their t = 0 values are printed after the static solve.
-- **Time step.** Without a deck `dtM`, CableDyn steps at 0.1 s and holds its loads between
-  steps. `<root>.CD.out` has one row per CableDyn step and `<root>.CD.static.out` the static
-  equilibrium. For linearisation use `dtM = DT` and linearise at t = 0 from the still-water
+- **Time step.** The deck's `dtM` equals the glue `DT` (0.025 s), which is also the default
+  without a deck `dtM`. `<root>.CD.out` has one row per CableDyn step and
+  `<root>.CD.static.out` the static equilibrium. For linearisation use `dtM = DT` and linearise at t = 0 from the still-water
   equilibrium.
 - **MoorDyn.** MoorDyn builds its initial state by dynamic relaxation, so its deck uses a small
   `dtM` on this stiff chain. CableDyn solves the static state directly.

@@ -530,8 +530,7 @@ row. On this route:
   inertia is solved for the node's current acceleration. With `bodyIC static` the body starts
   balanced about its node. `PtfmInit` turns the body with the platform, as it turns the body's
   attachment points (M^T R0 for the deck orientation R0 and the platform's global-to-local DCM
-  M); MoorDyn-F's driver instead starts a coupled pinned body at its deck orientation, so with
-  `bodyIC deck` and a rotation in `PtfmInit` the two start from different poses. Outside a
+  M). MoorDyn-F turns it the same way since OpenFAST v5.0.1. Outside a
   coupled host such a body is rejected by name ("requires a coupled host");
 - cables may be suspended or use the same flat/structured seabed contact, normal damping, and
   stick-slip friction as the standalone Hermite route.
@@ -547,7 +546,7 @@ columns, or 18 with the trailing inertias, or the 14 columns of a MoorDyn v2 row
 | `ID` | unique body id ≥ 1 (referenced by `Body<ID>` points) |
 | `Type` | `Point3` (3-DOF translational buoy or clump), `Rigid6` (6-DOF rigid body), `Coupled`/`Vessel` (a `Rigid6` body whose pose follows the host: the OpenFAST platform, or `motionFile` rows for its `Body<ID>` points in the standalone driver), or `CoupledPinned`/`VesselPinned` (MoorDyn aliases `CpldPin`, `VesPin`: a `Rigid6` body whose reference point follows the OpenFAST platform position while it turns about that point; OpenFAST only) |
 | `X,Y,Z` | reference position [m] |
-| `Roll,Pitch,Yaw` | reference orientation [deg] (`Rigid6`; ignored for `Point3`) |
+| `Roll,Pitch,Yaw` | reference orientation [deg], x-y'-z'' sequence (`Rigid6`; ignored for `Point3`). MoorDyn-F reads z-y'-x'' since OpenFAST v5.0.1; see [Conventions](conventions.rst) |
 | `Mass` | body mass [kg]; > 0 (≥ 0 for `Coupled`/`Vessel` and `CoupledPinned`/`VesselPinned`) |
 | `Vol` | displaced volume [m³] (buoyancy ρ_w·g·Vol); ≥ 0 |
 | `C33` | heave hydrostatic restoring ρ_w·g·A_wp [N/m] |

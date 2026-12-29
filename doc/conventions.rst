@@ -207,7 +207,10 @@ Two Euler sequences are used, and they are deliberately different.
 
 - **Rigid6 bodies** (``BODIES`` attitude columns, ``Body<N>R{x,y,z}`` outputs) use the intrinsic
   x-y'-z'' sequence, :math:`\mathbf{R} = \mathbf{R}_x(r_1)\,\mathbf{R}_y(r_2)\,\mathbf{R}_z(r_3)`
-  about the body axes, in degrees.
+  about the body axes, in degrees. MoorDyn-F read its body angles in this sequence up to OpenFAST
+  v5.0.0 and reads them as :math:`\mathbf{R}_z\,\mathbf{R}_y\,\mathbf{R}_x` since v5.0.1. A body with
+  one nonzero angle has the same attitude in both; with two or more, convert the angles before
+  using the same row in a CableDyn and a MoorDyn deck.
 - **Prescribed vessel motion** (``vesselMotion``, ``vesselRAO``) uses the OrcaFlex vessel
   convention :math:`\mathbf{R} = \mathbf{R}_z(\psi)\,\mathbf{R}_y(\theta)\,\mathbf{R}_x(\phi)`
   (roll :math:`\phi`, pitch :math:`\theta`, yaw :math:`\psi`), the intrinsic z-y'-x'' sequence.
