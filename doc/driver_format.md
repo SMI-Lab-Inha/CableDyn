@@ -1651,6 +1651,8 @@ or of its End B:
 - Rows of the output before the trigger are those of the deck without the FAILURE section.
 - On a line with torque–tension coupling the released line is free in torsion too, so its stretch
   turns the free end.
+- An end that stays on a moving point goes on turning with it, by the host's rotation or by the roll
+  column of a `motionFile`; the roll of a released end has no effect.
 - A cable whose End B is already free (a `Free` point), a cable beside Rigid6 bodies, rods or
   `Connect`/`Free` points in the standalone driver, and a cable in FAST.Farm are rejected by name.
 
@@ -1986,7 +1988,8 @@ cases. With an active path:
 - A mixed `EI = 0` + finite-EI deck of lines between `Fixed`/`Coupled`/`Vessel` points moves the
   points of both line kinds from their rows, and a finite-EI line on them as on the finite-EI
   route (row 1 installed before `t = 0`, the roll column below).
-- `Connect`/`Free` point-system decks and FAILURE decks reject `motionFile`.
+- `Connect`/`Free` point-system decks, and FAILURE decks without a finite-EI line, reject
+  `motionFile`.
 
 Every non-comment record of the motion file is one row `time point_id x y z vx vy vz ax ay az` of
 plain numbers; tokens after the eleventh are ignored, except that a deck with a line solved in

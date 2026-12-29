@@ -34620,7 +34620,8 @@ CONTAINS
           ! imposed roll of each moving end restrained in torsion about its inward tangent:
           ! Phi = Pretwist(B) - Pretwist(A) - roll(A) - roll(B)
           CALL hermite_step_ends(cables(i), up, uv, ua, ubp, ubv, uba, es, em, &
-                                 u_twist=cable_roll_twist(lines(i), motion, step + 1, cables(i)))
+                                 u_twist=cable_roll_twist(lines(i), motion, step + 1, cables(i)), &
+                                 ub_turn=cable_end_b_turn(lines(i), motion, step + 1, cables(i)))
         ELSE
           CALL hermite_step_ends(cables(i), up, uv, ua, ubp, ubv, uba, es, em)
         END IF
@@ -34817,7 +34818,7 @@ CONTAINS
 
   SUBROUTINE hermite_step_ends(cable, up, uv, ua, ubp, ubv, uba, es, em, u_orientation, u_angular_velocity, &
                                u_angular_acceleration, u_twist, ub_orientation, ub_angular_velocity, &
-                               ub_angular_acceleration)
+                               ub_angular_acceleration, ub_turn)
     !! CD_HFMF_UpdateStates of a standalone cable: End A's kinematics, and End B's (ub*) for a cable
     !! whose End B moves (CD_HFMF_Set_Moving_End_B); a Fixed End B's ub* are not passed.
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: cable
@@ -34825,13 +34826,14 @@ CONTAINS
     INTEGER, INTENT(OUT) :: es
     CHARACTER(*), INTENT(OUT) :: em
     REAL(wp), INTENT(IN), OPTIONAL :: u_orientation(3, 3), u_angular_velocity(3), u_angular_acceleration(3)
-    REAL(wp), INTENT(IN), OPTIONAL :: u_twist
+    REAL(wp), INTENT(IN), OPTIONAL :: u_twist, ub_turn
     REAL(wp), INTENT(IN), OPTIONAL :: ub_orientation(3, 3), ub_angular_velocity(3), ub_angular_acceleration(3)
     IF (cable%moving_b) THEN
       CALL CD_HFMF_UpdateStates(cable, up, uv, ua, es, em, u_orientation=u_orientation, &
                                 u_angular_velocity=u_angular_velocity, u_angular_acceleration=u_angular_acceleration, &
                                 u_twist=u_twist, ub_pos=ubp, ub_vel=ubv, ub_acc=uba, ub_orientation=ub_orientation, &
-                               ub_angular_velocity=ub_angular_velocity, ub_angular_acceleration=ub_angular_acceleration)
+                                ub_angular_velocity=ub_angular_velocity, &
+                                ub_angular_acceleration=ub_angular_acceleration, ub_turn=ub_turn)
     ELSE
       CALL CD_HFMF_UpdateStates(cable, up, uv, ua, es, em, u_orientation=u_orientation, &
                                 u_angular_velocity=u_angular_velocity, u_angular_acceleration=u_angular_acceleration, &
@@ -34880,14 +34882,20 @@ CONTAINS
   END FUNCTION line_roll_twist
 
   REAL(wp) FUNCTION cable_roll_twist(ln, motion, time_index, cable) RESULT(phi)
-    !! line_roll_twist for a cable whose End B may have been released (a FAILURE row): the roll of
-    !! that point then turns the line no more, and the imposed twist follows the roll of End A
-    !! alone from its committed value.
+    !! line_roll_twist for a cable with an end that may have been released (a FAILURE row). Without
+    !! End B the roll of its point turns the line no more, and the imposed twist follows the roll of
+    !! End A alone from its committed value. Without End A no twist is imposed between two held
+    !! ends: the committed value stays, and the roll of End B turns the end itself
+    !! (cable_end_b_turn).
     TYPE(DeckLine), INTENT(IN) :: ln
     TYPE(MotionTable), INTENT(IN) :: motion
     INTEGER, INTENT(IN) :: time_index
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: cable
     INTEGER :: ia
+    IF (CD_HFMF_End_Released(cable, .TRUE.)) THEN
+      phi = cable%line%torsion%phi
+      RETURN
+    END IF
     IF (.NOT. CD_HFMF_End_Released(cable, .FALSE.)) THEN
       phi = line_roll_twist(ln, motion, time_index)
       RETURN
@@ -34897,6 +34905,21 @@ CONTAINS
     IF (ia > 0 .AND. ln%tors_mode(1) /= TORS_FREE) &
       phi = phi - (motion%roll(ia, time_index) - motion%roll(ia, time_index - 1))
   END FUNCTION cable_roll_twist
+
+  REAL(wp) FUNCTION cable_end_b_turn(ln, motion, time_index, cable) RESULT(turn)
+    !! The turn of a cable's End B over the step to motion row time_index from its roll column, for
+    !! a cable whose End A was released (CD_HFMF_UpdateStates, ub_turn); zero while End A is held.
+    TYPE(DeckLine), INTENT(IN) :: ln
+    TYPE(MotionTable), INTENT(IN) :: motion
+    INTEGER, INTENT(IN) :: time_index
+    TYPE(CD_HFMF_ModuleType), INTENT(IN) :: cable
+    INTEGER :: ib
+    turn = CD_ZERO
+    IF (.NOT. CD_HFMF_End_Released(cable, .TRUE.) .OR. CD_HFMF_End_Released(cable, .FALSE.)) RETURN
+    ib = find_motion_point(motion, ln%nodeB)
+    IF (ib > 0 .AND. ln%tors_mode(2) /= TORS_FREE) &
+      turn = motion%roll(ib, time_index) - motion%roll(ib, time_index - 1)
+  END FUNCTION cable_end_b_turn
 
   SUBROUTINE write_hermite_static_profile(out_root, lines, cables, ErrStat, ErrMsg)
     !! Persist the converged finite-EI initialization as the same engineering range

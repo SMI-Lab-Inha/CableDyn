@@ -1474,7 +1474,7 @@ CONTAINS
             ! the roll of each moving end restrained in torsion: Phi_0 - roll(A) - roll(B)
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, orientation, self%mv_omega, self%mv_alpha, &
-                                twist=two_end_twist(self, c))
+                                twist=two_end_twist(self, c), turn_b=end_b_turn(self, c))
           ELSE
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, orientation, &
@@ -1502,7 +1502,7 @@ CONTAINS
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, &
                                 angular_velocity=self%mv_omega, angular_acceleration=self%mv_alpha, &
-                                twist=two_end_twist(self, c))
+                                twist=two_end_twist(self, c), turn_b=end_b_turn(self, c))
           ELSE
             CALL cable_two_ends(self%cables(c), col, self%cable_col_b(c), CABLE_STEP, position, velocity, &
                                 acceleration, es, em, &
@@ -1696,16 +1696,32 @@ CONTAINS
     !! The imposed twist of cable c between two moving points for the step's roll columns: Phi_0 -
     !! roll(A) - roll(B). Once End B is released (a FAILURE row) the roll of its point turns the
     !! cable no more, and the imposed twist follows the roll of End A alone from its committed value.
+    !! Once End A is released no twist is imposed between two held ends: the committed value stays,
+    !! and the roll of End B turns the end itself (end_b_turn).
     TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
     INTEGER, INTENT(IN) :: c
     INTEGER :: col
     col = self%ncp_sys + c
-    IF (CD_HFMF_End_Released(self%cables(c), .FALSE.)) THEN
+    IF (CD_HFMF_End_Released(self%cables(c), .TRUE.)) THEN
+      phi = self%cables(c)%line%torsion%phi
+    ELSE IF (CD_HFMF_End_Released(self%cables(c), .FALSE.)) THEN
       phi = self%cables(c)%line%torsion%phi - (self%mv_roll(col) - self%mv_roll_old(col))
     ELSE
       phi = self%cable_phi0(c) - self%mv_roll(col) - self%mv_roll(self%cable_col_b(c))
     END IF
   END FUNCTION two_end_twist
+
+  PURE REAL(wp) FUNCTION end_b_turn(self, c) RESULT(turn)
+    !! The turn of cable c's moving End B over the step from its roll column, for a cable whose
+    !! End A was released (CD_HFMF_UpdateStates, ub_turn); zero while End A is held.
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    INTEGER, INTENT(IN) :: c
+    INTEGER :: col
+    turn = CD_ZERO
+    IF (.NOT. CD_HFMF_End_Released(self%cables(c), .TRUE.) .OR. CD_HFMF_End_Released(self%cables(c), .FALSE.)) RETURN
+    col = self%cable_col_b(c)
+    turn = self%mv_roll(col) - self%mv_roll_old(col)
+  END FUNCTION end_b_turn
 
   SUBROUTINE step_cable(self, c, u_pos, u_vel, u_acc, use_roll, ErrStat, ErrMsg, u_orientation)
     !! One cable's implicit step to its column's t + dt kinematics (CD_HFMF_UpdateStates): the
@@ -1724,6 +1740,8 @@ CONTAINS
     col = self%ncp_sys + c
     IF (use_roll .AND. self%cables(c)%line%torsion%active) THEN
       twist = self%cable_phi0(c) - self%mv_roll(col)
+      ! (the roll of a released End A turns nothing)
+      IF (CD_HFMF_End_Released(self%cables(c), .TRUE.)) twist = self%cables(c)%line%torsion%phi
       IF (PRESENT(u_orientation)) THEN
         CALL CD_HFMF_UpdateStates(self%cables(c), u_pos, u_vel, u_acc, ErrStat, ErrMsg, u_orientation, &
                                   self%mv_omega(:, col), self%mv_alpha(:, col), u_twist=twist)
@@ -3307,12 +3325,13 @@ CONTAINS
   END FUNCTION ncp_all
 
   SUBROUTINE cable_two_ends(cable, ca, cb, mode, position, velocity, acceleration, es, em, orientation, &
-                            angular_velocity, angular_acceleration, twist, caller_restores)
+                            angular_velocity, angular_acceleration, twist, caller_restores, turn_b)
     !! The HFMF boundary call of a cable with a moving End B (CD_HFMF_Set_Moving_End_B): End A takes
     !! the moving column ca, End B column cb, each with its orientation and rates (the
     !! committed parent orientation and zero rates where the host passes none). mode CABLE_PREFLIGHT
     !! validates, CABLE_SET transfers without a step (direct feedthrough), CABLE_STEP advances,
-    !! with twist the imposed twist of a cable restrained in torsion (the deck's roll columns).
+    !! with twist the imposed twist of a cable restrained in torsion (the deck's roll columns) and
+    !! turn_b the turn of End B once End A is released (end_b_turn).
     !! Touches only that cable (safe inside the cables' parallel loop).
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: cable
     INTEGER, INTENT(IN) :: ca, cb, mode
@@ -3321,7 +3340,7 @@ CONTAINS
     CHARACTER(*), INTENT(OUT) :: em
     REAL(wp), INTENT(IN), OPTIONAL :: orientation(:, :, :)
     REAL(wp), INTENT(IN), OPTIONAL :: angular_velocity(:, :), angular_acceleration(:, :)
-    REAL(wp), INTENT(IN), OPTIONAL :: twist
+    REAL(wp), INTENT(IN), OPTIONAL :: twist, turn_b
     LOGICAL, INTENT(IN), OPTIONAL :: caller_restores  ! CABLE_SET: see CD_HFMF_SetCoupledKinematics
     REAL(wp) :: dcm_a(3, 3), dcm_b(3, 3), w_a(3), al_a(3), w_b(3), al_b(3)
     dcm_a = cable%parent_dcm
@@ -3353,7 +3372,7 @@ CONTAINS
       CALL CD_HFMF_UpdateStates(cable, position(:, ca), velocity(:, ca), acceleration(:, ca), es, em, &
                                 dcm_a, w_a, al_a, ub_pos=position(:, cb), ub_vel=velocity(:, cb), &
                                 ub_acc=acceleration(:, cb), ub_orientation=dcm_b, ub_angular_velocity=w_b, &
-                                ub_angular_acceleration=al_b, u_twist=twist)
+                                ub_angular_acceleration=al_b, u_twist=twist, ub_turn=turn_b)
     END SELECT
   END SUBROUTINE cable_two_ends
 

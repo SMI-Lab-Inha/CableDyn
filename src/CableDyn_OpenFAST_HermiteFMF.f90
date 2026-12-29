@@ -176,6 +176,9 @@ MODULE CableDyn_OpenFAST_HermiteFMF
                                                    CD_ZERO, CD_ZERO, CD_ONE], [3, 3])
     REAL(wp) :: snap_parent_omega_b(3) = CD_ZERO
     REAL(wp) :: snap_parent_alpha_b(3) = CD_ZERO
+    ! the turn of End B's torsion frame about its director since End A was released [rad]
+    ! (CD_HFMF_UpdateStates, ub_turn), on top of the turn with its parent
+    REAL(wp) :: turn_b = CD_ZERO, snap_turn_b = CD_ZERO
     LOGICAL :: tors_parent_b = .FALSE.
     REAL(wp) :: tors_frame_parent_b(3, 2) = CD_ZERO
     ! Deck node -> model node map of a line whose mesh the static solve refined: deck_node(J) is
@@ -719,6 +722,8 @@ CONTAINS
     END IF
     self%tors_parent_b = .FALSE.
     self%tors_frame_parent_b = CD_ZERO
+    self%turn_b = CD_ZERO
+    self%snap_turn_b = CD_ZERO
     IF (PRESENT(end_b_frame_parent) .AND. torsion%active) THEN
       self%tors_parent_b = .TRUE.
       self%tors_frame_parent_b = end_b_frame_parent
@@ -885,7 +890,7 @@ CONTAINS
 
   SUBROUTINE CD_HFMF_UpdateStates(self, u_pos, u_vel, u_acc, ErrStat, ErrMsg, u_orientation, &
                                   u_angular_velocity, u_angular_acceleration, u_twist, ub_pos, ub_vel, ub_acc, &
-                                  ub_orientation, ub_angular_velocity, ub_angular_acceleration)
+                                  ub_orientation, ub_angular_velocity, ub_angular_acceleration, ub_turn)
     !! Advance the cable one coupling step of dt with the coupled endpoint's kinematics
     !! at t_{n+1} prescribed to (u_pos, u_vel, u_acc) -- the FMF kinematics-in boundary.
     !! With condensed torsion, a parent-attached torsion frame (CD_HFMF_Set_Torsion) turns with
@@ -893,7 +898,10 @@ CONTAINS
     !! A moving End B (CD_HFMF_Set_Moving_End_B) takes its own kinematics at t_{n+1}: ub_pos, ub_vel,
     !! ub_acc (required on such a cable, refused on any other) and, for an End B parent connection
     !! or torsion frame, its parent orientation and rates ub_orientation, ub_angular_*; the step then
-    !! prescribes both ends' translations.
+    !! prescribes both ends' translations. ub_turn [rad] turns End B's torsion frame about its
+    !! director over the step, right-handed about the tangent into the line from End B: the roll of
+    !! End B on a cable whose End A was released, where Phi, the twist between the two held ends,
+    !! drives nothing. While End A is held, that roll is part of u_twist, and ub_turn is refused.
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: self
     REAL(wp), INTENT(IN) :: u_pos(3), u_vel(3), u_acc(3)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -903,8 +911,9 @@ CONTAINS
     REAL(wp), INTENT(IN), OPTIONAL :: u_twist
     REAL(wp), INTENT(IN), OPTIONAL :: ub_pos(3), ub_vel(3), ub_acc(3), ub_orientation(3, 3)
     REAL(wp), INTENT(IN), OPTIONAL :: ub_angular_velocity(3), ub_angular_acceleration(3)
+    REAL(wp), INTENT(IN), OPTIONAL :: ub_turn
     INTEGER :: es
-    REAL(wp) :: tors_ends(3, 4), tors_phi
+    REAL(wp) :: tors_ends(3, 4), tors_phi, turn
     REAL(wp) :: target_dcm(3, 3), target_d0(3, 2), target_omega(3), target_alpha(3)
     REAL(wp) :: target_d0_rate(3, 2), target_d0_acceleration(3, 2), omega_local(3), alpha_local(3)
     REAL(wp) :: target_dcm_b(3, 3), target_omega_b(3), target_alpha_b(3)
@@ -987,6 +996,15 @@ CONTAINS
       ErrMsg = 'CD_HFMF_UpdateStates: u_twist needs a cable with torsion'
       RETURN
     END IF
+    turn = CD_ZERO
+    IF (PRESENT(ub_turn)) turn = ub_turn
+    IF (ABS(turn) > CD_ZERO .OR. .NOT. CD_Is_Finite(turn)) THEN
+      IF (.NOT. CD_Is_Finite(turn) .OR. .NOT. self%line%released(2) .OR. self%line%released(1)) THEN
+        ErrStat = CD_HFMF_BADINPUT
+        ErrMsg = 'CD_HFMF_UpdateStates: ub_turn must be finite, on a cable with End A released and End B held'
+        RETURN
+      END IF
+    END IF
     IF (self%line%torsion%active) THEN
       ! Condensed torsion target at t_{n+1}: the parent-attached end frame turned with the
       ! orientation, and the imposed twist.
@@ -1000,6 +1018,9 @@ CONTAINS
       IF (self%tors_parent_b) THEN
         tors_ends(:, 1) = frame_to_local(self, MATMUL(TRANSPOSE(target_dcm_b), self%tors_frame_parent_b(:, 1)))
         tors_ends(:, 2) = frame_to_local(self, MATMUL(TRANSPOSE(target_dcm_b), self%tors_frame_parent_b(:, 2)))
+        tors_ends(:, 2) = turned_normal(tors_ends(:, 1), tors_ends(:, 2), self%turn_b + turn)
+      ELSE
+        tors_ends(:, 2) = turned_normal(tors_ends(:, 1), tors_ends(:, 2), turn)
       END IF
       tors_phi = self%line%torsion%phi
       IF (PRESENT(u_twist)) tors_phi = u_twist
@@ -1094,6 +1115,7 @@ CONTAINS
       IF (.NOT. drive_a) CALL record_host(self, coupled_end(self), u_pos, u_vel, u_acc)
       IF (self%moving_b .AND. self%line%released(1)) CALL record_host(self, 1, ub_pos, ub_vel, ub_acc)
       IF (self%line%released(2)) CALL carry_free_reference(self)
+      self%turn_b = self%turn_b + turn
       IF (self%has_parent_endconn .OR. self%tors_parent) THEN
         self%parent_dcm = target_dcm
         self%parent_omega = target_omega
@@ -1525,6 +1547,7 @@ CONTAINS
       self%snap_parent_dcm_b = self%parent_dcm_b
       self%snap_parent_omega_b = self%parent_omega_b
       self%snap_parent_alpha_b = self%parent_alpha_b
+      self%snap_turn_b = self%turn_b
       self%snap_host_end = self%host_end
       self%snap_free_ref = self%free_ref
       self%snap_free_ref_tangent = self%free_ref_tangent
@@ -1555,6 +1578,7 @@ CONTAINS
       self%parent_dcm_b = self%snap_parent_dcm_b
       self%parent_omega_b = self%snap_parent_omega_b
       self%parent_alpha_b = self%snap_parent_alpha_b
+      self%turn_b = self%snap_turn_b
       self%host_end = self%snap_host_end
       self%free_ref = self%snap_free_ref
       self%free_ref_tangent = self%snap_free_ref_tangent
@@ -1657,8 +1681,20 @@ CONTAINS
     IF (self%tors_parent_b .AND. PRESENT(target_dcm_b)) THEN
       ends(:, 1) = frame_to_local(self, MATMUL(TRANSPOSE(target_dcm_b), self%tors_frame_parent_b(:, 1)))
       ends(:, 2) = frame_to_local(self, MATMUL(TRANSPOSE(target_dcm_b), self%tors_frame_parent_b(:, 2)))
+      ends(:, 2) = turned_normal(ends(:, 1), ends(:, 2), self%turn_b)
     END IF
   END FUNCTION coupled_torsion_ends
+
+  PURE FUNCTION turned_normal(d, n, angle) RESULT(r)
+    !! The unit normal n turned about the unit director d by angle [rad], right-handed.
+    REAL(wp), INTENT(IN) :: d(3), n(3), angle
+    REAL(wp) :: r(3)
+    r = n
+    IF (.NOT. ABS(angle) > CD_ZERO) RETURN
+    r = COS(angle)*n + SIN(angle)*cross3(d, n)
+    r = r - DOT_PRODUCT(r, d)*d
+    r = r/NORM2(r)
+  END FUNCTION turned_normal
 
   SUBROUTINE coupled_candidate_q(self, u_pos, tangent_q, qc, ub_pos, tangent_q_b)
     !! The configuration SetCoupledKinematics writes: the committed q with the coupled node's
@@ -2692,12 +2728,13 @@ CONTAINS
     !! the restart time, which need not carry the bits the uninterrupted run committed (with
     !! NumCrctn = 0 that run stepped with the extrapolated input); reloading this block after
     !! the move continues from exactly the committed state. A moving End B adds its parent frame
-    !! (orientation 9, angular velocity 3, angular acceleration 3).
+    !! (orientation 9, angular velocity 3, angular acceleration 3) and the turn of its torsion
+    !! frame since End A was released.
     TYPE(CD_HFMF_ModuleType), INTENT(IN) :: self
     n = 0
     IF (.NOT. self%initialized) RETURN
     n = 3*(self%line%ndof - COUNT(self%line%freemask)) + 21
-    IF (self%moving_b) n = n + 15
+    IF (self%moving_b) n = n + 16
   END FUNCTION CD_HFMF_BoundaryMirrorSize
 
   INTEGER FUNCTION CD_HFMF_TorsionMirrorSize(self) RESULT(n)
@@ -2821,7 +2858,8 @@ CONTAINS
       buf(k + 1:k + 9) = RESHAPE(self%parent_dcm_b, [9])
       buf(k + 10:k + 12) = self%parent_omega_b
       buf(k + 13:k + 15) = self%parent_alpha_b
-      k = k + 15
+      buf(k + 16) = self%turn_b
+      k = k + 16
     END IF
     ! force-blend committed force: flag (1 when the cache holds F at the committed state)
     IF (self%line%force_blend) THEN
@@ -3063,7 +3101,8 @@ CONTAINS
       self%parent_dcm_b = RESHAPE(buf(k + 1:k + 9), [3, 3])
       self%parent_omega_b = buf(k + 10:k + 12)
       self%parent_alpha_b = buf(k + 13:k + 15)
-      k = k + 15
+      self%turn_b = buf(k + 16)
+      k = k + 16
     END IF
     self%line%t = t
     ! The reloaded acceleration is committed history: a first held fluid field after the
@@ -3185,6 +3224,8 @@ CONTAINS
     self%parent_dcm_b = identity_dcm()
     self%parent_omega_b = CD_ZERO
     self%parent_alpha_b = CD_ZERO
+    self%turn_b = CD_ZERO
+    self%snap_turn_b = CD_ZERO
     self%snap_parent_dcm_b = identity_dcm()
     self%snap_parent_omega_b = CD_ZERO
     self%snap_parent_alpha_b = CD_ZERO
