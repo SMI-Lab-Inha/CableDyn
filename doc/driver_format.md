@@ -1579,7 +1579,7 @@ smaller `dtM` than the intact line; compare two steps.
 FAILURE rows are used by three routes: the standalone EI = 0 dynamic point-system run, the
 standalone Rigid6 body run, and the OpenFAST aggregate for non-FAST.Farm decks without Rigid6
 bodies. In the standalone driver a FAILURE deck needs `dtM` and `TMax`;
-finite-EI lines, rods, `motionFile`, and `frictionMu` are each rejected by name. A FAILURE deck with
+finite-EI lines, rods and `motionFile` are each rejected by name. A FAILURE deck with
 free Rigid6 bodies runs on the staggered body scheme (`bodyScheme` is overridden, with a note) and
 may not also hold `Connect`/`Free` points or `Point3` bodies; a detached line end is integrated as
 a free point while the bodies carry on with the remaining lines. This models a line break at a
@@ -1592,14 +1592,28 @@ In OpenFAST a FAILURE deck may also hold finite-EI cables:
   message naming the row and the line. The cables may stand anywhere in the LINES rows, and line and
   point ids may have gaps.
 - Lines that share the fairlead with the broken one stay attached, unless the row lists them too.
-- The `EI = 0` lines of a FAILURE deck run without seabed friction from the static start on. Beside
-  a cable, `frictionMu` acts on the cables alone and an initialisation note says so; on a deck
-  without a cable it is rejected.
 - A cable has no breaking strength. When the platform drifts beyond the reach of the cable, the
   cable becomes taut and holds the platform like a mooring line. Compare `FairTen<L>` and `AnchTen<L>`
   of the cable with its breaking load. An element stretched beyond `maxStrain` stops the run.
 
 See `examples/openfast/CableDyn_UMaine_line_failure_cable.dat`.
+
+Seabed friction (`frictionMu`, `frictionMuAxial`, `staticsFriction`) acts on every route of a FAILURE
+deck, before and after the break. A row that never fires changes nothing: the lines start and move as
+on the deck without the section. (Standalone, a deck with bodies or `Connect`/`Free` points marches
+`staggered` with a FAILURE section and `monolithic` without one; compare it with `staggered
+bodyScheme`.) After the break:
+
+- The detached line keeps its friction springs. Its suspended part falls to the seabed, slides and
+  sticks there. The tension left in the grounded run at the distance `s` from the free end is at
+  most `mu w s` (`w` the submerged weight per length). A sudden recoil of a chain laid on the seabed
+  leaves about half of that, `mu w s/2`, and less if its stress wave reaches the anchor.
+- The new free point has no mass, footprint or friction of its own. The end node of the line carries
+  the seabed reaction and the friction of its half segment.
+- Axial damping acts on slack segments too (LINE TYPES `BA/-zeta`). With friction holding both feet of
+  a slack arch that the falling chain has left on the seabed, a large damping (`BA = -1`) lets the arch
+  sink slowly, with a compression of some tens of kN in it. Use a `BA` of about `-0.1` or a finer mesh
+  when the resting shape of the broken line matters.
 
 ### CONTROL (optional, OpenFAST line control)
 
@@ -1704,9 +1718,9 @@ syntax form. The most frequently edited keywords are:
 | `kBot` | seabed penalty stiffness base [Pa/m = N/m³], scaled per line node and rod contact station by diameter × tributary length, at a Free/Connect point with Mass or Vol and a Point3 buoy by its footprint `V^(2/3)` (`V` = Vol, or Mass/7850), and by a fixed 1 m² reference area at a Rigid6 reference point (only with `WtrDpth`/`bathymetryFile`) | 1.0e5 |
 | `cBot` | seabed normal damping base [Pa·s/m = N·s/m³], scaled like `kBot` (also over a point footprint); active only on contacting nodes and points moving downward | 1.0e4 |
 | `bodyIC` | `static`: free `Rigid6` bodies and free rods, with `Free`/`Connect` points, start at their static equilibrium; `deck`: they start at their deck pose (for example a free-decay test) | `static` |
-| `frictionMu` / `mu` | isotropic seabed friction coefficient: stick-slip springs on line nodes (held by the static solve too in a deck current, from the still-water laid shape, or toward the as-laid position with `staticsFriction asLaid`), regularised kinetic friction on rods and bodies; requires `WtrDpth` or `bathymetryFile`, and `dtM`/`TMax` in the standalone driver. Rejected on some routes (decks with `Connect`/`Free` points, `Point3` buoys or `FAILURE` rows, and body or rod decks off the default monolithic march; on a coupled `FAILURE` deck with finite-EI cables it acts on the cables alone); see the [OPTIONS reference](options.rst) | 0 |
-| `frictionMuAxial` / `frictionMuLateral` | anisotropic line friction: the coefficients along and across the local line axis (OrcaFlex axial/normal); an omitted one takes `frictionMu`; both positive or both zero; rods and bodies use the lateral one | `frictionMu` |
-| `staticsFriction` | statics seabed friction policy (OrcaFlex): `none` solves frictionless statics (in a deck current, friction from the still-water equilibrium); `asLaid` holds every grounded node toward its as-laid position (laid from the line's lower end, the anchor or the fairlead when that is lower, along `layAzimuth` at `asLaidTension`) with the regularised Coulomb law; rejected where the statics solve the lines without seabed friction (decks with bodies, rods or `Connect`/`Free` points, and a finite-EI line whose End B is not `Fixed`, as a line shared between two turbines) | `none` |
+| `frictionMu` / `mu` | isotropic seabed friction coefficient: stick-slip springs on line nodes (held by the static solve too in a deck current, from the still-water laid shape, or toward the as-laid position with `staticsFriction asLaid`), on the own footprint of `Connect`/`Free` points and `Point3` buoys (a clump weight, with the lateral coefficient), and regularised kinetic friction on rods and bodies; requires `WtrDpth` or `bathymetryFile`, and `dtM`/`TMax` in the standalone driver. Accepted on every dynamic route, `FAILURE` decks included; see the [OPTIONS reference](options.rst) | 0 |
+| `frictionMuAxial` / `frictionMuLateral` | anisotropic line friction: the coefficients along and across the local line axis; an omitted one takes `frictionMu`; both positive or both zero; points, rods and bodies use the lateral one | `frictionMu` |
+| `staticsFriction` | statics seabed friction policy: `none` solves frictionless statics (in a deck current, friction from the still-water equilibrium); `asLaid` holds every grounded node toward its as-laid position (laid from the line's lower end, the anchor or the fairlead when that is lower, along `layAzimuth` at `asLaidTension`) with the regularised Coulomb law; rejected where the statics move the ends between which a line would be laid (decks with bodies, rods or `Connect`/`Free` points, and a finite-EI line whose End B is not `Fixed`, as a line shared between two turbines) | `none` |
 | `layAzimuth`, `layAzimuth<ID>` | lay azimuth (deg, from +x toward +y) of every line, or of line `ID` | chord direction, from the lower end |
 | `asLaidTension`, `asLaidTension<ID>` | as-laid effective tension (N, ≥ 0) of every line, or of line `ID` | 0 |
 | `dtM` | dynamic time step [s] | — |

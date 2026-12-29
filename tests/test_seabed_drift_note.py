@@ -9,8 +9,7 @@ chain and on the shipped decks of the other routes:
 
 * the note appears once on an EI = 0 line, a finite-EI line, the mixed aggregate (both lines in
   one note), a line to a Free point, the multibody march (EI = 0 lines and a finite-EI cable) and
-  a TURBINES deck on its motionFile record, and names the lines concerned; a route that rejects
-  frictionMu says so instead of asking for it;
+  a TURBINES deck on its motionFile record, and names the lines concerned;
 * no note on a deck with no grounded node (a line clear of the seabed, a taut line that touches
   it at its anchor only), in still water or a zero current, with frictionMu, or on a static run
   (TMax = 0 or no clock): the shipped lazy wave in its current, grounded over 156 nodes, is silent
@@ -164,12 +163,12 @@ def main() -> int:
     noted(exe, out, "mixed", deck(CLOCK + CURRENT, second=True), "lines 1, 2 lie")
     noted(exe, out, "profile", deck(CLOCK + "profile -50 0.5 0 0 0 0.5 0 0 current\n"), "line 1 lies")
     current = ("current", "uniform 0.5 0 0 current")
-    refused = "Seabed friction (frictionMu), which would hold it, is not supported on this deck"
     clump = shipped(out, "clump_weight_free_point", current).replace("chain      250.0", "chain      300.0")
-    noted(exe, out, "free_point", clump, "line 1 lies", refused)
+    noted(exe, out, "free_point", clump, "line 1 lies")
+    silent(exe, out, "friction_free_point", set_row(clump, "frictionMu", "0.5 frictionMu"))
     noted(exe, out, "multibody_ei0", shipped(out, "spar_pinned_rods", current), "lines 1, 2, 3 lie")
     noted(exe, out, "multibody_finite", shipped(out, "buoy_clamped_cable", current), "line 4 lies")
-    noted(exe, out, "multibody_points", shipped(out, "mixed_body_rods_points", current), "line 8 lies", refused)
+    noted(exe, out, "multibody_points", shipped(out, "mixed_body_rods_points", current), "line 8 lies")
 
     # a TURBINES deck on its per-turbine record: time J x y z q0 q1 q2 q3 and the rates, at rest
     rows = [f"{0.05 * k:.2f} 1 300 0 0 1 0 0 0 " + " ".join(["0"] * 12) for k in range(5)]

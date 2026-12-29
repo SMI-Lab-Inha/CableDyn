@@ -24,6 +24,8 @@ MODULE CableDyn_System
                             CD_Get_Model_EndNodeMassDiag, CD_Get_Model_EndNodeAddedMass, &
                             CD_Get_Model_EndNodeTangent, CD_Set_Model_EndQuery, CD_Get_Model_EndQuery, &
                             CD_Model_Seabed_Point_Load, &
+                            CD_FrictionSpringType, CD_Get_Model_EndNodeFriction, CD_Friction_Spring_Force, &
+                            CD_Friction_Spring_Return, &
                             CD_Update_Model_SegmentLength, CD_ModelControlSaveType, CD_Save_Model_Control, &
                             CD_Restore_Model_Control, &
                             CD_Update_Model_CoupledMotion, CD_Update_Model_Interior_State, CD_Step_Model, &
@@ -79,6 +81,8 @@ MODULE CableDyn_System
   PUBLIC :: CD_System_Line_Has_Friction
   PUBLIC :: CD_Get_System_Line_Friction_Anchors
   PUBLIC :: CD_Set_System_Line_Friction_Anchors
+  PUBLIC :: CD_System_NFrictionPoints, CD_Get_System_Point_Friction_Anchors, &
+            CD_Set_System_Point_Friction_Anchors
   PUBLIC :: CD_Get_System_Line_Syrope_State
   PUBLIC :: CD_System_Line_VIV_MirrorSize, CD_Get_System_Line_VIV_State, CD_Set_System_Line_VIV_State, &
             CD_Get_System_Line_VIV_Lift, CD_Get_System_Line_Load_Power
@@ -107,6 +111,8 @@ MODULE CableDyn_System
   PUBLIC :: CD_System_Point_Base
   PUBLIC :: CD_System_Point_Environment
   PUBLIC :: CD_System_Point_Seabed
+  PUBLIC :: CD_System_Point_Friction
+  PUBLIC :: CD_System_Commit_Point_Friction
   PUBLIC :: CD_Detach_System_LineEnds
   PUBLIC :: CD_Update_System_Line_SegmentLength
   PUBLIC :: CD_Save_System_Line_Control, CD_Restore_System_Line_Control
@@ -161,6 +167,14 @@ MODULE CableDyn_System
     ! contact (the default, and every point not built from a deck footprint).
     REAL(wp) :: seabed_k = CD_ZERO
     REAL(wp) :: seabed_c = CD_ZERO
+    ! Seabed friction of that footprint: the Coulomb coefficient seabed_mu (the line nodes'
+    ! lateral one; a clump has no axis) and the committed anchor of its stick-slip spring,
+    ! whose stick stiffness is seabed_k. The friction always goes with the normal reaction:
+    ! the end nodes of the lines held at the point carry the friction of their own share of
+    ! the contact in the line models, so a point without a footprint (a bare connection, the
+    ! reserve point of a line failure) has none of its own.
+    REAL(wp) :: seabed_mu = CD_ZERO
+    REAL(wp) :: fr_anchor(2) = CD_ZERO
   END TYPE CD_SystemPointType
 
   TYPE :: CD_LineEndpointBinding
@@ -1957,6 +1971,147 @@ CONTAINS
     END IF
   END SUBROUTINE CD_System_Point_Seabed
 
+  SUBROUTINE CD_System_Point_Friction(system, point_index, q, v, spring, force, ErrStat, ErrMsg)
+    !! Seabed friction of system point point_index's own footprint at position q and velocity
+    !! v: the stick-slip spring (stiffness seabed_k, capacity seabed_mu times the reaction of
+    !! CD_System_Point_Seabed) and force, the horizontal seabed load it puts on the point.
+    !! spring%active is .FALSE., and force zero, without friction or a normal reaction.
+    TYPE(CD_SystemType), INTENT(IN) :: system
+    INTEGER, INTENT(IN) :: point_index
+    REAL(wp), INTENT(IN) :: q(3), v(3)
+    TYPE(CD_FrictionSpringType), INTENT(OUT) :: spring
+    REAL(wp), INTENT(OUT) :: force(2)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    REAL(wp) :: sea_f(3), sea_k(3, 3), sea_c(3, 3), f(2), dfd(2, 2)
+    LOGICAL :: sea_contact
+
+    force = CD_ZERO
+    ErrStat = CD_SYSTEM_OK
+    ErrMsg = ''
+    IF (.NOT. ALLOCATED(system%points)) RETURN
+    IF (point_index < 1 .OR. point_index > SIZE(system%points)) RETURN
+    IF (.NOT. system%points(point_index)%seabed_mu > CD_ZERO) RETURN
+    CALL CD_System_Point_Seabed(system, point_index, q, v, sea_contact, sea_f, sea_k, sea_c, ErrStat, ErrMsg)
+    IF (ErrStat /= CD_SYSTEM_OK .OR. .NOT. sea_contact) RETURN
+    CALL footprint_friction_spring(system%points(point_index), q, sea_f, sea_k, sea_c, spring)
+    IF (.NOT. spring%active) RETURN
+    CALL CD_Friction_Spring_Force(spring, spring%d, spring%normal, f, dfd)
+    force = -f
+  END SUBROUTINE CD_System_Point_Friction
+
+  PURE SUBROUTINE footprint_friction_spring(point, q, sea_f, sea_k, sea_c, spring)
+    !! The friction spring of a point's footprint at position q, from its normal contact load
+    !! sea_f with the tangents sea_k = -d(sea_f)/dq and sea_c = -d(sea_f)/dv: the reaction acts
+    !! along the floor normal, so N = |sea_f| and dN = n . d(sea_f).
+    TYPE(CD_SystemPointType), INTENT(IN) :: point
+    REAL(wp), INTENT(IN) :: q(3), sea_f(3), sea_k(3, 3), sea_c(3, 3)
+    TYPE(CD_FrictionSpringType), INTENT(OUT) :: spring
+    REAL(wp) :: nvec(3)
+    spring%normal = NORM2(sea_f)
+    IF (.NOT. (point%seabed_mu > CD_ZERO .AND. point%seabed_k > CD_ZERO .AND. spring%normal > CD_ZERO)) RETURN
+    nvec = sea_f/spring%normal
+    spring%active = .TRUE.
+    spring%k = point%seabed_k
+    spring%mu = point%seabed_mu
+    spring%d = q(1:2) - point%fr_anchor
+    spring%dn_dq = -MATMUL(nvec, sea_k)
+    spring%dn_dv = -MATMUL(nvec, sea_c)
+  END SUBROUTINE footprint_friction_spring
+
+  SUBROUTINE CD_System_Commit_Point_Friction(system, ErrStat, ErrMsg)
+    !! Return mapping of the footprint friction springs at the points' stored end-of-step
+    !! state, the counterpart of the line models' own at the end of a line step: a spring
+    !! stretched beyond its capacity drags its anchor to the capacity distance behind the
+    !! point, and a point clear of the floor carries its anchor along. Call it once per
+    !! accepted step. On failure no anchor is changed.
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    TYPE(CD_FrictionSpringType) :: spring
+    REAL(wp) :: force(2)
+    REAL(wp), ALLOCATABLE :: anchors(:, :)
+    INTEGER :: p
+
+    ErrStat = CD_SYSTEM_OK
+    ErrMsg = ''
+    IF (.NOT. ALLOCATED(system%points)) RETURN
+    IF (.NOT. ANY(system%points%seabed_mu > CD_ZERO)) RETURN
+    ALLOCATE (anchors(2, SIZE(system%points)))
+    DO p = 1, SIZE(system%points)
+      anchors(:, p) = system%points(p)%fr_anchor
+      IF (.NOT. (system%points(p)%active .AND. system%points(p)%seabed_mu > CD_ZERO)) CYCLE
+      CALL CD_System_Point_Friction(system, p, system%points(p)%q, system%points(p)%v, spring, force, &
+                                    ErrStat, ErrMsg)
+      IF (ErrStat /= CD_SYSTEM_OK) RETURN
+      IF (spring%active) THEN
+        anchors(:, p) = system%points(p)%q(1:2) - CD_Friction_Spring_Return(spring, spring%d, spring%normal)
+      ELSE
+        anchors(:, p) = system%points(p)%q(1:2)
+      END IF
+    END DO
+    DO p = 1, SIZE(system%points)
+      system%points(p)%fr_anchor = anchors(:, p)
+    END DO
+  END SUBROUTINE CD_System_Commit_Point_Friction
+
+  INTEGER FUNCTION CD_System_NFrictionPoints(system) RESULT(n)
+    !! Number of points with seabed friction on their own footprint, active or not: the
+    !! extent of their anchor state, which a line failure does not change.
+    TYPE(CD_SystemType), INTENT(IN) :: system
+    n = 0
+    IF (ALLOCATED(system%points)) n = COUNT(system%points%seabed_mu > CD_ZERO)
+  END FUNCTION CD_System_NFrictionPoints
+
+  SUBROUTINE CD_Get_System_Point_Friction_Anchors(system, anchors, ErrStat, ErrMsg)
+    !! Committed footprint friction anchors, (2, CD_System_NFrictionPoints), in points order.
+    TYPE(CD_SystemType), INTENT(IN) :: system
+    REAL(wp), INTENT(OUT) :: anchors(:, :)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: p, n
+    ErrStat = CD_SYSTEM_OK
+    ErrMsg = ''
+    anchors = CD_ZERO
+    IF (SIZE(anchors, 1) /= 2 .OR. SIZE(anchors, 2) /= CD_System_NFrictionPoints(system)) THEN
+      CALL fail(ErrStat, ErrMsg, 'point friction anchors must have shape (2, friction points)')
+      RETURN
+    END IF
+    IF (SIZE(anchors, 2) == 0) RETURN
+    n = 0
+    DO p = 1, SIZE(system%points)
+      IF (.NOT. system%points(p)%seabed_mu > CD_ZERO) CYCLE
+      n = n + 1
+      anchors(:, n) = system%points(p)%fr_anchor
+    END DO
+  END SUBROUTINE CD_Get_System_Point_Friction_Anchors
+
+  SUBROUTINE CD_Set_System_Point_Friction_Anchors(system, anchors, ErrStat, ErrMsg)
+    !! Restore the anchors CD_Get_System_Point_Friction_Anchors returned (a checkpoint).
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    REAL(wp), INTENT(IN) :: anchors(:, :)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: p, n
+    ErrStat = CD_SYSTEM_OK
+    ErrMsg = ''
+    IF (SIZE(anchors, 1) /= 2 .OR. SIZE(anchors, 2) /= CD_System_NFrictionPoints(system)) THEN
+      CALL fail(ErrStat, ErrMsg, 'point friction anchors must have shape (2, friction points)')
+      RETURN
+    END IF
+    IF (.NOT. ALL([(CD_All_Finite(anchors(:, p)), p=1, SIZE(anchors, 2))])) THEN
+      CALL fail(ErrStat, ErrMsg, 'point friction anchors must be finite')
+      RETURN
+    END IF
+    IF (SIZE(anchors, 2) == 0) RETURN
+    n = 0
+    DO p = 1, SIZE(system%points)
+      IF (.NOT. system%points(p)%seabed_mu > CD_ZERO) CYCLE
+      n = n + 1
+      system%points(p)%fr_anchor = anchors(:, n)
+    END DO
+  END SUBROUTINE CD_Set_System_Point_Friction_Anchors
+
   INTEGER FUNCTION CD_System_Point_Base(system, point_index) RESULT(base)
     !! Zero-based coupled-DOF offset of system point point_index (-1 when unbound).
     TYPE(CD_SystemType), INTENT(IN) :: system
@@ -1983,6 +2138,7 @@ CONTAINS
     REAL(wp) :: sea_f(3), sea_k(3, 3), sea_c(3, 3)
     LOGICAL :: solve_ok, sea_contact
     LOGICAL, ALLOCATABLE :: integ(:)
+    TYPE(CD_FrictionSpringType), ALLOCATABLE :: springs(:)
     CHARACTER(1024) :: em
 
     converged = .FALSE.
@@ -2149,7 +2305,23 @@ CONTAINS
         DO k = 1, 3
           ma_blk(k, k) = ma_blk(k, k) + system%point_mass_work(p)
         END DO
-        CALL solve_spd3(ma_blk, rhs3, system%points(p)%a, solve_ok)
+        ! Seabed friction at the point: that of the attached end nodes, which L holds at the
+        ! step-start state, and that of the point's own footprint. Its stick springs are as
+        ! stiff as the normal contact and reverse with the motion, so it is taken out of L and
+        ! solved with the end-of-step position. Without a loaded friction spring at the step
+        ! start the update is the one without friction, bit for bit.
+        CALL point_friction_springs(system, p, system%q_work(base + 1:base + 3), sea_contact, sea_f, sea_k, &
+                                    sea_c, rhs3, springs, es, em)
+        IF (es /= CD_SYSTEM_OK) THEN
+          CALL restore_failed_dynamic_points(system, system%point_rollback, es, em, ErrStat, ErrMsg)
+          RETURN
+        END IF
+        IF (SIZE(springs) > 0) THEN
+          CALL solve_point_friction(ma_blk, rhs3, dt, system%v_work(base + 1:base + 3), springs, &
+                                    system%points(p)%a, solve_ok)
+        ELSE
+          CALL solve_spd3(ma_blk, rhs3, system%points(p)%a, solve_ok)
+        END IF
         IF (solve_ok) THEN
           system%points(p)%v = system%v_work(base + 1:base + 3) + dt*system%points(p)%a
           system%points(p)%q = system%q_work(base + 1:base + 3) + dt*system%points(p)%v
@@ -2157,7 +2329,8 @@ CONTAINS
         END IF
         IF (.NOT. solve_ok) THEN
           WRITE (em, '(A,I0,A)') 'CableDyn_System: Free/Connect point ', system%points(p)%id, &
-            ' update failed: singular effective mass or non-finite kinematics'
+            ' update failed: singular effective mass, non-finite kinematics or an unsolved seabed '// &
+            'friction balance'
           CALL restore_failed_dynamic_points(system, system%point_rollback, CD_SYSTEM_SOLVEFAIL, em, &
                                              ErrStat, ErrMsg)
           RETURN
@@ -2182,10 +2355,184 @@ CONTAINS
     ! instead of leaving them at the prescribed-motion scatter.
     CALL restore_line_states(system)
 
+    ! The points hold their end-of-step state: map their footprint friction anchors now, while
+    ! a failed query still leaves the step-entry state (the line step maps those of its nodes).
+    CALL CD_System_Commit_Point_Friction(system, es, em)
+    IF (es /= CD_SYSTEM_OK) THEN
+      CALL restore_failed_dynamic_points(system, system%point_rollback, es, em, ErrStat, ErrMsg)
+      RETURN
+    END IF
+
     CALL CD_Step_System(system, dt, system%q_work, system%v_work, system%a_work, converged, stalled, n_iter, &
                         ErrStat, ErrMsg)
     IF (ErrStat /= CD_SYSTEM_OK) system%points = system%point_rollback
   END SUBROUTINE CD_Step_System_DynamicPoints
+
+  SUBROUTINE point_friction_springs(system, point_index, q, sea_contact, sea_f, sea_k, sea_c, rhs, springs, &
+                                    ErrStat, ErrMsg)
+    !! The loaded friction springs at a point at the step-start state: one per attached line
+    !! end node with friction and a normal reaction, and that of the point's own footprint
+    !! contact at q (sea_*: CD_System_Point_Seabed there). rhs holds the lines' reaction with the
+    !! end nodes' friction at that state; it is taken out of it here.
+    TYPE(CD_SystemType), INTENT(IN) :: system
+    INTEGER, INTENT(IN) :: point_index
+    REAL(wp), INTENT(IN) :: q(3)
+    LOGICAL, INTENT(IN) :: sea_contact
+    REAL(wp), INTENT(IN) :: sea_f(3), sea_k(3, 3), sea_c(3, 3)
+    REAL(wp), INTENT(INOUT) :: rhs(3)
+    TYPE(CD_FrictionSpringType), ALLOCATABLE, INTENT(INOUT) :: springs(:)
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    TYPE(CD_FrictionSpringType) :: spring
+    REAL(wp) :: f(2), dfd(2, 2)
+    INTEGER :: k, es
+    CHARACTER(1024) :: em
+
+    ErrStat = CD_SYSTEM_OK
+    ErrMsg = ''
+    IF (ALLOCATED(springs)) THEN
+      IF (SIZE(springs) > 0) DEALLOCATE (springs)
+    END IF
+    IF (.NOT. ALLOCATED(springs)) ALLOCATE (springs(0))
+    IF (ALLOCATED(system%bindings)) THEN
+      DO k = 1, SIZE(system%bindings)
+        IF (system%bindings(k)%point_id /= system%points(point_index)%id) CYCLE
+        IF (.NOT. CD_Model_Has_Friction(system%lines(system%bindings(k)%line_index))) CYCLE
+        CALL CD_Get_Model_EndNodeFriction(system%lines(system%bindings(k)%line_index), &
+                                          system%bindings(k)%line_end, spring, es, em)
+        IF (es /= CD_MODEL_OK) THEN
+          CALL fail(ErrStat, ErrMsg, 'end-node friction query failed: '//TRIM(em))
+          RETURN
+        END IF
+        IF (.NOT. spring%active) CYCLE
+        CALL CD_Friction_Spring_Force(spring, spring%d, spring%normal, f, dfd)
+        rhs(1:2) = rhs(1:2) + f
+        springs = [springs, spring]
+      END DO
+    END IF
+    IF (.NOT. (sea_contact .AND. system%points(point_index)%seabed_mu > CD_ZERO)) RETURN
+    CALL footprint_friction_spring(system%points(point_index), q, sea_f, sea_k, sea_c, spring)
+    IF (spring%active) springs = [springs, spring]
+  END SUBROUTINE point_friction_springs
+
+  PURE SUBROUTINE solve_point_friction(A, b, dt, v, springs, x, ok)
+    !! The end-of-step acceleration x of a point with seabed friction springs:
+    !!   A x + sum f(d + dt v + dt^2 x, N) = b,
+    !! with A and b the linearly implicit update without friction, f the stick-slip law of each
+    !! spring on the horizontal end-of-step stretch, and N its normal reaction at the end of
+    !! the step, linearised about the step start like the contact itself and evaluated at the
+    !! update without friction. With N held the problem is monotone (A is positive definite
+    !! and each spring resists its own stretch), so it has one solution: sticking when the
+    !! stick springs hold the point within their capacities, else sliding against the motion.
+    !! Newton's method from the sticking state, with a step halving, finds it in a few
+    !! iterations; iterations with the springs' secant stiffness, which converge for a capped
+    !! spring from any state, follow should it cycle.
+    REAL(wp), INTENT(IN) :: A(3, 3), b(3), dt, v(3)
+    TYPE(CD_FrictionSpringType), INTENT(IN) :: springs(:)
+    REAL(wp), INTENT(OUT) :: x(3)
+    LOGICAL, INTENT(OUT) :: ok
+    INTEGER, PARAMETER :: MAX_NEWTON = 40, MAX_SECANT = 2000, MAX_HALVE = 8
+    REAL(wp), PARAMETER :: TOL = 1.0e-11_wp
+    REAL(wp) :: x0(3), normal(SIZE(springs)), jac(3, 3), rhs(3), r(3), dx(3), xt(3), rt(3), scale, h
+    INTEGER :: it, i, s
+
+    CALL solve_spd3(A, b, x0, ok)
+    x = x0
+    IF (.NOT. ok) RETURN
+    scale = MAXVAL(ABS(b)) + MAXVAL(MATMUL(ABS(A), ABS(x0)))
+    jac = A
+    rhs = b
+    DO s = 1, SIZE(springs)
+      normal(s) = MAX(CD_ZERO, springs(s)%normal + DOT_PRODUCT(springs(s)%dn_dq, dt*v + dt*dt*x0) + &
+                      DOT_PRODUCT(springs(s)%dn_dv, dt*x0))
+      IF (.NOT. normal(s) > CD_ZERO) CYCLE
+      scale = scale + springs(s)%mu*normal(s)
+      rhs(1:2) = rhs(1:2) - springs(s)%k*(springs(s)%d + dt*v(1:2))
+      DO i = 1, 2
+        jac(i, i) = jac(i, i) + dt*dt*springs(s)%k
+      END DO
+    END DO
+    IF (.NOT. ANY(normal > CD_ZERO)) RETURN
+    CALL solve_spd3(jac, rhs, x, ok)
+    IF (.NOT. ok) RETURN
+    CALL balance(x, .FALSE., r, jac)
+    DO it = 1, MAX_NEWTON + MAX_SECANT
+      ok = MAXVAL(ABS(r)) <= TOL*scale
+      IF (ok) RETURN
+      IF (it > MAX_NEWTON) CALL balance(x, .TRUE., r, jac)
+      CALL solve_gen3(jac, -r, dx, ok)
+      IF (.NOT. ok) RETURN
+      h = 1.0_wp
+      IF (it <= MAX_NEWTON) THEN
+        DO i = 1, MAX_HALVE
+          xt = x + h*dx
+          CALL balance(xt, .FALSE., rt, jac)
+          IF (NORM2(rt) < NORM2(r)) EXIT
+          h = 0.5_wp*h
+        END DO
+      END IF
+      x = x + h*dx
+      CALL balance(x, .FALSE., r, jac)
+    END DO
+    ok = .FALSE.
+
+  CONTAINS
+
+    PURE SUBROUTINE balance(xi, secant, res, tangent)
+      !! Residual of the balance at xi and its tangent, or its secant matrix.
+      REAL(wp), INTENT(IN) :: xi(3)
+      LOGICAL, INTENT(IN) :: secant
+      REAL(wp), INTENT(OUT) :: res(3), tangent(3, 3)
+      REAL(wp) :: d(2), f(2), dfd(2, 2)
+      INTEGER :: j, m
+      res = MATMUL(A, xi) - b
+      tangent = A
+      DO j = 1, SIZE(springs)
+        IF (.NOT. normal(j) > CD_ZERO) CYCLE
+        d = springs(j)%d + dt*v(1:2) + dt*dt*xi(1:2)
+        CALL CD_Friction_Spring_Force(springs(j), d, normal(j), f, dfd)
+        res(1:2) = res(1:2) + f
+        IF (secant) THEN
+          dfd = CD_ZERO
+          DO m = 1, 2
+            dfd(m, m) = springs(j)%k
+            IF (NORM2(d) > CD_ZERO) dfd(m, m) = NORM2(f)/NORM2(d)
+          END DO
+        END IF
+        tangent(1:2, 1:2) = tangent(1:2, 1:2) + dt*dt*dfd
+      END DO
+    END SUBROUTINE balance
+  END SUBROUTINE solve_point_friction
+
+  PURE SUBROUTINE solve_gen3(A, b, x, ok)
+    !! Solve a 3x3 system by Gaussian elimination with partial pivoting (the tangent of an
+    !! anisotropic friction spring is not symmetric). ok is false (x zeroed) when it is
+    !! singular or the solution is non-finite.
+    REAL(wp), INTENT(IN) :: A(3, 3), b(3)
+    REAL(wp), INTENT(OUT) :: x(3)
+    LOGICAL, INTENT(OUT) :: ok
+    REAL(wp) :: m(3, 4), row(4)
+    INTEGER :: i, j, p
+    x = CD_ZERO
+    ok = .FALSE.
+    m(:, 1:3) = A
+    m(:, 4) = b
+    DO j = 1, 3
+      p = j - 1 + MAXLOC(ABS(m(j:3, j)), 1)
+      IF (.NOT. (CD_Is_Finite(m(p, j)) .AND. ABS(m(p, j)) > CD_ZERO)) RETURN
+      row = m(p, :)
+      m(p, :) = m(j, :)
+      m(j, :) = row
+      DO i = j + 1, 3
+        m(i, :) = m(i, :) - (m(i, j)/m(j, j))*m(j, :)
+      END DO
+    END DO
+    DO i = 3, 1, -1
+      x(i) = (m(i, 4) - DOT_PRODUCT(m(i, i + 1:3), x(i + 1:3)))/m(i, i)
+    END DO
+    ok = CD_All_Finite(x)
+    IF (.NOT. ok) x = CD_ZERO
+  END SUBROUTINE solve_gen3
 
   SUBROUTINE point_line_end_blocks(system, point_index, dt, ma_block, k_block, c_block, kv_neighbour, ErrStat, ErrMsg)
     !! Sum the attached end nodes' Morison added-mass self blocks over every line end

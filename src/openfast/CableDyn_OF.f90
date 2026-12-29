@@ -134,7 +134,8 @@ MODULE CableDyn
                               CD_System_Line_VIV_MirrorSize, CD_Get_System_Line_VIV_State, &
                               CD_Set_System_Line_VIV_State, &
                               CD_System_Line_Has_Friction, CD_Get_System_Line_Friction_Anchors, &
-                              CD_Set_System_Line_Friction_Anchors, &
+                              CD_Set_System_Line_Friction_Anchors, CD_System_NFrictionPoints, &
+                              CD_Get_System_Point_Friction_Anchors, CD_Set_System_Point_Friction_Anchors, &
                               CD_Recompute_System_Acceleration, CD_SYSTEM_OK
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
@@ -1406,8 +1407,9 @@ CONTAINS
       ! coupled rigid rods append the equivalent committed rigid-state mirror.
       nstates = nstates + CD_AGG_Rod_MirrorSize( Inst(id)%agg )
       ! EI=0 mooring lines on a frictional seabed append their stick-slip friction anchors,
-      ! (x, y) per node, line by line (committed state a restart cannot re-derive)
-      nstates = nstates + line_friction_mirror_size( Inst(id) )
+      ! (x, y) per node, line by line, and the dynamic points with a frictional footprint
+      ! theirs, (x, y) per point (committed state a restart cannot re-derive)
+      nstates = nstates + friction_mirror_size( Inst(id) )
       ! dynamic (Free/Connect) points append TWO trailing blocks: the compact
       ! coupled-motion vector [q; v; a] and the per-point [v; q; a] store.
       !
@@ -5784,10 +5786,11 @@ CONTAINS
          END BLOCK
       END IF
 
-      ! EI=0 line stick-slip friction anchors: coverage-only registration after the rod block.
+      ! EI=0 line and point stick-slip friction anchors: coverage-only registration after the
+      ! rod block.
       BLOCK
          INTEGER(IntKi) :: frsz, j2
-         frsz = line_friction_mirror_size( inst_ )
+         frsz = friction_mirror_size( inst_ )
          IF (frsz > 0) THEN
             ALLOCATE (CblLinVel(frsz), STAT=ErrStat2)
             IF (ErrStat2 /= 0) THEN
@@ -6124,8 +6127,9 @@ CONTAINS
             koff = koff + csz
          END IF
       END IF
-      ! EI=0 line stick-slip friction anchors, line by line after the rod block
-      IF (line_friction_mirror_size( inst_ ) > 0) THEN
+      ! EI=0 line stick-slip friction anchors, line by line after the rod block, then those of
+      ! the points' own footprints
+      IF (friction_mirror_size( inst_ ) > 0) THEN
          DO il = 1, inst_%nlines
             IF (.NOT. CD_System_Line_Has_Friction( inst_%agg%sys%fast%system, il )) CYCLE
             ndofl = CD_System_Line_NDOF( inst_%agg%sys%fast%system, il, es, em )
@@ -6148,6 +6152,22 @@ CONTAINS
             END BLOCK
             koff = koff + csz
          END DO
+         csz = 2*CD_System_NFrictionPoints( inst_%agg%sys%fast%system )
+         IF (csz > 0) THEN
+            IF (koff + csz > SIZE(states)) THEN
+               CALL SetErrStat( ErrID_Fatal, 'CableDyn mooring module: the point friction-anchor mirror '// &
+                                'extends past the state vector.', ErrStat, ErrMsg, RoutineName ); RETURN
+            END IF
+            BLOCK
+               REAL(wp) :: anch(2, csz/2)
+               anch = RESHAPE(REAL(states(koff + 1:koff + csz), wp), [2, csz/2])
+               CALL CD_Set_System_Point_Friction_Anchors( inst_%agg%sys%fast%system, anch, es, em )
+               IF (es /= CD_SYSTEM_OK) THEN
+                  CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
+               END IF
+            END BLOCK
+            koff = koff + csz
+         END IF
       END IF
       ! dynamic (Free/Connect) points: the per-point store FIRST (its self-sufficient
       ! scatter positions the point slots), then the compact coupled-motion vector LAST
@@ -6279,9 +6299,10 @@ CONTAINS
       CALL pack_state_mirror_ary(inst_, m, x%states, ErrStat, ErrMsg)
    END SUBROUTINE pack_state_mirror
 
-   INTEGER(IntKi) FUNCTION line_friction_mirror_size(inst_) RESULT(n)
-      !! Mirror slots of the EI=0 lines' stick-slip friction anchors: (x, y) per node of
-      !! every line on a frictional seabed (0 without such lines).
+   INTEGER(IntKi) FUNCTION friction_mirror_size(inst_) RESULT(n)
+      !! Mirror slots of the stick-slip friction anchors of the EI=0 system: (x, y) per node
+      !! of every line on a frictional seabed, then (x, y) per point with friction on its own
+      !! footprint (0 without either).
       TYPE(CD_OF_Instance), INTENT(IN) :: inst_
       INTEGER(IntKi) :: il, es
       CHARACTER(ErrMsgLen) :: em
@@ -6291,7 +6312,8 @@ CONTAINS
          IF (.NOT. CD_System_Line_Has_Friction( inst_%agg%sys%fast%system, il )) CYCLE
          n = n + 2*(CD_System_Line_NDOF( inst_%agg%sys%fast%system, il, es, em )/3)
       END DO
-   END FUNCTION line_friction_mirror_size
+      n = n + 2*CD_System_NFrictionPoints( inst_%agg%sys%fast%system )
+   END FUNCTION friction_mirror_size
 
    !> Copy the instance states into the framework mirror x%states: per EI=0 mooring
    !> line, the interior-node velocities then the interior-node positions (the MoorDyn
@@ -6433,8 +6455,9 @@ CONTAINS
             koff = koff + csz
          END IF
       END IF
-      ! EI=0 line stick-slip friction anchors, line by line after the rod block
-      IF (line_friction_mirror_size( inst_ ) > 0) THEN
+      ! EI=0 line stick-slip friction anchors, line by line after the rod block, then those of
+      ! the points' own footprints
+      IF (friction_mirror_size( inst_ ) > 0) THEN
          DO il = 1, inst_%nlines
             IF (.NOT. CD_System_Line_Has_Friction( inst_%agg%sys%fast%system, il )) CYCLE
             ndofl = CD_System_Line_NDOF( inst_%agg%sys%fast%system, il, es, em )
@@ -6452,6 +6475,18 @@ CONTAINS
             END BLOCK
             koff = koff + csz
          END DO
+         csz = 2*CD_System_NFrictionPoints( inst_%agg%sys%fast%system )
+         IF (csz > 0) THEN
+            BLOCK
+               REAL(wp) :: anch(2, csz/2)
+               CALL CD_Get_System_Point_Friction_Anchors( inst_%agg%sys%fast%system, anch, es, em )
+               IF (es /= CD_SYSTEM_OK) THEN
+                  CALL SetErrStat( ErrID_Fatal, TRIM(em), ErrStat, ErrMsg, RoutineName ); RETURN
+               END IF
+               states(koff + 1:koff + csz) = REAL(RESHAPE(anch, [csz]), DbKi)
+            END BLOCK
+            koff = koff + csz
+         END IF
       END IF
       ! dynamic (Free/Connect) points: the compact coupled-motion vector [q; v; a]
       ! (the committed boundary/endpoint kinematics -- see the sizing comment at Init),

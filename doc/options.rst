@@ -113,12 +113,11 @@ Environment and seabed
        grounded mesh steps the tension of the laid part; the initialisation report notes a
        finite-EI line whose grounded elements are too long (*Mesh resolution* in :doc:`theory`).
        The isotropic shorthand of
-       ``frictionMuAxial``/``frictionMuLateral``. Not supported (the deck is rejected) with a
-       ``FAILURE`` section, on a deck with ``Connect``/``Free`` points or ``Point3`` buoys, or
-       on a deck whose lines attach to ``Rigid6`` bodies or rods unless it runs on the default
-       standalone monolithic multibody march: ``staggered bodyScheme``, a ``motionFile``,
-       ``Coupled``/``Vessel`` rods and every coupled OpenFAST deck with bodies or rods reject it
-     - both, within the limits in this row
+       ``frictionMuAxial``/``frictionMuLateral``. A ``Connect``/``Free`` point or ``Point3``
+       buoy with ``Mass`` or ``Vol`` has the same friction, with the lateral coefficient, under
+       its own footprint; the end nodes of its lines keep theirs. It acts on ``FAILURE`` decks
+       too, on the intact and the broken lines (:doc:`driver_format`, FAILURE)
+     - both
      - ``0.5 frictionMu``
    * - ``frictionMuAxial`` / ``frictionMuLateral`` (aliases in the rules)
      - real, –
@@ -126,12 +125,11 @@ Environment and seabed
      - finite, ≥ 0. Anisotropic seabed friction of line nodes (the axial/normal pair of
        OrcaFlex, by Orcina): the coefficient along the line and across it. A row omitted takes
        ``frictionMu``; both must then be positive, or both zero. An equal pair is the isotropic
-       law bit-for-bit. Rods and bodies, which have no line axis, use the lateral coefficient.
-       The route limits of
-       ``frictionMu`` apply. Aliases: ``frictionMu_axial``, ``mu_axial``, ``muaxial`` for the
+       law bit-for-bit. Points, rods and bodies, which have no line axis, use the lateral
+       coefficient. Aliases: ``frictionMu_axial``, ``mu_axial``, ``muaxial`` for the
        axial coefficient; ``frictionMu_lateral``, ``mu_lateral``, ``mulateral``,
        ``frictionMuNormal``, ``frictionMu_normal`` for the lateral one. See :doc:`theory`
-     - both, within the limits of ``frictionMu``
+     - both
      - ``0.2 frictionMuAxial``
    * - ``staticsFriction`` / ``statics_friction`` / ``staticsSeabedFrictionPolicy`` /
        ``seabedFrictionPolicy``
@@ -154,9 +152,8 @@ Environment and seabed
        tensions (by up to ``mu w`` times the grounded length), and the frictionless statics is
        the conservative choice for anchor loads unless the as-laid layout and tension are
        known. Used only with ``frictionMu > 0`` and a seabed; rejected where the static
-       equilibrium solves the lines without seabed friction: on decks with bodies, rods or
-       ``Connect``/``Free`` points (``frictionMu`` itself is accepted on the default monolithic
-       body and rod march), and on a finite-EI line between two moving points (End B on a
+       equilibrium moves the ends between which a line would be laid: on decks with bodies, rods
+       or ``Connect``/``Free`` points (``frictionMu`` itself is accepted there), and on a finite-EI line between two moving points (End B on a
        ``Coupled``/``Vessel`` point, as a line shared between two turbines), which has no anchored
        end to lay it from. See
        :ref:`friction in statics <static-friction>`

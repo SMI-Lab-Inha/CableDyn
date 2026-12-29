@@ -4,9 +4,9 @@ CableDyn input file: IEA-15MW VolturnUS-S (OpenFAST, CompMooring = 5), chain 1 b
 -- FAILURE row: at t = 100 s chain 1 detaches from its fairlead, and the platform carries on with
 -- chains 2 and 3 and the cable (line 4). FairTen4, AnchTen4 and the Curv4N* channels give the cable's
 -- response to the drift. Only EI = 0 lines can break: a row that lists line 4 is refused.
--- The chains of a FAILURE deck run without seabed friction; frictionMu acts on the cable alone, and
--- an initialisation note says so. The cable has no breaking strength: when the platform drifts
--- beyond its reach it becomes taut and holds the platform, so compare FairTen4 with its breaking load.
+-- frictionMu holds the cable and the chains on the seabed, chain 1 also after the break. The cable
+-- has no breaking strength: when the platform drifts beyond its reach it becomes taut and holds the
+-- platform, so compare FairTen4 with its breaking load.
 --------------------------- LINE TYPES ----------------------------------------
 Name  Diam   Mass    EA       BA    EI      Cdn   Cdt   Can   Cat
 (-)   (m)    (kg/m)  (N)      (-)   (Nm2)   (-)   (-)   (-)   (-)
@@ -56,7 +56,7 @@ FailID  Point  Line(s)  FailTime  FailTen
 False    modified_newton  - Tangent-reuse mode {False=full Newton; True=modified Newton with guarded refresh} [default: False]
 3.0e6    kBot             - Seabed penalty stiffness base (Pa/m) [default: 1.0e5]
 3.0e5    cBot             - Seabed normal damping base (Pa-s/m) [default: 1.0e4]
-0.35     frictionMu       - Coulomb seabed-friction coefficient, on the finite-EI cable only in a FAILURE deck [default: none]
+0.35     frictionMu       - Coulomb seabed-friction coefficient, on the chains and the cable [default: none]
 200.0    WtrDpth          - Water depth; flat seabed elevation is z=-WtrDpth (m) [default: absent standalone; host-owned OpenFAST]
 0.025    dtM              - CableDyn internal time step (s) [default: omitted standalone; the glue DT in OpenFAST]
 False     adaptive_mesh    - Automatic finite-EI refinement {False; True} [default: False]

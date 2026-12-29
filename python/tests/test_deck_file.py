@@ -1939,7 +1939,7 @@ def test_active_friction_clock_dependency_is_route_aware(tmp_path):
 
 
 @pytest.mark.parametrize("caller_driven", [False, True])
-def test_dynamic_points_with_friction_fail_closed_on_every_route(tmp_path, caller_driven):
+def test_dynamic_points_take_friction_but_not_as_laid(tmp_path, caller_driven):
     source = _minimal_chain_source()
     source = source.replace("2     Coupled", "2     Connect")
     source = source.replace(
@@ -1948,8 +1948,13 @@ def test_dynamic_points_with_friction_fail_closed_on_every_route(tmp_path, calle
     )
     path = tmp_path / "dynamic-friction.dat"
     path.write_text(source, encoding="utf-8")
+    DeckFile.read(path, caller_driven=caller_driven)
 
-    with pytest.raises(DeckFormatError, match="dynamic POINT types do not support seabed friction"):
+    path.write_text(
+        source.replace("0.3 frictionMu\n", "0.3 frictionMu\nasLaid staticsFriction\n"),
+        encoding="utf-8",
+    )
+    with pytest.raises(DeckFormatError, match="dynamic points does not support OPTION staticsF"):
         DeckFile.read(path, caller_driven=caller_driven)
 
 

@@ -37,7 +37,7 @@ MODULE CableDyn_DeckDriver
                                CD_Assemble_Cable_Tangent_Force_Banded_Free
   USE CableDyn_Static, ONLY: CableSolverConfig, CableCurrentLoad, CD_StaticLineReport, CD_Static_Line_Equilibrium, &
                              CD_Static_Line_End_Forces, CD_Static_Anchor_Seabed_Tolerance, CD_Static_Cable_Solve, &
-                             CD_Static_Line_Dry_Load, CD_STATIC_OK, CD_STATIC_BADINPUT, &
+                             CD_Static_Line_Dry_Load, CD_Static_Friction_Anchors, CD_STATIC_OK, CD_STATIC_BADINPUT, &
                              CD_STATIC_FRICTION_AS_LAID, CD_STATIC_FRICTION_NONE
   USE CableDyn_Bathymetry, ONLY: CD_BathymetryType, CD_Init_Bathymetry, CD_End_Bathymetry, &
                                  CD_Bathymetry_Is_Initialized, CD_Bathymetry_Floor, &
@@ -60,7 +60,7 @@ MODULE CableDyn_DeckDriver
                             CD_Update_Model_CoupledMotion, CD_Update_Model_Hydro_Fields, &
                             CD_Recompute_Model_Acceleration, CD_Step_Model, CD_Step_Model_Recovering, CD_MODEL_OK, &
                             CD_Audit_Model_Step, CD_Set_Model_VIV, CD_Get_Model_VIV_Lift, CD_Get_Model_Load_Power, &
-                            CD_Get_Model_VIV_Amplitude
+                            CD_Get_Model_VIV_Amplitude, CD_FrictionSpringType, CD_Get_Model_EndNodeFriction
   USE CableDyn_System, ONLY: CD_SystemType, CD_SystemPointType, CD_LineEndpointBinding, &
                              CD_Init_System_From_Points, CD_End_System, CD_System_Line_NDOF, &
                              CD_System_Line_NElem, CD_Get_System_Point_State, CD_Get_System_Line_State, &
@@ -70,7 +70,8 @@ MODULE CableDyn_DeckDriver
                              CD_Get_System_CoupledMotion, CD_Update_System_Point_States, &
                              CD_Calc_System_CoupledLoads, CD_Step_System, CD_Step_System_DynamicPoints, &
                              CD_Step_System_Junction, CD_System_Junction_Rewind, CD_System_Point_Base, &
-                             CD_System_Point_Environment, CD_System_Point_Seabed, &
+                             CD_System_Point_Environment, CD_System_Point_Seabed, CD_System_Point_Friction, &
+                             CD_System_Commit_Point_Friction, &
                              CD_Calc_System_CoupledAccelDerivative, &
                              CD_Detach_System_LineEnds, &
                              CD_SYSTEM_OK, CD_POINT_FIXED, CD_POINT_COUPLED, CD_POINT_FREE, CD_POINT_CONNECT, &
@@ -152,7 +153,7 @@ MODULE CableDyn_DeckDriver
                             CD_Morison_Drag_Element_Force, CD_Froude_Krylov_Element_Load, &
                             CD_Froude_Krylov_Element_Force, CD_HYDRO_OK
   USE CableDyn_SeabedContact, ONLY: CD_Seabed_Normal_Law, CD_Seabed_Normal_Contact, CD_Seabed_Contact_Gate, &
-                                    CD_SEABED_CONTACT_BLEND
+                                    CD_Seabed_Friction_Spring, CD_SEABED_CONTACT_BLEND
   USE CableDyn_Modal, ONLY: CD_Modal_Bar_Band, CD_Modal_Hermite_Line, CD_Modal_Solve_Band, &
                             CD_Modal_Write_Header, CD_Modal_Write_Line, CD_MODAL_OK
   USE CableDyn_StreamWave, ONLY: CD_StreamWaveType, CD_Stream_Solve, CD_Stream_Kinematics
@@ -385,11 +386,14 @@ MODULE CableDyn_DeckDriver
   ! a wave record above this many samples prints a setup-time note before its O(N^2) reduction
   INTEGER, PARAMETER :: LONG_WAVE_RECORD = 100000
   ! The static seabed friction a route accepts, for the remedy of a fold note (fold_cause_remedy):
-  ! none (decks with Connect/Free points or Point3 buoys reject frictionMu), frictionMu but not
-  ! staticsFriction asLaid (the multibody march), both (line decks), or both only with dtM and
-  ! TMax (the static-only line solve, which carries no seabed friction).
-  INTEGER, PARAMETER :: FOLD_FRICTION_NONE = 0, FOLD_FRICTION_NO_AS_LAID = 1, FOLD_FRICTION_FULL = 2, &
-                        FOLD_FRICTION_NEEDS_MARCH = 3
+  ! frictionMu but not staticsFriction asLaid (decks whose bodies, rods or Free/Connect points are
+  ! first balanced on their lines, system_friction_support), both (line decks), or both only with
+  ! dtM and TMax (the static-only line solve, which carries no seabed friction).
+  INTEGER, PARAMETER :: FOLD_FRICTION_NO_AS_LAID = 1, FOLD_FRICTION_FULL = 2, FOLD_FRICTION_NEEDS_MARCH = 3
+  CHARACTER(*), PARAMETER :: AS_LAID_NEEDS_HELD_ENDS = &
+                             'a deck with bodies, rods or dynamic points does not support OPTION '// &
+                             'staticsFriction asLaid (a line is laid between ends that the static solve holds, '// &
+                             'not on objects that it balances); use staticsFriction none'
   ! A fold note names the seabed slope as a cause above this gradient, TAN(0.5 deg).
   REAL(wp), PARAMETER :: FOLD_SLOPE_MIN = 8.7268677907587893e-3_wp
   ! real_value_defect classes of an input number
@@ -531,7 +535,23 @@ MODULE CableDyn_DeckDriver
     ! finite-EI lines: the line's End B is free and the point's Mass/Volume/CdA/CA ride on it as
     ! an end attachment (promote_free_cable_ends); ptype reads 'fixed' for the static seed only
     LOGICAL :: free_cable_end = .FALSE.
+    ! The static stretch [m] of the friction spring under the point's own footprint, from its
+    ! anchor to pos (solve_point_equilibrium: a grounded clump held against a current)
+    REAL(wp) :: friction_stretch(2) = CD_ZERO
     INTEGER :: deck_line = 0              ! deck file line of the row, for error messages
+  END TYPE
+
+  TYPE :: LineFrictionReference
+    REAL(wp), ALLOCATABLE :: xy(:, :)
+  END TYPE
+
+  TYPE :: PointFrictionReference
+    !! The still-water equilibrium of the Free/Connect points and their lines (solved), from which
+    !! the seabed friction holds both in a current: the points' (x, y) and, per moving line, its
+    !! nodes'. stretch: the friction springs' stretch under the points in that current.
+    LOGICAL :: solved = .FALSE.
+    REAL(wp), ALLOCATABLE :: point(:, :), stretch(:, :)
+    TYPE(LineFrictionReference), ALLOCATABLE :: line(:)
   END TYPE
 
   TYPE :: DeckBody
@@ -632,6 +652,11 @@ MODULE CableDyn_DeckDriver
     ! End B on a Free point (promote_free_cable_ends): its position is free in the static
     ! equilibrium and the dynamics, the point's loads acting as an end attachment
     LOGICAL :: free_end_b = .FALSE.
+    ! An EI = 0 line on a Free/Connect point, in a current on a seabed with friction: its
+    ! still-water equilibrium with the points at theirs, (x, y) per mesh node (End B first), from
+    ! which the friction holds it (solve_point_equilibrium). Unallocated: init_one_model solves
+    ! the reference between the line's end positions.
+    REAL(wp), ALLOCATABLE :: friction_ref(:, :)
     ! ATTACHMENTS (finite-EI lines): one column per discrete attachment -- arc length from
     ! End A [m], mass [kg], displaced volume [m^3], drag area CdA [m^2], added-mass Ca [-],
     ! axial drag area CdAx [m^2] (rows 1-6).
@@ -1301,9 +1326,8 @@ MODULE CableDyn_DeckDriver
     ! anchor), the fold note of an EI = 0 line (ei0_fold_note), and the static strain note and
     ! the dtM advisory (axial_period_note) of any line; empty when there is nothing to report.
     CHARACTER(CD_INIT_NOTE_LEN) :: note = ''
-    ! seabed_drift: a current moves the line along a seabed without friction (seabed_drift_note);
-    ! friction_refused: the line's route rejects frictionMu (FOLD_FRICTION_NONE).
-    LOGICAL :: seabed_drift = .FALSE., friction_refused = .FALSE.
+    ! seabed_drift: a current moves the line along a seabed without friction (seabed_drift_note)
+    LOGICAL :: seabed_drift = .FALSE.
     ! axial_zeta1: the damping ratio of the first axial mode of the built line, with both ends
     ! held, on its axial_elements elements (summary_axial_damping); -1 when not worked out.
     REAL(wp) :: axial_zeta1 = -1.0_wp
@@ -1780,9 +1804,7 @@ CONTAINS
     CHARACTER(1024) :: note
     INTEGER :: i, es
 
-    CALL collect_system_init_summaries(lines, points, system, summaries, es, note, opts=opts, &
-                                       friction_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, &
-                                                              deck_has_dynamic_points(points)))
+    CALL collect_system_init_summaries(lines, points, system, summaries, es, note, opts=opts)
     IF (es /= CD_DECKDRV_OK) THEN
       CALL capture_note('the initialisation notes are incomplete: '//TRIM(note))
       RETURN
@@ -1800,8 +1822,7 @@ CONTAINS
       CALL capture_note(note)
     END DO
     IF (ANY(summaries%seabed_drift)) THEN
-      CALL seabed_drift_note(PACK(summaries%line_id, summaries%seabed_drift), &
-                             ANY(summaries%seabed_drift .AND. summaries%friction_refused), drift_note)
+      CALL seabed_drift_note(PACK(summaries%line_id, summaries%seabed_drift), drift_note)
       CALL capture_note(drift_note)
     END IF
   END SUBROUTINE capture_system_notes
@@ -1866,15 +1887,17 @@ CONTAINS
     TYPE(CD_SystemPointType), ALLOCATABLE :: sys_points(:)
     TYPE(CD_LineEndpointBinding), ALLOCATABLE :: bindings(:)
     TYPE(DeckPoint), ALLOCATABLE :: pts(:)
+    TYPE(DeckLine), ALLOCATABLE :: lns(:)
     INTEGER :: i, es, nres, maxid
     CHARACTER(1024) :: em
 
     ErrStat = CD_DECKDRV_OK
     ErrMsg = ''
-    IF (deck_has_dynamic_points(points) .AND. opts%has_friction) THEN
-      CALL fail(ErrStat, ErrMsg, 'seabed friction is not supported on decks with Connect/Free points, '// &
-                'bodies or rods on this route (coupled Rigid6/ROD decks, point decks and the staggered '// &
-                'body scheme); remove frictionMu')
+    ! A FAILURE section alone keeps the static start of the deck without it (its reserve points
+    ! hold no line); the balance of dynamic points has no as-laid reference for their lines.
+    IF (deck_has_dynamic_points(points) .AND. opts%has_friction .AND. &
+        opts%static_friction == CD_STATIC_FRICTION_AS_LAID) THEN
+      CALL fail(ErrStat, ErrMsg, AS_LAID_NEEDS_HELD_ENDS)
       RETURN
     END IF
     ! Static initial condition of the point system: the Free/Connect points are first moved
@@ -1882,20 +1905,21 @@ CONTAINS
     ! every line model is initialized between the balanced end points, so the march starts
     ! from rest at equilibrium.
     pts = points
+    lns = lines
     IF (PRESENT(bathymetry)) THEN
-      CALL solve_point_equilibrium(types, pts, lines, sections, opts, ErrStat, ErrMsg, bathymetry=bathymetry)
+      CALL solve_point_equilibrium(types, pts, lns, sections, opts, ErrStat, ErrMsg, bathymetry=bathymetry)
     ELSE
-      CALL solve_point_equilibrium(types, pts, lines, sections, opts, ErrStat, ErrMsg)
+      CALL solve_point_equilibrium(types, pts, lns, sections, opts, ErrStat, ErrMsg)
     END IF
     IF (ErrStat /= CD_DECKDRV_OK) THEN
       ErrMsg = 'CableDyn_DeckDriver: '//TRIM(ErrMsg)
       RETURN
     END IF
     IF (PRESENT(bathymetry)) THEN
-      CALL init_deck_models_from_parsed(types, pts, lines, sections, opts, models, ErrStat, ErrMsg, &
+      CALL init_deck_models_from_parsed(types, pts, lns, sections, opts, models, ErrStat, ErrMsg, &
                                         bathymetry=bathymetry)
     ELSE
-      CALL init_deck_models_from_parsed(types, pts, lines, sections, opts, models, ErrStat, ErrMsg)
+      CALL init_deck_models_from_parsed(types, pts, lns, sections, opts, models, ErrStat, ErrMsg)
     END IF
     IF (ErrStat /= CD_DECKDRV_OK) RETURN
 
@@ -1921,6 +1945,10 @@ CONTAINS
       IF (TRIM(pts(i)%ptype) == 'free' .OR. TRIM(pts(i)%ptype) == 'connect' .OR. pts(i)%point3) THEN
         sys_points(i)%seabed_k = opts%kbot*point_contact_area(pts(i))
         sys_points(i)%seabed_c = opts%cbot*point_contact_area(pts(i))
+        ! and with the seabed friction of a line node across the line (a clump has no axis),
+        ! its stick spring stretched as the static balance left it (unstretched in still water)
+        IF (opts%has_friction) sys_points(i)%seabed_mu = opts%friction_mu
+        sys_points(i)%fr_anchor = pts(i)%pos(1:2) - pts(i)%friction_stretch
       END IF
     END DO
     IF (nres > 0) THEN
@@ -8300,7 +8328,6 @@ CONTAINS
     ! opts plus the host's steady current (static_current): the options of the static builders
     TYPE(DeckOptions) :: opts_static
     ! the options of the EI = 0 lines: opts_static, without the seabed friction on a FAILURE deck
-    TYPE(DeckOptions) :: opts_ei0
     ! the deck's steady current of static_deck_current, kept for the static builders
     LOGICAL :: keep_static_current, kept_has_current, kept_has_profile
     REAL(wp), ALLOCATABLE :: host_static_current(:, :)
@@ -8856,10 +8883,7 @@ CONTAINS
     END IF
 
     ! FAILURE scope in the coupled aggregate: non-farm decks, and rows that detach EI = 0 lines.
-    ! Finite-EI cables may share the deck: a detach rewires the EI = 0 system alone. The freed
-    ! line ends make that system a dynamic-point system, which carries no seabed friction, so
-    ! frictionMu is refused on a deck without a cable and acts on the cables alone beside one
-    ! (opts_ei0).
+    ! Finite-EI cables may share the deck: a detach rewires the EI = 0 system alone.
     IF (SIZE(fails) > 0) THEN
       IF (nturb > 0) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE on a FAST.Farm deck is not supported'); RETURN
@@ -8872,10 +8896,6 @@ CONTAINS
                     'detach EI = 0 lines only'); RETURN
         END DO
       END DO
-      IF (opts%has_friction .AND. n_fin == 0) THEN
-        CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE deck does not support seabed friction '// &
-                  '(the dynamic-point rule)'); RETURN
-      END IF
     END IF
 
     IF (PRESENT(coupled_positions)) THEN
@@ -8947,9 +8967,6 @@ CONTAINS
       END IF
     END IF
 
-    opts_ei0 = opts_static
-    IF (SIZE(fails) > 0) CALL drop_seabed_friction(opts_ei0)
-
     ! Build the EI=0 mooring system from the EI=0 line subset over ALL points. The finite-EI
     ! cable endpoints are Fixed/Coupled points bound to no EI=0 line, so the point-coupled map
     ! skips them (they are not Free/Connect, which would be rejected) and CD_Get_System_PointBlocks
@@ -8969,11 +8986,11 @@ CONTAINS
         CALL load_bathymetry_file(path_join(deck_dir(deck_path), opts%bathymetry_file), bathymetry, ErrStat, ErrMsg, &
                                   points=points)
         IF (ErrStat /= CD_DECKDRV_OK) RETURN
-        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_ei0, agg%sys, ErrStat, &
+        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_static, agg%sys, ErrStat, &
                                           ErrMsg, bathymetry=bathymetry, failures=fails)
         CALL CD_End_Bathymetry(bathymetry)
       ELSE
-        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_ei0, agg%sys, ErrStat, &
+        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_static, agg%sys, ErrStat, &
                                           ErrMsg, failures=fails)
       END IF
       IF (ErrStat /= CD_DECKDRV_OK) THEN
@@ -9066,15 +9083,13 @@ CONTAINS
             CALL build_one_hermite_cable(lines(i), sections, types, points, opts_static, dt, agg%cables(c), cn, es, &
                                          em, bathymetry=bathymetry, fairlead_orientation=fairlead_dcm, &
                                          init_note=agg%cable_note(c), install_viv=.TRUE., &
-                                         fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, &
-                                                            deck_has_dynamic_points(points)), &
+                                         fold_support=system_friction_support(points), &
                                          allow_moving_end_b=.TRUE., end_b_orientation=end_b_dcm)
           ELSE
             CALL build_one_hermite_cable(lines(i), sections, types, points, opts_static, dt, agg%cables(c), cn, es, &
                                          em, fairlead_orientation=fairlead_dcm, init_note=agg%cable_note(c), &
                                          install_viv=.TRUE., &
-                                         fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, &
-                                                            deck_has_dynamic_points(points)), &
+                                         fold_support=system_friction_support(points), &
                                          allow_moving_end_b=.TRUE., end_b_orientation=end_b_dcm)
           END IF
           IF (es /= CD_DECKDRV_OK) THEN
@@ -9123,30 +9138,17 @@ CONTAINS
       CALL CD_End_Deck_Aggregate(agg); RETURN
     END IF
     ! the static fold note of each EI = 0 line (the finite-EI cables carry their own notes),
-    ! appended to the notes the line already has; the system rejects frictionMu beside
-    ! Connect/Free, Point3, body or rod points and runs without it on a FAILURE deck
+    ! appended to the notes the line already has
     IF (agg%has_sys) THEN
       BLOCK
         CHARACTER(1024) :: fold_note
-        TYPE(DeckOptions) :: opts_fold
-        INTEGER :: fold_friction
-        opts_fold = opts
-        fold_friction = MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, deck_has_dynamic_points(points))
-        IF (ALLOCATED(agg%failures)) THEN
-          fold_friction = FOLD_FRICTION_NONE
-          CALL drop_seabed_friction(opts_fold)
-        END IF
         DO c = 1, SIZE(lines)
           IF (agg%line_is_cable(lines(c)%id)) CYCLE
-          CALL ei0_fold_note(lines(c), points, opts_fold, agg%sys%lines(agg%line_obj_index(lines(c)%id))%q, &
+          CALL ei0_fold_note(lines(c), points, opts, agg%sys%lines(agg%line_obj_index(lines(c)%id))%q, &
                              fold_note, model=agg%sys%lines(agg%line_obj_index(lines(c)%id)), &
-                             friction_support=fold_friction)
+                             friction_support=system_friction_support(points))
           IF (LEN_TRIM(fold_note) > 0) CALL append_note_line(agg%init_lines(c)%note, fold_note)
         END DO
-        IF (ALLOCATED(agg%failures) .AND. opts%has_friction) &
-          CALL append_note_line(agg%init_lines(FINDLOC(is_fin, .FALSE., 1))%note, &
-                                'this deck has a FAILURE section: its EI = 0 lines run without seabed friction '// &
-                                'from the static start on, and frictionMu acts on the finite-EI cables only')
       END BLOCK
     END IF
     IF (capture_notes) CALL deck_start_notes(bodies, lines, channels, opts,.NOT. static_only, .FALSE.)
@@ -9168,27 +9170,12 @@ CONTAINS
             agg%init_lines(c)%seabed_drift = cable_seabed_drift(opts_static, &
                                                                 agg%cables(agg%line_obj_index(lines(c)%id)))
           ELSE IF (agg%has_sys) THEN
-            agg%init_lines(c)%seabed_drift = model_seabed_drift(opts_ei0, &
+            agg%init_lines(c)%seabed_drift = model_seabed_drift(opts_static, &
                                                                 agg%sys%lines(agg%line_obj_index(lines(c)%id)))
           END IF
         END DO
-        IF (ALLOCATED(agg%failures)) THEN
-          ! frictionMu can hold the cables of a FAILURE deck but not its EI = 0 lines
-          IF (ANY(agg%init_lines%seabed_drift .AND. .NOT. is_fin)) THEN
-            CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift .AND. .NOT. is_fin), &
-                                   .TRUE., drift_note)
-            CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift .AND. .NOT. is_fin, &
-                                                         .TRUE., 1))%note, drift_note)
-          END IF
-          IF (ANY(agg%init_lines%seabed_drift .AND. is_fin)) THEN
-            CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift .AND. is_fin), &
-                                   .FALSE., drift_note)
-            CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift .AND. is_fin, &
-                                                         .TRUE., 1))%note, drift_note)
-          END IF
-        ELSE IF (ANY(agg%init_lines%seabed_drift)) THEN
-          CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift), &
-                                 deck_has_dynamic_points(points), drift_note)
+        IF (ANY(agg%init_lines%seabed_drift)) THEN
+          CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift), drift_note)
           CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift, .TRUE., 1))%note, drift_note)
         END IF
       END BLOCK
@@ -10251,9 +10238,6 @@ CONTAINS
       IF (opts%has_motion_file) THEN
         CALL fail(ErrStat, ErrMsg, 'FAILURE deck does not support motionFile coupling'); RETURN
       END IF
-      IF (opts%has_friction) THEN
-        CALL fail(ErrStat, ErrMsg, 'FAILURE deck does not support seabed friction (the dynamic-point rule)'); RETURN
-      END IF
     END IF
     ! the wave synthesis or stream-function solve is initialisation; the bathymetry file read input
     CALL CD_Profile_Enter(CD_PROF_INIT)
@@ -10382,8 +10366,7 @@ CONTAINS
           IF (ErrStat /= CD_DECKDRV_OK) EXIT
         END DO
         IF (ErrStat == CD_DECKDRV_OK) THEN
-          CALL collect_hermite_init_summaries(lines, hermite_models, init_summaries, opts, FOLD_FRICTION_FULL, &
-                                              ErrStat, ErrMsg)
+          CALL collect_hermite_init_summaries(lines, hermite_models, init_summaries, opts, ErrStat, ErrMsg)
         END IF
         IF (ErrStat == CD_DECKDRV_OK .AND. opts%n_modes > 0) &
           CALL write_deck_modes_hermite(out_root, lines, opts, hermite_models, ErrStat, ErrMsg)
@@ -10960,7 +10943,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -10990,7 +10973,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -11018,7 +11001,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -11047,7 +11030,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -11078,7 +11061,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -11107,7 +11090,7 @@ CONTAINS
                               seabed_cn_over_kn=opts%cbot/opts%kbot, &
                               seabed_mu=opts%friction_mu, seabed_mu_axial=opts%friction_mu_axial, ba=ba, &
                               static_friction=opts%static_friction, lay_azimuth=lay_az_opt, &
-                              as_laid_tension=laid_t, &
+                              as_laid_tension=laid_t, friction_reference=ln%friction_ref, &
                               ve_ea_d=ve_ead, ve_ba=ve_bas, ve_ba_d=ve_bad, ve_alpha_mbl=ve_ambl, ve_vbeta=ve_vbet, &
                               current_profile_z=opts%current_profile_z, &
                               current_profile_velocity=opts%current_profile_velocity, current_grid=opts%current_grid, &
@@ -13115,6 +13098,10 @@ CONTAINS
     !! forces of every attached line (each line re-solved to its tension-only static
     !! equilibrium for the current end positions), the point's own weight and buoyancy
     !! ((rhoW Vol - Mass) g) and its steady-current drag (0.5 rhoW CdA |u| u) sum to zero.
+    !! With frictionMu in a current the balance is solved twice, as the static start of a line
+    !! between held ends is: first in still water without friction, then in the current with the
+    !! seabed friction holding the grounded nodes and point footprints from those positions, which
+    !! the lines (lines(:)%friction_ref) and the points (friction_stretch) carry into the march.
     !! The solve is solve_body_equilibrium with points_only: Newton (Levenberg-Marquardt)
     !! iteration on the stacked point positions from the deck positions, with the analytic
     !! condensed end stiffness of every attached line and warm-started line re-solves.
@@ -13124,13 +13111,15 @@ CONTAINS
     !! with the point id and its residual.
     TYPE(DeckLineType), INTENT(IN) :: types(:)
     TYPE(DeckPoint), INTENT(INOUT) :: points(:)
-    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(DeckLine), INTENT(INOUT) :: lines(:)
     TYPE(DeckSection), INTENT(IN) :: sections(:)
     TYPE(DeckOptions), INTENT(IN) :: opts
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     TYPE(CD_BathymetryType), INTENT(IN), OPTIONAL :: bathymetry
 
+    TYPE(PointFrictionReference) :: held
+    TYPE(DeckOptions) :: opts_still
     INTEGER, ALLOCATABLE :: pidx(:)
     TYPE(DeckBody) :: no_bodies(0)
     TYPE(DeckRodType) :: no_rod_types(0)
@@ -13173,8 +13162,30 @@ CONTAINS
         END IF
       END DO
     END DO
-    CALL solve_body_equilibrium(types, no_bodies, no_rod_types, no_rods, points, lines, sections, opts, ErrStat, &
-                                ErrMsg, bathymetry, points_only=.TRUE.)
+    IF (opts%has_friction .AND. opts%has_current .AND. (opts%has_wtrdpth .OR. PRESENT(bathymetry))) THEN
+      opts_still = opts
+      opts_still%has_current = .FALSE.
+      CALL solve_body_equilibrium_core(types, no_bodies, no_rod_types, no_rods, points, lines, sections, opts_still, &
+                                       ErrStat, ErrMsg, bathymetry, points_only=.TRUE., quiet=.TRUE., &
+                                       friction_ref=held)
+      IF (ErrStat /= CD_DECKDRV_OK) THEN
+        ErrMsg = 'still-water reference of the seabed friction failed: '//TRIM(ErrMsg)
+        RETURN
+      END IF
+      CALL solve_body_equilibrium_core(types, no_bodies, no_rod_types, no_rods, points, lines, sections, opts, &
+                                       ErrStat, ErrMsg, bathymetry, points_only=.TRUE., friction_ref=held)
+      IF (ErrStat == CD_DECKDRV_OK .AND. held%solved) THEN
+        DO j = 1, SIZE(lines)
+          IF (ALLOCATED(held%line(j)%xy)) lines(j)%friction_ref = held%line(j)%xy
+        END DO
+        DO i = 1, SIZE(points)
+          points(i)%friction_stretch = held%stretch(:, i)
+        END DO
+      END IF
+    ELSE
+      CALL solve_body_equilibrium(types, no_bodies, no_rod_types, no_rods, points, lines, sections, opts, ErrStat, &
+                                  ErrMsg, bathymetry, points_only=.TRUE.)
+    END IF
     IF (ErrStat == CD_DECKDRV_OK) CALL point3_balance_note()
 
   CONTAINS
@@ -13846,7 +13857,6 @@ CONTAINS
                          friction_support=friction_support)
       IF (LEN_TRIM(fold_note) > 0) CALL append_note_line(summaries(i)%note, fold_note)
       summaries(i)%seabed_drift = model_seabed_drift(opts, models(i))
-      summaries(i)%friction_refused = friction_support == FOLD_FRICTION_NONE
     END DO
   END SUBROUTINE add_model_fold_notes
 
@@ -13887,12 +13897,11 @@ CONTAINS
     IF (CD_HermiteCable_Dyn_On_Seabed(cable%line)) drifts = deck_current_on_line(opts, cable%line%q(3::6))
   END FUNCTION cable_seabed_drift
 
-  SUBROUTINE seabed_drift_note(ids, friction_refused, note)
+  SUBROUTINE seabed_drift_note(ids, note)
     !! The note of a dynamic run whose current moves grounded lines along a seabed without
     !! friction, which nothing in the run reports: one note for the run, naming the lines (the
     !! first MAX_NAMED of them, so that it fits a line summary's notes) and the remedy.
     INTEGER, INTENT(IN) :: ids(:)
-    LOGICAL, INTENT(IN) :: friction_refused
     CHARACTER(:), ALLOCATABLE, INTENT(OUT) :: note
     INTEGER, PARAMETER :: MAX_NAMED = 40
     CHARACTER(:), ALLOCATABLE :: names, subject, object
@@ -13911,12 +13920,8 @@ CONTAINS
       object = 'them'
     END IF
     note = subject//' on the seabed at the static start with no seabed friction: nothing holds the grounded '// &
-           'nodes against the current, so the layout can drift along the seabed through the run. '
-    IF (friction_refused) THEN
-      note = note//'Seabed friction (frictionMu), which would hold '//object//', is not supported on this deck'
-    ELSE
-      note = note//'Set frictionMu to hold '//object
-    END IF
+           'nodes against the current, so the layout can drift along the seabed through the run. '// &
+           'Set frictionMu to hold '//object
   END SUBROUTINE seabed_drift_note
 
   LOGICAL FUNCTION deck_current_on_line(opts, z) RESULT(on)
@@ -13952,7 +13957,7 @@ CONTAINS
     !! follows the deck's static seabed friction and support, the friction the route accepts
     !! (FOLD_FRICTION_*): with staticsFriction none the static solve applies frictionMu against
     !! a deck current only, so frictionMu answers a current and staticsFriction asLaid a slope;
-    !! where that friction already acts, or the route rejects it, a shorter line remains; the
+    !! where that friction already acts a shorter line remains; the
     !! static-only line solve carries no friction at all, so there friction needs dtM and TMax.
     TYPE(DeckOptions), INTENT(IN) :: opts
     LOGICAL, INTENT(IN) :: by_current, by_slope
@@ -13977,8 +13982,6 @@ CONTAINS
     ELSE IF (support == FOLD_FRICTION_NEEDS_MARCH) THEN
       remedy = 'seabed friction (frictionMu, which needs dtM and TMax: the static-only solve carries no seabed '// &
                'friction) or a shorter line prevents it'
-    ELSE IF (support == FOLD_FRICTION_NONE) THEN
-      remedy = 'a shorter line prevents it; seabed friction (frictionMu) is not supported on this deck'
     ELSE IF (as_laid .AND. support == FOLD_FRICTION_FULL) THEN
       remedy = 'a shorter line prevents it; the as-laid seabed friction (staticsFriction asLaid) does not hold '// &
                'the run there'
@@ -22589,16 +22592,6 @@ CONTAINS
     END DO
   END SUBROUTINE CD_Report_Unfired_Failures
 
-  PURE SUBROUTINE drop_seabed_friction(opts)
-    !! The options without seabed friction: those of the EI = 0 lines of a coupled FAILURE deck,
-    !! whose reserve points make them a dynamic-point system.
-    TYPE(DeckOptions), INTENT(INOUT) :: opts
-    opts%has_friction = .FALSE.
-    opts%friction_mu = CD_ZERO
-    opts%friction_mu_axial = -1.0_wp
-    opts%static_friction = CD_STATIC_FRICTION_NONE
-  END SUBROUTINE drop_seabed_friction
-
   SUBROUTINE check_and_fire_failures(system, lines, points, failures, t, ErrStat, ErrMsg)
     !! Evaluate every unfailed FAILURE row at a committed march step and fire the
     !! MoorDyn trigger: t >= FailTime (when > 0) OR the attachment-end tension of
@@ -24415,10 +24408,7 @@ CONTAINS
     last_miss_time = CD_ZERO
     ! ---- scope of the multibody march (fail closed by name) ----
     IF (opts%has_friction .AND. opts%static_friction == CD_STATIC_FRICTION_AS_LAID) THEN
-      CALL fail(ErrStat, ErrMsg, 'a deck with bodies, rods or dynamic points does not support OPTION '// &
-                'staticsFriction asLaid (the '// &
-                'static equilibrium of its bodies, rods and points solves the lines without seabed friction); '// &
-                'use staticsFriction none'); RETURN
+      CALL fail(ErrStat, ErrMsg, AS_LAID_NEEDS_HELD_ENDS); RETURN
     END IF
     IF (opts%has_motion_file) THEN
       CALL fail(ErrStat, ErrMsg, 'a mixed-topology deck (bodies, rods, dynamic points, EI=0 and finite-EI '// &
@@ -24556,11 +24546,9 @@ CONTAINS
       CALL init_deck_system_from_parsed(types, pc, sys_lines, sections, opts, mb%system, ErrStat, ErrMsg, &
                                         bathymetry=bathymetry)
       IF (ErrStat /= CD_DECKDRV_OK) RETURN
-      ! frictionMu is rejected beside Connect/Free points and Point3 buoys, and staticsFriction asLaid
-      ! on every multibody deck
+      ! staticsFriction asLaid is rejected on every multibody deck
       CALL collect_system_init_summaries(sys_lines, points, mb%system, sum_sys, ErrStat, ErrMsg, opts=opts, &
-                                         friction_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                                deck_has_non_rigid6_dynamic_points(points, bodies)))
+                                         friction_support=FOLD_FRICTION_NO_AS_LAID)
       IF (ErrStat /= CD_DECKDRV_OK) GOTO 900
     ELSE
       ALLOCATE (sum_sys(0))
@@ -24656,8 +24644,7 @@ CONTAINS
           CALL build_one_hermite_cable(lnc, sections, types, pc, opts, opts%dtM, mb%cables(c), node, &
                                        ErrStat, ErrMsg, standalone_controls=.TRUE., bathymetry=bathymetry, &
                                        fairlead_orientation=TRANSPOSE(rclamp), install_viv=.TRUE., &
-                                       fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                          deck_has_non_rigid6_dynamic_points(points, bodies)), &
+                                       fold_support=FOLD_FRICTION_NO_AS_LAID, &
                                        allow_moving_end_b=.TRUE., end_b_orientation=TRANSPOSE(rclamp_b))
         END BLOCK
         IF (ErrStat /= CD_DECKDRV_OK) GOTO 900
@@ -24681,8 +24668,7 @@ CONTAINS
           CALL build_one_hermite_cable(lnc, sections, types, pc, opts, opts%dtM, mb%cables(c), node, &
                                        ErrStat, ErrMsg, standalone_controls=.TRUE., bathymetry=bathymetry, &
                                        fairlead_orientation=TRANSPOSE(rclamp), install_viv=.TRUE., &
-                                       fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                          deck_has_non_rigid6_dynamic_points(points, bodies)))
+                                       fold_support=FOLD_FRICTION_NO_AS_LAID)
         END BLOCK
         ! re-stepped inside the outer Newton of the monolithic step: its end loads must be
         ! converged well inside the junction tolerance
@@ -24691,15 +24677,12 @@ CONTAINS
         CALL build_one_hermite_cable(cab_lines(c), sections, types, pc, opts, opts%dtM, mb%cables(c), node, &
                                      ErrStat, ErrMsg, standalone_controls=.TRUE., bathymetry=bathymetry, &
                                      install_viv=.TRUE., &
-                                     fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                        deck_has_non_rigid6_dynamic_points(points, bodies)))
+                                     fold_support=FOLD_FRICTION_NO_AS_LAID)
       END IF
       IF (ErrStat /= CD_DECKDRV_OK) GOTO 900
     END DO
     IF (SIZE(cab_lines) > 0) THEN
-      CALL collect_hermite_init_summaries(cab_lines, mb%cables, sum_cab, opts, &
-                                          MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                deck_has_non_rigid6_dynamic_points(points, bodies)), ErrStat, ErrMsg)
+      CALL collect_hermite_init_summaries(cab_lines, mb%cables, sum_cab, opts, ErrStat, ErrMsg)
       IF (ErrStat /= CD_DECKDRV_OK) GOTO 900
     ELSE
       ALLOCATE (sum_cab(0))
@@ -26430,8 +26413,9 @@ CONTAINS
     INTEGER :: lo, hi, idx, nc, k, ir, base, n
     INTEGER, ALLOCATABLE :: kids(:)
     REAL(wp) :: fx(3), mx(3), m6b(6, 6), rhsb(6), x6(6), fenv(3), meff, arm(3), z6(6)
-    REAL(wp) :: fsea(3), ksea(3, 3), csea(3, 3)
+    REAL(wp) :: fsea(3), ksea(3, 3), csea(3, 3), ffr(2)
     LOGICAL :: sea_contact
+    TYPE(CD_FrictionSpringType) :: fspring
     REAL(wp), ALLOCATABLE :: m6c(:, :, :), rhsc(:, :), pinw(:, :), rc(:, :), wc(:, :), amat(:, :), bvec(:), xg(:)
 
     ErrStat = CD_DECKDRV_OK
@@ -26502,13 +26486,21 @@ CONTAINS
       END IF
       ErrStat = CD_DECKDRV_OK
       ! the point's own seabed contact at the alpha-level state (the finite-difference
-      ! Jacobian of this residual carries its stiffness and damping)
+      ! Jacobian of this residual carries its stiffness and damping, and those of its friction)
       CALL CD_System_Point_Seabed(mb%system, idx, mb%pt_af(idx)%q, mb%pt_af(idx)%v, sea_contact, fsea, ksea, &
                                   csea, ErrStat, ErrMsg)
       IF (ErrStat /= CD_SYSTEM_OK) THEN
         CALL fail_solve(ErrStat, ErrMsg, 'Free/Connect point seabed contact failed: '//TRIM(ErrMsg)); RETURN
       END IF
       ErrStat = CD_DECKDRV_OK
+      IF (sea_contact .AND. mb%pt_af(idx)%seabed_mu > CD_ZERO) THEN
+        CALL CD_System_Point_Friction(mb%system, idx, mb%pt_af(idx)%q, mb%pt_af(idx)%v, fspring, ffr, ErrStat, ErrMsg)
+        IF (ErrStat /= CD_SYSTEM_OK) THEN
+          CALL fail_solve(ErrStat, ErrMsg, 'Free/Connect point seabed friction failed: '//TRIM(ErrMsg)); RETURN
+        END IF
+        ErrStat = CD_DECKDRV_OK
+        fsea(1:2) = fsea(1:2) + ffr
+      END IF
       IF (sea_contact) THEN
         res(lo:hi) = meff*mb%pt_af(idx)%a - (mb%pt_af(idx)%force + fenv + fsea + mb%loads(base + 1:base + 3))
       ELSE
@@ -26947,6 +26939,15 @@ CONTAINS
       END DO
       x = x + fac*dx
     END DO
+    IF (ok .AND. mb%has_sys) THEN
+      ! the footprint friction anchors of the points follow the accepted step, as those of the
+      ! line nodes did at the end of the line step
+      CALL CD_System_Commit_Point_Friction(mb%system, es, em)
+      IF (es /= CD_SYSTEM_OK) THEN
+        CALL fail_solve(ErrStat, ErrMsg, 'Free/Connect point seabed friction failed: '//TRIM(em))
+        ok = .FALSE.
+      END IF
+    END IF
     IF (ok) THEN
       DO ib = 1, SIZE(mb%rigid)
         mb%rigid(ib)%accel_valid = .TRUE.
@@ -27342,12 +27343,15 @@ CONTAINS
 
   FUNCTION line_attachment_stiffness(system, dof) RESULT(katt)
     !! Sum over the lines whose coupled end carries system coupled DOF dof (the x DOF of the
-    !! attachment) of the directional spring k_ax t t^T + (T/L)(I - t t^T) of rigid_omega2_estimate.
+    !! attachment) of the directional spring k_ax t t^T + (T/L)(I - t t^T) of rigid_omega2_estimate,
+    !! and of the horizontal friction spring of an end node on the seabed, which the explicit body
+    !! step has to resolve as well.
     TYPE(CD_SystemType), INTENT(IN) :: system
     INTEGER, INTENT(IN) :: dof
     REAL(wp) :: katt(3, 3)
     REAL(wp) :: t(3), chord(3), lc_len, k_ax, ten, el(3), ll, eye(3, 3)
     INTEGER :: i, j, lo, nc, es, node, far, nn, ee
+    TYPE(CD_FrictionSpringType) :: spring
     CHARACTER(1024) :: em
 
     katt = CD_ZERO
@@ -27361,6 +27365,11 @@ CONTAINS
       IF (es /= CD_MODEL_OK) nc = 0
       DO j = 1, nc
         IF (system%coupled_dof_map(lo + j - 1) /= dof) CYCLE
+        CALL CD_Get_Model_EndNodeFriction(system%lines(i), (j + 2)/3, spring, es, em)
+        IF (es == CD_MODEL_OK .AND. spring%active) THEN
+          katt(1, 1) = katt(1, 1) + spring%k
+          katt(2, 2) = katt(2, 2) + spring%k
+        END IF
         IF (.NOT. ALL(system%lines(i)%ea > CD_ZERO)) CYCLE
         k_ax = CD_ONE/SUM(system%lines(i)%l0/system%lines(i)%ea)
         nn = SIZE(system%lines(i)%l0) + 1
@@ -29187,7 +29196,7 @@ CONTAINS
   SUBROUTINE solve_body_equilibrium_core(types, bodies, rod_types, rods, points, lines, sections, opts, ErrStat, &
                                          ErrMsg, bathymetry, points_only, jac_check_err, ext_pt, ext_fm, &
                                          end_force_a, quiet, skipped, ext_km, ext_rot, end_force_b, res_left, &
-                                         point_force_start)
+                                         point_force_start, friction_ref)
     !! Static equilibrium of the free objects of a deck: free Rigid6 bodies (six DOFs: position
     !! and a rotation-vector increment on SO(3); a CoupledPinned body holds its position at its
     !! host node and balances its moment about it), free rods (position and the two rotations
@@ -29278,6 +29287,11 @@ CONTAINS
     ! point_force_start: the magnitude of the net force on every moving point at its starting
     ! position (per entry of points; zero for a point that does not move)
     REAL(wp), INTENT(OUT), OPTIONAL :: point_force_start(:)
+    ! friction_ref: the static seabed friction of a points-only solve in a current. A first call,
+    ! in still water, solves without friction and records its equilibrium there; the second one
+    ! holds the grounded line nodes and point footprints from it with the friction springs of
+    ! CD_Static_Line_Equilibrium. Absent: no seabed friction.
+    TYPE(PointFrictionReference), INTENT(INOUT), OPTIONAL :: friction_ref
 
     TYPE :: LineStaticCache
       !! A moving line's mesh and loads (fixed) and its last converged shape (the warm seed).
@@ -29292,6 +29306,8 @@ CONTAINS
       REAL(wp), ALLOCATABLE :: dry_d(:), dry_wl(:)
       REAL(wp) :: anchor(3) = CD_ZERO, fairlead(3) = CD_ZERO
       REAL(wp) :: ef(3, 2) = CD_ZERO, kc(6, 6) = CD_ZERO
+      ! the friction springs' tangent d(f)/d(x, y) per node (unallocated without friction)
+      REAL(wp), ALLOCATABLE :: fr_k(:, :, :)
     END TYPE
 
     INTEGER, PARAMETER :: OBJ_BODY = 1, OBJ_ROD = 2, OBJ_POINT = 3, OBJ_PIN = 4, MAX_IT = 200
@@ -29307,7 +29323,7 @@ CONTAINS
     LOGICAL, ALLOCATABLE :: lmove(:)
     TYPE(DeckOptions) :: opts_calm
     INTEGER :: nobj, n, i, j, k, it, inner, info, worst, jk
-    LOGICAL :: ok, only_points
+    LOGICAL :: ok, only_points, with_friction
     REAL(wp) :: sc, rnorm, rnorm_try, mu, step_cap, len_min, dmax, trust, pred
     ! the shortest Newton step of the phase so far (the natural-level test of a step that grew
     ! the residual)
@@ -29330,6 +29346,8 @@ CONTAINS
     IF (PRESENT(skipped)) skipped = .FALSE.
     IF (PRESENT(res_left)) res_left = CD_ZERO
     IF (PRESENT(point_force_start)) point_force_start = CD_ZERO
+    with_friction = .FALSE.
+    IF (PRESENT(friction_ref)) with_friction = friction_ref%solved
     IF (.NOT. (only_points .OR. opts%body_ic_static)) RETURN
     ! the objects that move: free Rigid6 bodies and free rods with a line, then Free/Connect points
     ALLOCATE (okind(SIZE(bodies) + SIZE(rods) + SIZE(points)), idx(SIZE(bodies) + SIZE(rods) + SIZE(points)))
@@ -29736,6 +29754,38 @@ CONTAINS
       pos_deck(:, i) = points(i)%pos
     END DO
     CALL apply_state(x, bodies, rods, points)
+    IF (PRESENT(friction_ref)) THEN
+      IF (with_friction) THEN
+        friction_ref%stretch = CD_ZERO
+        DO k = 1, nobj
+          IF (okind(k) /= OBJ_POINT) CYCLE
+          i = idx(k)
+          CALL deck_point_seabed_force(points(i)%pos, point_contact_area(points(i)), opts, g(1:3), ok, ErrStat, &
+                                       ErrMsg, bathymetry)
+          IF (ErrStat /= CD_DECKDRV_OK) RETURN
+          IF (ok) friction_ref%stretch(:, i) = footprint_friction(i, points(i)%pos, g(1:3))/ &
+                                               (opts%kbot*point_contact_area(points(i)))
+        END DO
+      ELSE
+        ! the lines at the solution itself (the last solves may belong to a rejected trial)
+        CALL residual(x, r, sc, ok, .TRUE.)
+        IF (.NOT. ok) RETURN
+        ALLOCATE (friction_ref%point(2, SIZE(points)), friction_ref%stretch(2, SIZE(points)), &
+                  friction_ref%line(SIZE(lines)))
+        friction_ref%stretch = CD_ZERO
+        DO i = 1, SIZE(points)
+          friction_ref%point(:, i) = points(i)%pos(1:2)
+        END DO
+        DO j = 1, SIZE(lines)
+          IF (.NOT. lmove(j)) CYCLE
+          ALLOCATE (friction_ref%line(j)%xy(2, lc(j)%nn))
+          DO i = 1, lc(j)%nn
+            friction_ref%line(j)%xy(:, i) = lc(j)%q(3*i - 2:3*i - 1)
+          END DO
+        END DO
+        friction_ref%solved = .TRUE.
+      END IF
+    END IF
     IF (only_points .OR. silent) RETURN
     ! The largest move from the deck pose: of a body reference point or rod centre (the
     ! translation unknowns) and of every point the objects carry (attachment points, rod ends,
@@ -30026,6 +30076,8 @@ CONTAINS
                                        ErrStat, ErrMsg, bathymetry)
           IF (ErrStat /= CD_DECKDRV_OK) RETURN
           IF (ok_sea) fk(:, kk) = fk(:, kk) + f2
+          IF (ok_sea .AND. with_friction) &
+            fk(1:2, kk) = fk(1:2, kk) - footprint_friction(idx(kk), pts(idx(kk))%pos, f2)
         END SELECT
       END DO
       ! the extra (clamped-end correction) loads, at their points carried by the objects
@@ -30043,6 +30095,18 @@ CONTAINS
       END IF
       good = .TRUE.
     END SUBROUTINE own_loads
+
+    FUNCTION footprint_friction(ip, pos, contact) RESULT(f)
+      !! The friction spring force of point ip's footprint at pos under its normal reaction contact
+      !! (the seabed acts on the point with -f): the static spring of a line node, stretched from
+      !! the point's still-water position, with the footprint's stiffness and the lateral friction
+      !! coefficient.
+      INTEGER, INTENT(IN) :: ip
+      REAL(wp), INTENT(IN) :: pos(3), contact(3)
+      REAL(wp) :: f(2), dfd(2, 2), dfc(2)
+      CALL CD_Seabed_Friction_Spring(pos(1:2) - friction_ref%point(:, ip), opts%kbot*point_contact_area(points(ip)), &
+                                     opts%friction_mu*NORM2(contact), f, dfd, dfc)
+    END FUNCTION footprint_friction
 
     SUBROUTINE assemble_residual(fk, mk, rs)
       !! Stack the per-object force and (scaled, for a rod projected) moment into rs.
@@ -30607,6 +30671,11 @@ CONTAINS
           curp%profile_velocity = opts%current_profile_velocity
         END IF
         IF (opts%has_current_grid) ALLOCATE (curp%grid, SOURCE=opts%current_grid)
+        IF (with_friction) THEN
+          curp%friction_mu = opts%friction_mu
+          curp%friction_mu_axial = opts%friction_mu_axial
+          curp%friction_ref = friction_ref%line(jl)%xy
+        END IF
       END IF
       ALLOCATE (q(3*nn))
       conv = .FALSE.
@@ -30691,6 +30760,10 @@ CONTAINS
         CALL fail_solve(es_out, em_out, 'static equilibrium: line '//TRIM(int_to_str(lines(jl)%id))// &
                         ' end-force recovery failed: '//TRIM(em_l)); RETURN
       END IF
+      IF (with_friction) THEN
+        CALL line_friction(jl, q, curp, zf, fa, fb, es_out, em_out)
+        IF (es_out /= CD_DECKDRV_OK) RETURN
+      END IF
       lc(jl)%ef(:, 1) = fa
       lc(jl)%ef(:, 2) = fb
       CALL MOVE_ALLOC(q, lc(jl)%q)
@@ -30704,6 +30777,52 @@ CONTAINS
         END IF
       END IF
     END SUBROUTINE cached_line_solve
+
+    SUBROUTINE line_friction(jl, q, curp, zf, fa, fb, es_out, em_out)
+      !! The friction springs of line jl at its equilibrium q: the end nodes' friction joins the
+      !! end forces fa (End B) and fb (End A), as the march passes it to the points, and the
+      !! springs' tangent lc(jl)%fr_k goes to the condensed end stiffness (that of the isotropic
+      !! law at the same force and stretch, approximate for an anisotropic one: Newton only).
+      INTEGER, INTENT(IN) :: jl
+      REAL(wp), INTENT(IN) :: q(:)
+      TYPE(CableCurrentLoad), INTENT(IN) :: curp
+      REAL(wp), ALLOCATABLE, INTENT(IN) :: zf
+      REAL(wp), INTENT(INOUT) :: fa(3), fb(3)
+      INTEGER, INTENT(OUT) :: es_out
+      CHARACTER(*), INTENT(OUT) :: em_out
+      REAL(wp) :: anch(2, lc(jl)%nn), f(2, lc(jl)%nn), d(2), s2
+      INTEGER :: ii, es_l
+      CHARACTER(1024) :: em_l
+      es_out = CD_DECKDRV_OK
+      em_out = ''
+      CALL CD_Static_Friction_Anchors(q, curp, lc(jl)%kn, anch, es_l, em_l, seabed_z_floor=zf, bathymetry=bathymetry)
+      IF (es_l /= CD_STATIC_OK) THEN
+        CALL fail_solve(es_out, em_out, 'static equilibrium: line '//TRIM(int_to_str(lines(jl)%id))//': '//TRIM(em_l))
+        RETURN
+      END IF
+      IF (.NOT. ALLOCATED(lc(jl)%fr_k)) ALLOCATE (lc(jl)%fr_k(2, 2, lc(jl)%nn))
+      lc(jl)%fr_k = CD_ZERO
+      DO ii = 1, lc(jl)%nn
+        f(:, ii) = lc(jl)%kn(ii)*(q(3*ii - 2:3*ii - 1) - anch(:, ii))
+        d = q(3*ii - 2:3*ii - 1) - curp%friction_ref(:, ii)
+        IF (.NOT. NORM2(f(:, ii)) > CD_ZERO) THEN
+          ! an unstretched spring on the seabed is stiff all the same
+          IF (node_on_floor(q(3*ii - 2:3*ii), zf)) THEN
+            lc(jl)%fr_k(1, 1, ii) = lc(jl)%kn(ii)
+            lc(jl)%fr_k(2, 2, ii) = lc(jl)%kn(ii)
+          END IF
+          CYCLE
+        END IF
+        ! f = k d/s with s = sqrt(1 + (k |d|/C)^2): df/dd = (k/s)(I - (1 - 1/s^2) d d^T/|d|^2)
+        s2 = MAX(CD_ONE, (lc(jl)%kn(ii)*NORM2(d)/NORM2(f(:, ii)))**2)
+        lc(jl)%fr_k(1, 1, ii) = CD_ONE
+        lc(jl)%fr_k(2, 2, ii) = CD_ONE
+        lc(jl)%fr_k(:, :, ii) = lc(jl)%kn(ii)/SQRT(s2)*(lc(jl)%fr_k(:, :, ii) - (CD_ONE - CD_ONE/s2)* &
+                                                        SPREAD(d, 2, 2)*SPREAD(d, 1, 2)/DOT_PRODUCT(d, d))
+      END DO
+      fa(1:2) = fa(1:2) - f(:, 1)
+      fb(1:2) = fb(1:2) - f(:, lc(jl)%nn)
+    END SUBROUTINE line_friction
 
     SUBROUTINE warm_line_solve(jl, qs, fl, zf, curp, q, conv)
       !! One warm solve of line jl from the seed qs (both ends held) under the constant load fl
@@ -30752,7 +30871,8 @@ CONTAINS
       !! lc(jl)%kc: the static tangent of line jl at its stored shape condensed onto its end
       !! nodes, K_c = K_ee - K_ei K_ii^-1 K_ie (end 1 = node 1 = End B, end 2 = the last node =
       !! End A). K is the element axial + geometric stiffness of the exact tension-only law plus
-      !! the seabed penalty k_n on the vertical of every node below the floor. ok is false (and
+      !! the seabed penalty k_n on the vertical of every node below the floor and, with seabed
+      !! friction, its springs' tangent on the horizontal (lc(jl)%fr_k). ok is false (and
       !! kc is not set) when the banded interior tangent cannot be assembled or factorized.
       INTEGER, INTENT(IN) :: jl
       REAL(wp), ALLOCATABLE, INTENT(IN) :: zf
@@ -30816,6 +30936,10 @@ CONTAINS
         IF (node_on_floor(nodes(:, 1), zf)) kee(3, 3) = kee(3, 3) + lc(jl)%kn(1)
         IF (node_on_floor(nodes(:, nn), zf)) kee(6, 6) = kee(6, 6) + lc(jl)%kn(nn)
       END IF
+      IF (ALLOCATED(lc(jl)%fr_k)) THEN
+        kee(1:2, 1:2) = kee(1:2, 1:2) + lc(jl)%fr_k(:, :, 1)
+        kee(4:5, 4:5) = kee(4:5, 4:5) + lc(jl)%fr_k(:, :, nn)
+      END IF
       IF (nf > 0) THEN
         CALL CD_Cable_Free_Bandwidth(lc(jl)%conn, nn, free, kl, ku, es_l, em_l)
         IF (es_l /= 0) RETURN
@@ -30830,6 +30954,17 @@ CONTAINS
               jj = 3*(ii - 2) + 3
               kb(kl + ku + 1, jj) = kb(kl + ku + 1, jj) + lc(jl)%kn(ii)
             END IF
+          END DO
+        END IF
+        IF (ALLOCATED(lc(jl)%fr_k)) THEN
+          DO ii = 2, nn - 1
+            DO jj = 1, 2
+              DO ni = 1, 2
+                sj = 3*(ii - 2) + jj
+                si = 3*(ii - 2) + ni
+                kb(kl + ku + 1 + si - sj, sj) = kb(kl + ku + 1 + si - sj, sj) + lc(jl)%fr_k(ni, jj, ii)
+              END DO
+            END DO
           END DO
         END IF
         kb_copy = kb
@@ -31384,15 +31519,13 @@ CONTAINS
         CALL build_one_hermite_cable(lnc, sections, types, pc, opts, dtb, cab, node, ErrStat, ErrMsg, &
                                      standalone_controls=.TRUE., bathymetry=bathymetry, &
                                      fairlead_orientation=TRANSPOSE(rclamp), init_note=note, &
-                                     fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                        deck_has_non_rigid6_dynamic_points(points, bodies)), &
+                                     fold_support=FOLD_FRICTION_NO_AS_LAID, &
                                      allow_moving_end_b=.TRUE., end_b_orientation=TRANSPOSE(rclamp_b))
       ELSE
         CALL build_one_hermite_cable(lnc, sections, types, pc, opts, dtb, cab, node, ErrStat, ErrMsg, &
                                      standalone_controls=.TRUE., bathymetry=bathymetry, &
                                      fairlead_orientation=TRANSPOSE(rclamp), init_note=note, &
-                                     fold_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_NO_AS_LAID, &
-                                                        deck_has_non_rigid6_dynamic_points(points, bodies)))
+                                     fold_support=FOLD_FRICTION_NO_AS_LAID)
       END IF
       IF (ErrStat == CD_DECKDRV_OK) THEN
         IF (two) THEN
@@ -39424,8 +39557,7 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     !! opts (optional): add each line's static fold note (ei0_fold_note), with the route's
-    !! friction_support (default FOLD_FRICTION_NONE: a system of Connect/Free, Point3, body or
-    !! rod points, whose deck rejects frictionMu)
+    !! friction_support (default: system_friction_support of the deck's points)
     TYPE(DeckOptions), INTENT(IN), OPTIONAL :: opts
     INTEGER, INTENT(IN), OPTIONAL :: friction_support
     TYPE(ModelOutputWorkspace) :: work
@@ -39458,18 +39590,16 @@ CONTAINS
       IF (PRESENT(friction_support)) THEN
         CALL add_model_fold_notes(lines, points, opts, system%lines, summaries, friction_support)
       ELSE
-        CALL add_model_fold_notes(lines, points, opts, system%lines, summaries, FOLD_FRICTION_NONE)
+        CALL add_model_fold_notes(lines, points, opts, system%lines, summaries, system_friction_support(points))
       END IF
     END IF
   END SUBROUTINE collect_system_init_summaries
 
-  SUBROUTINE collect_hermite_init_summaries(lines, cables, summaries, opts, friction_support, ErrStat, ErrMsg)
-    !! friction_support: the seabed friction the route accepts (FOLD_FRICTION_*)
+  SUBROUTINE collect_hermite_init_summaries(lines, cables, summaries, opts, ErrStat, ErrMsg)
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     TYPE(CD_HFMF_ModuleType), INTENT(INOUT) :: cables(:)
     TYPE(CD_LineInitSummary), ALLOCATABLE, INTENT(OUT) :: summaries(:)
     TYPE(DeckOptions), INTENT(IN) :: opts
-    INTEGER, INTENT(IN) :: friction_support
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     INTEGER :: i
@@ -39487,7 +39617,6 @@ CONTAINS
       IF (ErrStat /= CD_DECKDRV_OK) RETURN
       CALL set_init_summary(lines(i)%id, tension, declination, azimuth, summaries(i), fair_force=fair_force)
       summaries(i)%seabed_drift = cable_seabed_drift(opts, cables(i))
-      summaries(i)%friction_refused = friction_support == FOLD_FRICTION_NONE
       CALL cable_axial_damping(summaries(i), cables(i))
     END DO
   END SUBROUTINE collect_hermite_init_summaries
@@ -39577,8 +39706,7 @@ CONTAINS
     ! one note for the run; a run that marches no step does not drift
     IF (PRESENT(opts)) THEN
       IF (opts%has_dtm .AND. opts%tmax > CD_ZERO .AND. ANY(summaries%seabed_drift)) THEN
-        CALL seabed_drift_note(PACK(summaries%line_id, summaries%seabed_drift), &
-                               ANY(summaries%seabed_drift .AND. summaries%friction_refused), drift_note)
+        CALL seabed_drift_note(PACK(summaries%line_id, summaries%seabed_drift), drift_note)
         WRITE (error_unit, '(A)') '   Note: '//drift_note//'.'
       END IF
     END IF
@@ -41829,6 +41957,14 @@ CONTAINS
       END IF
     END DO
   END FUNCTION deck_has_dynamic_points
+
+  INTEGER FUNCTION system_friction_support(points) RESULT(support)
+    !! The seabed friction (FOLD_FRICTION_*) a deck's point system accepts: frictionMu always,
+    !! staticsFriction asLaid only when every point is held (a FAILURE section counts for
+    !! nothing here: its reserve points hold no line at the static start).
+    TYPE(DeckPoint), INTENT(IN) :: points(:)
+    support = MERGE(FOLD_FRICTION_NO_AS_LAID, FOLD_FRICTION_FULL, deck_has_dynamic_points(points))
+  END FUNCTION system_friction_support
 
   LOGICAL FUNCTION deck_has_rigid6_bodies(bodies) RESULT(has_rigid)
     TYPE(DeckBody), INTENT(IN) :: bodies(:)

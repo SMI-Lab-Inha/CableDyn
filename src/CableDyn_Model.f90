@@ -112,6 +112,8 @@ MODULE CableDyn_Model
   PUBLIC :: CD_Get_Model_EndNodeMassDiag
   PUBLIC :: CD_Get_Model_EndNodeAddedMass
   PUBLIC :: CD_Get_Model_EndNodeTangent
+  PUBLIC :: CD_FrictionSpringType, CD_Get_Model_EndNodeFriction
+  PUBLIC :: CD_Friction_Spring_Force, CD_Friction_Spring_Return
   PUBLIC :: CD_Model_Seabed_Point_Load
   PUBLIC :: CD_Set_Model_EndQuery
   PUBLIC :: CD_Get_Model_EndQuery
@@ -181,6 +183,23 @@ MODULE CableDyn_Model
     LOGICAL :: valid = .FALSE.
     REAL(wp), ALLOCATABLE :: l0(:), l0_dot(:), l0_c(:), l0_dot_c(:), f_ext(:), seabed_kn(:), seabed_cn(:)
   END TYPE CD_ModelControlSaveType
+
+  TYPE :: CD_FrictionSpringType
+    !! One stick-slip seabed friction spring of a point: the lateral law of a line node
+    !! (seabed_friction_load) with everything it needs beside the position, so that a point
+    !! integrator can evaluate it at a trial state. active is .FALSE. for a contact clear of
+    !! the seabed or without friction, which carries no friction force.
+    LOGICAL :: active = .FALSE.
+    LOGICAL :: aniso = .FALSE.
+    REAL(wp) :: k = CD_ZERO              ! stick stiffness [N/m], that of the normal contact
+    REAL(wp) :: mu = CD_ZERO             ! Coulomb coefficient (across the line when aniso)
+    REAL(wp) :: mu_axial = CD_ZERO       ! ... along the line (aniso only)
+    REAL(wp) :: axis(2) = CD_ZERO        ! horizontal line axis (aniso only)
+    REAL(wp) :: d(2) = CD_ZERO           ! horizontal stretch from the committed anchor [m]
+    REAL(wp) :: normal = CD_ZERO         ! normal reaction N at the state [N]
+    REAL(wp) :: dn_dq(3) = CD_ZERO       ! dN/dq
+    REAL(wp) :: dn_dv(3) = CD_ZERO       ! dN/dv
+  END TYPE CD_FrictionSpringType
 
   TYPE :: model_lengths_aside
     !! The present lengths and rates, and the external load and seabed coefficients that follow
@@ -1535,7 +1554,7 @@ CONTAINS
                                 ve_ea_d, ve_ba, ve_ba_d, ve_alpha_mbl, ve_vbeta, &
                                 syrope_is, syrope_type, syrope_slow0, syrope_tmax0, &
                                 current_profile_z, current_profile_velocity, &
-                                static_friction, lay_azimuth, as_laid_tension, current_grid)
+                                static_friction, lay_azimuth, as_laid_tension, current_grid, friction_reference)
     !! Initialise a persistent EI=0 dynamic model from an OrcaFlex-style line object:
     !! line types + sections + end points. This routine builds the mesh, assembles
     !! submerged-weight loads, obtains a static initial condition by load continuation,
@@ -1626,6 +1645,10 @@ CONTAINS
     ! and the anchors continue their forces likewise.
     INTEGER, INTENT(IN), OPTIONAL :: static_friction
     REAL(wp), INTENT(IN), OPTIONAL :: lay_azimuth, as_laid_tension
+    ! The still-water equilibrium the friction springs hold the line from in a current, (x, y) per
+    ! node, when the caller has solved it: an end of the line rests elsewhere in still water, on a
+    ! point the current moves. Absent: the line's equilibrium between the given ends is solved.
+    REAL(wp), INTENT(IN), OPTIONAL :: friction_reference(:, :)
 
     INTEGER, ALLOCATABLE :: elem_conn(:, :), fixed_dofs(:)
     REAL(wp), ALLOCATABLE :: l0(:), ea(:), mass_per_length(:), diameter(:)
@@ -1854,7 +1877,15 @@ CONTAINS
       ! equilibrium is the reference of the static friction springs, and their forces seed
       ! the stick-slip anchors below.
       IF (use_seabed .AND. use_seabed_friction .AND. .NOT. friction_static) THEN
-        IF (seabed_mu > CD_ZERO) THEN
+        IF (seabed_mu > CD_ZERO .AND. PRESENT(friction_reference)) THEN
+          IF (SIZE(friction_reference, 1) /= 2 .OR. SIZE(friction_reference, 2) /= n_elem + 1) THEN
+            CALL fail(ErrStat, ErrMsg, 'line model friction_reference must have shape (2, n_nodes)')
+            RETURN
+          END IF
+          cur%friction_mu = seabed_mu
+          IF (PRESENT(seabed_mu_axial)) cur%friction_mu_axial = seabed_mu_axial
+          cur%friction_ref = friction_reference
+        ELSE IF (seabed_mu > CD_ZERO) THEN
           CALL CD_Static_Line_Equilibrium(anchor, fairlead, elem_conn, l0, ea, weight, f_ext, static_cfg, dyn_to, &
                                           q_static, converged, report, es, em, seabed_z_floor=seabed_z_floor, &
                                           seabed_kn=seabed_kn, bathymetry=bathymetry, load_factors=load_factors, &
@@ -6517,9 +6548,12 @@ CONTAINS
     !! load, so the blocks only shape the implicit correction. The end node's own seabed
     !! contact is added: the normal penalty tangent to k_block and, while the node moves
     !! down, the normal damping to c_block, so a free line end resting on a stiff seabed
-    !! is not limited by the explicit contact frequency. Drag and seabed friction
-    !! contributions are not included (they stay in the reaction at the step-start state).
-    !! coupled_slot follows CD_Get_Model_EndNodeMassDiag.
+    !! is not limited by the explicit contact frequency. Drag contributions are not included (they
+    !! stay in the reaction at the step-start state). Seabed friction is not either: its stick
+    !! spring is as stiff as the normal contact and it is capped, so no tangent stands for it
+    !! over a step; the point integrator takes it out of the reaction and solves it with the
+    !! end-of-step position (CD_Get_Model_EndNodeFriction). coupled_slot follows
+    !! CD_Get_Model_EndNodeMassDiag.
     !! A viscoelastic or Syrope element (its EA_dyn and BA_dyn are zero here) takes dT/dl and
     !! dT/d(l_dot) of its own element law, with the slow state eliminated over a step of dt
     !! (optional; absent or 0: the slow state held). Without them the end node of a stiff rope
@@ -6710,6 +6744,96 @@ CONTAINS
       END DO
     END FUNCTION identity3
   END SUBROUTINE CD_Get_Model_EndNodeTangent
+
+  SUBROUTINE CD_Get_Model_EndNodeFriction(model, coupled_slot, spring, ErrStat, ErrMsg)
+    !! The seabed friction spring of a coupled end node at the current model%q/v, with the
+    !! normal reaction of the node's own contact and its gradients: what the coupled load of
+    !! that end contains as friction is -CD_Friction_Spring_Force(spring%d, spring%normal).
+    !! spring%active is .FALSE. when the line has no friction or the node no normal reaction.
+    !! coupled_slot follows CD_Get_Model_EndNodeMassDiag.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: coupled_slot
+    TYPE(CD_FrictionSpringType), INTENT(OUT) :: spring
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: node, d0
+
+    ErrStat = CD_MODEL_OK
+    ErrMsg = ''
+    IF (.NOT. model%initialized) THEN
+      ErrStat = CD_MODEL_NOT_INITIALIZED
+      ErrMsg = 'CableDyn_Model: model is not initialized'
+      RETURN
+    END IF
+    IF (.NOT. CD_Model_Has_Friction(model)) RETURN
+    IF (coupled_slot /= 1 .AND. coupled_slot /= 2) THEN
+      CALL fail(ErrStat, ErrMsg, 'coupled_slot must be 1 (end A triple) or 2 (end B triple)')
+      RETURN
+    END IF
+    IF (SIZE(model%fixed_dofs) < 3*coupled_slot) THEN
+      CALL fail(ErrStat, ErrMsg, 'model does not expose the requested coupled endpoint triple')
+      RETURN
+    END IF
+    d0 = model%fixed_dofs(3*coupled_slot - 2)
+    IF (MOD(d0 - 1, 3) /= 0 .OR. &
+        model%fixed_dofs(3*coupled_slot - 1) /= d0 + 1 .OR. &
+        model%fixed_dofs(3*coupled_slot) /= d0 + 2) THEN
+      CALL fail(ErrStat, ErrMsg, 'the requested coupled slot is not a contiguous per-node triple')
+      RETURN
+    END IF
+    node = (d0 + 2)/3
+    spring%k = model%seabed_kn(node)
+    spring%mu = model%seabed_mu
+    spring%aniso = model%seabed_friction_aniso
+    IF (spring%aniso) THEN
+      spring%mu_axial = model%seabed_mu_axial
+      spring%axis = friction_axis(model%q, node)
+    END IF
+    spring%d = model%q(d0:d0 + 1) - model%fr_anchor(:, node)
+    spring%normal = seabed_normal_reaction(model, model%q(d0), model%q(d0 + 1), model%q(d0 + 2), &
+                                           model%v(d0:d0 + 2), node, ErrStat, ErrMsg)
+    IF (ErrStat == CD_MODEL_OK) &
+      CALL seabed_normal_position_gradient(model, model%q(d0), model%q(d0 + 1), model%q(d0 + 2), &
+                                           model%v(d0:d0 + 2), node, spring%dn_dq, ErrStat, ErrMsg)
+    IF (ErrStat == CD_MODEL_OK) &
+      CALL seabed_normal_velocity_gradient(model, model%q(d0), model%q(d0 + 1), model%q(d0 + 2), &
+                                           model%v(d0:d0 + 2), node, spring%dn_dv, ErrStat, ErrMsg)
+    IF (ErrStat /= CD_MODEL_OK) RETURN
+    spring%active = spring%normal > CD_ZERO
+  END SUBROUTINE CD_Get_Model_EndNodeFriction
+
+  PURE SUBROUTINE CD_Friction_Spring_Force(spring, d, normal, force, dforce_dd)
+    !! The friction spring's force f at horizontal stretch d and normal reaction normal (the
+    !! seabed acts on the point with -f) and df/dd, by the laws of the line nodes.
+    TYPE(CD_FrictionSpringType), INTENT(IN) :: spring
+    REAL(wp), INTENT(IN) :: d(2), normal
+    REAL(wp), INTENT(OUT) :: force(2), dforce_dd(2, 2)
+    REAL(wp) :: dforce_dn(2)
+    IF (spring%aniso) THEN
+      CALL CD_Seabed_Friction_Aniso(CD_FRICTION_STICK_SLIP, d, spring%k, normal, spring%mu_axial, spring%mu, &
+                                    spring%axis, force, dforce_dd, dforce_dn)
+    ELSE
+      CALL CD_Seabed_Friction_Stick_Slip(d, spring%k, spring%mu*normal, force, dforce_dd, dforce_dn)
+    END IF
+  END SUBROUTINE CD_Friction_Spring_Force
+
+  PURE FUNCTION CD_Friction_Spring_Return(spring, d, normal) RESULT(d_new)
+    !! Return mapping of the committed stretch (mapped_friction_anchors): a spring stretched
+    !! beyond its capacity keeps the capacity stretch, one without a normal reaction none.
+    TYPE(CD_FrictionSpringType), INTENT(IN) :: spring
+    REAL(wp), INTENT(IN) :: d(2), normal
+    REAL(wp) :: d_new(2)
+    REAL(wp) :: cap, dlen, mu_d, q_d, gq_d(2)
+    IF (spring%aniso) THEN
+      CALL CD_Seabed_Friction_Mu_Dir(d, spring%mu_axial, spring%mu, spring%axis, mu_d, q_d, gq_d)
+      cap = mu_d*MAX(normal, CD_ZERO)
+    ELSE
+      cap = spring%mu*MAX(normal, CD_ZERO)
+    END IF
+    dlen = SQRT(d(1)*d(1) + d(2)*d(2))
+    d_new = d
+    IF (spring%k*dlen > cap) d_new = (cap/(spring%k*dlen))*d
+  END FUNCTION CD_Friction_Spring_Return
 
   SUBROUTINE CD_Get_Model_EndForces(model, force_first, force_last, ErrStat, ErrMsg)
     !! Force the line exerts on the points holding its first and last node at the

@@ -2461,8 +2461,42 @@ placed by the static solve (it starts at its deck position; under ``bodyIC stati
 the force its line, weight, buoyancy, drag and contact leave on it there and the distance to its
 balance as a ``Free`` point) but carries the same contact in
 every march, the monolithic and staggered steps and the coupled point step of the OpenFAST
-aggregate and the C API. The contact is frictionless: the point routes reject ``frictionMu``. A
-point clear of the seabed sees exactly no contact load, and its results are unchanged.
+aggregate and the C API. A point clear of the seabed sees exactly no contact load, and its results
+are unchanged.
+
+*Seabed friction at points.* Friction goes with the normal reaction, on the object that carries it.
+The end node of a line at a point on the seabed holds the reaction of its half segment and, with
+``frictionMu``, the stick-slip spring of a line node; both reach the point in the line's end force. A
+point's own footprint has the same spring: stiffness :math:`k = k_\text{Bot} A`, capacity
+:math:`\mu N` with :math:`N` the footprint's reaction, damping included, and :math:`\mu` the lateral
+coefficient, since a clump has no axis. A point without ``Mass`` and ``Vol``, such as the free end
+that a line failure creates, has no footprint, and only the end nodes at it carry friction.
+
+The monolithic step solves the springs with the points' and lines' positions. In the staggered step
+the lines' end forces enter from the start of the step. The stick springs at a point are then as stiff
+as its normal contact and reverse with the motion, so they are taken out of those forces and solved
+with the point's own end-of-step position :math:`\mathbf{q}_{n+1} = \mathbf{q}_n + \Delta t\,
+\mathbf{v}_n + \Delta t^2 \mathbf{a}`:
+
+.. math::
+
+   \mathbf{A}\,\mathbf{a} + \sum_s \mathbf{f}_s\big(\mathbf{q}_{n+1} - \mathbf{x}_s, N_s\big) = \mathbf{b},
+
+with :math:`\mathbf{A}` and :math:`\mathbf{b}` the linearly implicit step without friction,
+:math:`\mathbf{x}_s` the anchor of spring :math:`s`, and :math:`N_s` its normal reaction extrapolated
+to the end of the step with the contact's own tangents. :math:`\mathbf{A}` is positive definite and
+each spring resists its own stretch, so the equation has one solution, sticking or sliding; a step
+whose Newton iteration does not find it stops the run. The anchors are mapped back once per accepted
+step, they are part of the state that a correction iteration restores, and a checkpoint stores them
+after those of the line nodes. A clump of mass :math:`m` sliding at :math:`v` on a level seabed thus
+stops after :math:`v^2 m/(2 \mu N)`.
+
+In a deck current the static balance of ``Connect``/``Free`` points is solved twice when friction is
+on. The first solution, in still water and without friction, is the position from which the static
+friction springs hold the grounded nodes and footprints in the second one; the march continues their
+forces. This is the static start of a line between held ends, with the points free. The balance of
+``Rigid6`` bodies and free rods does not include the friction of their lines; a run in a current
+starts with that difference as a transient.
 
 Static equilibrium
 ------------------
@@ -2572,8 +2606,8 @@ against a current, or friction toward the as-laid position (``staticsFriction as
 slope, since with the default ``staticsFriction none`` the static solve applies friction against
 a deck current only. With ``frictionMu`` and ``staticsFriction none`` on a slope:
 ``staticsFriction asLaid``. With friction that already acts and still does not hold the run, or
-on a deck whose route rejects ``frictionMu`` (``Connect``/``Free`` points, ``Point3`` buoys) or
-``staticsFriction asLaid`` (the multibody march): a shorter line. A run without ``dtM`` and
+on a deck whose route rejects ``staticsFriction asLaid`` (the multibody march, decks with
+``Connect``/``Free`` points or ``Point3`` buoys): a shorter line. A run without ``dtM`` and
 ``TMax`` takes the static-only line solve, which carries no seabed friction at all, so there
 the note adds that friction needs ``dtM`` and ``TMax`` (``TMax = 0`` for the statics alone).
 Under ``staticsFriction asLaid`` no note is made when the as-laid reference itself (the line
@@ -2812,8 +2846,8 @@ real seabed with friction, or a shorter line, would not reach it. The note names
 cause and remedy as the ``EI = 0`` fold note above (one rule for both): the finite-EI static
 solve also applies ``frictionMu`` against a deck current under ``staticsFriction none``, so
 ``frictionMu`` answers a current and ``staticsFriction asLaid`` a slope, and a shorter line
-remains where that friction already acts or the route rejects it (the multibody march rejects
-``asLaid``, and a deck with ``Connect``/``Free`` points or ``Point3`` buoys ``frictionMu``).
+remains where that friction already acts or the route rejects it (the multibody march and decks
+with ``Connect``/``Free`` points or ``Point3`` buoys reject ``asLaid``).
 Under ``asLaid`` no note is made when the as-laid reference itself, the line laid from its
 lower end along ``layAzimuth``, reaches past the anchor. When the 3D solve also
 fails, the solve stops with

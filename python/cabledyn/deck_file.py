@@ -5374,9 +5374,16 @@ class DeckFile:
             raise DeckFormatError(
                 f"{self._label}: dynamic POINT types require dtM and TMax in standalone runs"
             )
-        if has_dynamic_points and friction_active:
+        if (
+            has_dynamic_points
+            and friction_active
+            and statics_row is not None
+            and _strip_quotes(statics_row.values[0]).lower() != "none"
+        ):
+            # native: the as-laid reference needs line ends that the static solve does not move
             raise DeckFormatError(
-                f"{self._label}: dynamic POINT types do not support seabed friction"
+                f"{self._label}: a deck with dynamic points does not support OPTION "
+                "staticsFriction asLaid; use staticsFriction none"
             )
         has_rigid6 = "rigid6" in body_types.values()
         failures = self._rows("FAILURE")
@@ -5511,10 +5518,6 @@ class DeckFile:
             if has_motion_file:
                 raise DeckFormatError(
                     f"{self._label}: a FAILURE deck does not support motionFile coupling"
-                )
-            if friction_active:
-                raise DeckFormatError(
-                    f"{self._label}: a FAILURE deck does not support seabed friction"
                 )
         if has_motion_file and deck_driver_route and needs_multibody:
             raise DeckFormatError(
