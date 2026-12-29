@@ -2613,6 +2613,11 @@ target_link_libraries(test_deck_driver PRIVATE cabledyn_core)
 add_test(NAME deck_driver COMMAND test_deck_driver)
 set_tests_properties(deck_driver PROPERTIES LABELS "fortran;driver;integration;static;dynamic")
 
+add_executable(test_line_break tests/test_line_break.f90)
+target_link_libraries(test_line_break PRIVATE cabledyn_core)
+add_test(NAME line_break COMMAND test_line_break WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+set_tests_properties(line_break PROPERTIES LABELS "fortran;unit;driver;integration;dynamic")
+
 add_executable(test_stream_wave tests/test_stream_wave.f90)
 target_link_libraries(test_stream_wave PRIVATE cabledyn_core)
 add_test(NAME stream_wave COMMAND test_stream_wave)
@@ -3744,6 +3749,7 @@ if(CABLEDYN_ENABLE_COVERAGE)
       test_l1_energy_stability
       test_l3_wave_smoke
       test_deck_driver
+      test_line_break
       test_l3_orcaflex_wave_dynamic
       test_snap_load
       test_endconn_spring

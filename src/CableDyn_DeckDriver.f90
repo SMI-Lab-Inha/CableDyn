@@ -73,7 +73,7 @@ MODULE CableDyn_DeckDriver
                              CD_System_Point_Environment, CD_System_Point_Seabed, CD_System_Point_Friction, &
                              CD_System_Commit_Point_Friction, &
                              CD_Calc_System_CoupledAccelDerivative, &
-                             CD_Detach_System_LineEnds, &
+                             CD_Detach_System_LineEnds, CD_Break_System_Line, CD_Model_Is_Cut, &
                              CD_SYSTEM_OK, CD_POINT_FIXED, CD_POINT_COUPLED, CD_POINT_FREE, CD_POINT_CONNECT, &
                              CD_LINE_END_A, CD_LINE_END_B
   USE CableDyn_HermiteArch, ONLY: CD_FiniteEI_Hermite_Arch_Seed_LengthMatched, CD_HARCH_OK
@@ -694,8 +694,19 @@ MODULE CableDyn_DeckDriver
     !! tension >= fail_ten (>0); the listed EI = 0 line ends detach onto a pre-allocated
     !! reserve Free point at the old attachment kinematics, and the end of a listed finite-EI
     !! cable becomes a free end of the cable itself (CD_Release_Failed_Cables).
+    !! A row whose Point is L<line>@<arc length> breaks that line inside instead: the element
+    !! that holds the arc length is cut (CD_Break_System_Line) and the two pieces end freely at
+    !! its nodes. It detaches nothing: point_id is 0 and its reserve point is not made.
     INTEGER :: fail_id = 0
     INTEGER :: point_id = 0
+    ! an in-line break: the deck line id (0: a detach at point_id), the unstretched arc length
+    ! from End A the row asks for [m], and, once the line is built (resolve_line_breaks), the
+    ! system element that is cut, the arc length of its middle, where the line breaks, and the
+    ! deck node on its End A side (the other piece starts at the next node)
+    INTEGER :: break_line = 0
+    REAL(wp) :: break_s = CD_ZERO
+    INTEGER :: break_elem = 0, break_node = 0
+    REAL(wp) :: break_at = CD_ZERO
     INTEGER, ALLOCATABLE :: line_ids(:)
     REAL(wp) :: fail_time = CD_ZERO
     REAL(wp) :: fail_ten = CD_ZERO
@@ -1892,15 +1903,16 @@ CONTAINS
     TYPE(CD_BathymetryType), INTENT(IN), OPTIONAL :: bathymetry
     ! FAILURE rows: one INACTIVE reserve Free point is pre-allocated per row with
     ! id = (max deck point id) + row index -- the same deterministic rule the march
-    ! trigger uses to address the reserve at detach time.
-    TYPE(DeckFailure), INTENT(IN), OPTIONAL :: failures(:)
+    ! trigger uses to address the reserve at detach time. A row that breaks a line at an arc
+    ! length needs no reserve (its row index is left out of the ids) and gets its element here.
+    TYPE(DeckFailure), INTENT(INOUT), OPTIONAL :: failures(:)
 
     TYPE(CD_ModelType), ALLOCATABLE :: models(:)
     TYPE(CD_SystemPointType), ALLOCATABLE :: sys_points(:)
     TYPE(CD_LineEndpointBinding), ALLOCATABLE :: bindings(:)
     TYPE(DeckPoint), ALLOCATABLE :: pts(:)
     TYPE(DeckLine), ALLOCATABLE :: lns(:)
-    INTEGER :: i, es, nres, maxid
+    INTEGER :: i, es, nres, maxid, k
     CHARACTER(1024) :: em
 
     ErrStat = CD_DECKDRV_OK
@@ -1936,7 +1948,7 @@ CONTAINS
     IF (ErrStat /= CD_DECKDRV_OK) RETURN
 
     nres = 0
-    IF (PRESENT(failures)) nres = SIZE(failures)
+    IF (PRESENT(failures)) nres = COUNT(failures%break_line == 0)
     ALLOCATE (sys_points(SIZE(pts) + nres), bindings(2*SIZE(lines)))
     DO i = 1, SIZE(pts)
       sys_points(i)%id = pts(i)%id
@@ -1968,18 +1980,21 @@ CONTAINS
       DO i = 1, SIZE(pts)
         maxid = MAX(maxid, pts(i)%id)
       END DO
-      DO i = 1, nres
-        sys_points(SIZE(pts) + i)%id = maxid + i
-        sys_points(SIZE(pts) + i)%point_type = CD_POINT_FREE
-        sys_points(SIZE(pts) + i)%active = .FALSE.
-        sys_points(SIZE(pts) + i)%q = CD_ZERO
-        sys_points(SIZE(pts) + i)%v = CD_ZERO
-        sys_points(SIZE(pts) + i)%a = CD_ZERO
-        sys_points(SIZE(pts) + i)%mass = CD_ZERO
-        sys_points(SIZE(pts) + i)%volume = CD_ZERO
-        sys_points(SIZE(pts) + i)%cda = CD_ZERO
-        sys_points(SIZE(pts) + i)%ca = CD_ZERO
-        sys_points(SIZE(pts) + i)%force = CD_ZERO
+      k = SIZE(pts)
+      DO i = 1, SIZE(failures)
+        IF (failures(i)%break_line > 0) CYCLE
+        k = k + 1
+        sys_points(k)%id = maxid + i
+        sys_points(k)%point_type = CD_POINT_FREE
+        sys_points(k)%active = .FALSE.
+        sys_points(k)%q = CD_ZERO
+        sys_points(k)%v = CD_ZERO
+        sys_points(k)%a = CD_ZERO
+        sys_points(k)%mass = CD_ZERO
+        sys_points(k)%volume = CD_ZERO
+        sys_points(k)%cda = CD_ZERO
+        sys_points(k)%ca = CD_ZERO
+        sys_points(k)%force = CD_ZERO
       END DO
     END IF
     DO i = 1, SIZE(lines)
@@ -1993,7 +2008,116 @@ CONTAINS
       ErrMsg = 'CableDyn_DeckDriver: point-connected system init failed: '//TRIM(em)
       RETURN
     END IF
+    IF (PRESENT(failures)) CALL resolve_line_breaks(failures, lines, system, ErrStat, ErrMsg)
   END SUBROUTINE init_deck_system_from_parsed
+
+  SUBROUTINE resolve_line_breaks(failures, lines, system, ErrStat, ErrMsg)
+    !! Find the element of each FAILURE row that breaks a line at an arc length, on the built
+    !! line: the element that holds the unstretched arc length break_s from End A (an arc length
+    !! on a node belongs to the element on the node's End B side). The break is at the middle of
+    !! that element, half of which stays with each piece. Refused by name: a position at or
+    !! beyond an end, and one in the first or the last element, where no whole element would be
+    !! left between the end and the break (that is a break at the end's point), and two rows in
+    !! neighbouring elements, which would leave a node without a line. Two rows in one element
+    !! are the same break: the second to fire has no effect, as with a repeated detach.
+    TYPE(DeckFailure), INTENT(INOUT) :: failures(:)
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(CD_SystemType), INTENT(IN) :: system
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: i, j, k, li, ne, e
+    REAL(wp) :: total, s0, s1, tol
+    CHARACTER(:), ALLOCATABLE :: row
+
+    ErrStat = CD_DECKDRV_OK
+    ErrMsg = ''
+    DO i = 1, SIZE(failures)
+      IF (failures(i)%break_line == 0) CYCLE
+      row = 'FAILURE '//TRIM(int_to_str(failures(i)%fail_id))//' at L'// &
+            TRIM(int_to_str(failures(i)%break_line))//'@'//TRIM(length_text(failures(i)%break_s))//': '
+      li = deck_line_model_index(lines, failures(i)%break_line)
+      IF (li < 1 .OR. li > system%n_lines) THEN
+        CALL fail(ErrStat, ErrMsg, row//'the line is not an EI = 0 line of this system'); RETURN
+      END IF
+      ASSOCIATE (l0 => system%lines(li)%l0)
+        ne = SIZE(l0)
+        total = SUM(l0)
+        tol = 1.0e-9_wp*total
+        IF (.NOT. (failures(i)%break_s > tol .AND. failures(i)%break_s < total - tol)) THEN
+          CALL fail(ErrStat, ErrMsg, row//'the arc length must lie inside the line, whose unstretched length is '// &
+                    TRIM(length_text(total))//' m; a break at an end is a FAILURE row at the point of that end')
+          RETURN
+        END IF
+        ! deck segment k (from End A) is the internal element ne + 1 - k
+        s0 = CD_ZERO
+        DO k = 1, ne
+          s1 = s0 + l0(ne + 1 - k)
+          IF (failures(i)%break_s < s1 - tol .OR. k == ne) EXIT
+          s0 = s1
+        END DO
+        e = ne + 1 - k
+        IF (ne < 3) THEN
+          CALL fail(ErrStat, ErrMsg, row//'a line that breaks inside needs at least 3 segments (NumSegs)'); RETURN
+        END IF
+        IF (e == 1 .OR. e == ne) THEN
+          CALL fail(ErrStat, ErrMsg, row//'the position is in the '//TRIM(MERGE('first', 'last ', e == ne))// &
+                    ' segment of the line; give an arc length from '//TRIM(length_text(l0(ne)))//' m to less than '// &
+                    TRIM(length_text(total - l0(1)))//' m, or a FAILURE row at the point of that end'); RETURN
+        END IF
+        failures(i)%break_elem = e
+        failures(i)%break_node = k
+        failures(i)%break_at = s0 + 0.5_wp*l0(e)
+      END ASSOCIATE
+      DO j = 1, i - 1
+        IF (failures(j)%break_line /= failures(i)%break_line) CYCLE
+        IF (ABS(failures(j)%break_elem - failures(i)%break_elem) == 1) THEN
+          CALL fail(ErrStat, ErrMsg, row//'FAILURE '//TRIM(int_to_str(failures(j)%fail_id))// &
+                    ' breaks the neighbouring segment of the line; leave at least one whole segment between '// &
+                    'two breaks'); RETURN
+        END IF
+      END DO
+    END DO
+  END SUBROUTINE resolve_line_breaks
+
+  FUNCTION length_text(x) RESULT(t)
+    !! A length or arc length [m] for a message.
+    REAL(wp), INTENT(IN) :: x
+    CHARACTER(32) :: t
+    INTEGER :: ios
+    t = ''
+    WRITE (t, '(G0.7)', IOSTAT=ios) x
+    t = ADJUSTL(t)
+  END FUNCTION length_text
+
+  SUBROUTINE line_break_note(f, note)
+    !! Where a FAILURE row at an arc length breaks its line, for the initialisation notes.
+    TYPE(DeckFailure), INTENT(IN) :: f
+    CHARACTER(:), ALLOCATABLE, INTENT(OUT) :: note
+    note = 'FAILURE '//TRIM(int_to_str(f%fail_id))//' breaks line '//TRIM(int_to_str(f%break_line))// &
+           ' between its nodes '//TRIM(int_to_str(f%break_node))//' and '//TRIM(int_to_str(f%break_node + 1))// &
+           ', at the middle of that segment ('//TRIM(length_text(f%break_at))//' m from End A; '// &
+           TRIM(length_text(f%break_s))//' m asked)'
+  END SUBROUTINE line_break_note
+
+  SUBROUTINE print_line_break_notes(failures)
+    !! The standalone driver's notes of the breaks at an arc length.
+    TYPE(DeckFailure), INTENT(IN) :: failures(:)
+    CHARACTER(:), ALLOCATABLE :: note
+    INTEGER :: i
+    DO i = 1, SIZE(failures)
+      IF (failures(i)%break_line == 0) CYCLE
+      CALL line_break_note(failures(i), note)
+      WRITE (output_unit, '(A)') '  Note: '//note//'.'
+    END DO
+  END SUBROUTINE print_line_break_notes
+
+  LOGICAL FUNCTION has_detach_rows(failures) RESULT(yes)
+    !! Whether a FAILURE row detaches a line end from a point. Its reserve point makes the system
+    !! a dynamic-point system; a break at an arc length needs no point and leaves it as it is.
+    TYPE(DeckFailure), ALLOCATABLE, INTENT(IN) :: failures(:)
+    yes = .FALSE.
+    IF (ALLOCATED(failures)) yes = ANY(failures%break_line == 0)
+  END FUNCTION has_detach_rows
 
   RECURSIVE SUBROUTINE build_one_hermite_cable(ln, sections, types, points, opts, dt, cable, coupled_node, &
                                                ErrStat, ErrMsg, standalone_controls, bathymetry, &
@@ -8903,11 +9027,18 @@ CONTAINS
 
     ! FAILURE scope in the coupled aggregate: non-farm decks. A row detaches EI = 0 lines, which
     ! rewires the EI = 0 system, and releases finite-EI cables, whose end becomes free within the
-    ! cable (set_cable_releasable).
+    ! cable (set_cable_releasable). A row at an arc length breaks an EI = 0 line inside.
     IF (SIZE(fails) > 0) THEN
       IF (nturb > 0) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE on a FAST.Farm deck is not supported'); RETURN
       END IF
+      DO i = 1, SIZE(fails)
+        IF (fails(i)%break_line == 0) CYCLE
+        IF (.NOT. is_fin(deck_line_model_index(lines, fails(i)%break_line))) CYCLE
+        CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE '//TRIM(int_to_str(fails(i)%fail_id))// &
+                  ' breaks line '//TRIM(int_to_str(fails(i)%break_line))//' at an arc length, a finite-EI cable: '// &
+                  'a cable can be released at its ends only'); RETURN
+      END DO
       CALL split_failure_rows(fails, lines, is_fin, sys_fails)
     END IF
 
@@ -9168,6 +9299,17 @@ CONTAINS
                              friction_support=system_friction_support(points))
           IF (LEN_TRIM(fold_note) > 0) CALL append_note_line(agg%init_lines(c)%note, fold_note)
         END DO
+        IF (ALLOCATED(agg%sys_failures)) THEN
+          BLOCK
+            CHARACTER(:), ALLOCATABLE :: break_note
+            DO c = 1, SIZE(agg%sys_failures)
+              IF (agg%sys_failures(c)%break_line == 0) CYCLE
+              CALL line_break_note(agg%sys_failures(c), break_note)
+              CALL append_note_line(agg%init_lines(deck_line_model_index(lines, agg%sys_failures(c)%break_line))%note, &
+                                    break_note)
+            END DO
+          END BLOCK
+        END IF
       END BLOCK
     END IF
     IF (capture_notes) CALL deck_start_notes(bodies, lines, channels, opts,.NOT. static_only, .FALSE.)
@@ -10234,7 +10376,7 @@ CONTAINS
     END IF
     ! A FAILURE deck is inherently dynamic (the trigger fires at a committed march
     ! step). A deck of EI = 0 lines runs on the point-system object graph -- the only path with
-    ! the reserve-point detach machinery -- and a deck of finite-EI cables on their own march,
+    ! the reserve-point detach machinery and the line breaks -- and a deck of finite-EI cables on their own march,
     ! which releases the end within the cable. Every other branch fails closed by name.
     IF (SIZE(fails) > 0) THEN
       IF (.NOT. (opts%has_dtm .AND. opts%has_tmax)) THEN
@@ -10482,6 +10624,7 @@ CONTAINS
         END IF
         CALL print_deck_init_report(deck_path, lines, points, sections, n_finite, init_summaries, &
                                     types=types, opts=opts)
+        CALL print_line_break_notes(fails)
         IF (opts%has_bathymetry_file) THEN
           CALL write_rigid6_dynamic_out(out_root, channels, bodies, lines, points, opts, point_system, &
                                         converged, ErrStat, ErrMsg, bathymetry=bathymetry, rod_types=rod_types, &
@@ -10517,6 +10660,7 @@ CONTAINS
         END IF
         CALL print_deck_init_report(deck_path, lines, points, sections, n_finite, init_summaries, &
                                     types=types, opts=opts)
+        CALL print_line_break_notes(fails)
         CALL write_system_dynamic_out(out_root, channels, lines, points, opts, point_system, converged, &
                                       ErrStat, ErrMsg, failures=fails, bathymetry=bathymetry)
         CALL CD_End_System(point_system, es, em)
@@ -14924,8 +15068,9 @@ CONTAINS
 
   SUBROUTINE append_failure(line, fails, nfl, ErrStat, ErrMsg)
     !! Parse one FAILURE row: FailID  Point  LineID[,LineID...]  FailTime  FailTen.
-    !! Point accepts the MoorDyn P<n> form or a bare integer; rod attachments
-    !! (R<n>A/R<n>B) fail closed -- CableDyn failures act on POINTS.
+    !! Point accepts the MoorDyn P<n> form or a bare integer, or L<line>@<arc length>, a break
+    !! inside that line at the unstretched arc length [m] from its End A; rod attachments
+    !! (R<n>A/R<n>B) fail closed -- CableDyn failures act on POINTS and inside lines.
     CHARACTER(*), INTENT(IN) :: line
     TYPE(DeckFailure), ALLOCATABLE, INTENT(INOUT) :: fails(:)
     INTEGER, INTENT(INOUT) :: nfl
@@ -14994,11 +15139,26 @@ CONTAINS
       CALL fail(ErrStat, ErrMsg, 'FAILURE at a rod end (R<n>A/R<n>B) is not supported; failures act on points')
       RETURN
     END IF
-    IF (to_lower(tok_point(1:1)) == 'p') tok_point = tok_point(2:)
-    CALL parse_int_token(tok_point, f%point_id, ok)
-    IF (.NOT. ok .OR. f%point_id < 1) THEN
-      CALL fail(ErrStat, ErrMsg, 'FAILURE Point must be P<n> or a positive point id')
-      RETURN
+    IF (to_lower(tok_point(1:1)) == 'l') THEN
+      ! a break inside a line: L<line>@<unstretched arc length from End A>
+      lo = INDEX(tok_point, '@')
+      ok = lo > 2
+      IF (ok) CALL parse_int_token(tok_point(2:lo - 1), f%break_line, ok)
+      IF (ok) ok = f%break_line > 0 .AND. LEN_TRIM(tok_point) > lo
+      IF (ok) CALL parse_real_token(tok_point(lo + 1:), f%break_s, ok)
+      IF (ok) ok = IEEE_IS_FINITE(f%break_s)
+      IF (.NOT. ok) THEN
+        CALL fail(ErrStat, ErrMsg, 'FAILURE Point "'//TRIM(tok_point)//'": a break inside a line is '// &
+                  'L<line>@<arc length>, the unstretched arc length [m] from End A, without spaces (L1@250)')
+        RETURN
+      END IF
+    ELSE
+      IF (to_lower(tok_point(1:1)) == 'p') tok_point = tok_point(2:)
+      CALL parse_int_token(tok_point, f%point_id, ok)
+      IF (.NOT. ok .OR. f%point_id < 1) THEN
+        CALL fail(ErrStat, ErrMsg, 'FAILURE Point must be P<n>, a positive point id, or L<line>@<arc length>')
+        RETURN
+      END IF
     END IF
     ! Comma-separated line ids (a single id is the degenerate list).
     nl = 0
@@ -15023,6 +15183,16 @@ CONTAINS
       lo = lo + hi
     END DO
     CALL MOVE_ALLOC(ids, f%line_ids)
+    IF (f%break_line > 0) THEN
+      ok = SIZE(f%line_ids) == 1
+      IF (ok) ok = f%line_ids(1) == f%break_line
+      IF (.NOT. ok) THEN
+        CALL fail(ErrStat, ErrMsg, 'FAILURE Point "'//TRIM(tok_point)//'" breaks line '// &
+                  TRIM(int_to_str(f%break_line))//' alone: its Line(s) column must be '// &
+                  TRIM(int_to_str(f%break_line))//' (one row per line)')
+        RETURN
+      END IF
+    END IF
     IF (.NOT. (IEEE_IS_FINITE(f%fail_time) .AND. IEEE_IS_FINITE(f%fail_ten))) THEN
       CALL fail(ErrStat, ErrMsg, 'FAILURE FailTime/FailTen must be finite')
       RETURN
@@ -15055,7 +15225,9 @@ CONTAINS
 
   SUBROUTINE validate_failures(fails, points, lines, ErrStat, ErrMsg)
     !! Structural validation of FAILURE rows against the parsed deck: sequential
-    !! FailIDs from 1, a known point, and every listed line attached to that point.
+    !! FailIDs from 1, a known point, and every listed line attached to that point. A break
+    !! at an arc length needs its line alone; its position is checked on the built line
+    !! (resolve_line_breaks).
     TYPE(DeckFailure), INTENT(IN) :: fails(:)
     TYPE(DeckPoint), INTENT(IN) :: points(:)
     TYPE(DeckLine), INTENT(IN) :: lines(:)
@@ -15070,6 +15242,14 @@ CONTAINS
         CALL fail(ErrStat, ErrMsg, 'FAILURE FailIDs must be sequential from 1 (FailID '// &
                   TRIM(int_to_str(fails(i)%fail_id))//' is row '//TRIM(int_to_str(i))//')')
         RETURN
+      END IF
+      IF (fails(i)%break_line > 0) THEN
+        IF (deck_line_model_index(lines, fails(i)%break_line) < 1) THEN
+          CALL fail(ErrStat, ErrMsg, 'FAILURE '//TRIM(int_to_str(fails(i)%fail_id))// &
+                    ' references undefined line '//TRIM(int_to_str(fails(i)%break_line)))
+          RETURN
+        END IF
+        CYCLE
       END IF
       pidx = 0
       DO j = 1, SIZE(points)
@@ -22666,6 +22846,21 @@ CONTAINS
         RETURN
       END IF
       IF (.NOT. target_failed(k) .OR. failures(k)%failed) CYCLE
+      IF (failures(k)%break_line > 0) THEN
+        ! a break inside a line: the restored states come after it, so none is solved here
+        li = deck_line_model_index(lines, failures(k)%break_line)
+        IF (li < 1) THEN
+          CALL fail(ErrStat, ErrMsg, 'failure-flag replay references a line the system did not initialize')
+          RETURN
+        END IF
+        CALL CD_Break_System_Line(system, li, failures(k)%break_elem, es, em, keep_state=.TRUE.)
+        IF (es /= CD_SYSTEM_OK) THEN
+          CALL fail(ErrStat, ErrMsg, 'failure-flag replay line break failed: '//TRIM(em))
+          RETURN
+        END IF
+        failures(k)%failed = .TRUE.
+        CYCLE
+      END IF
       IF (ALLOCATED(model_lines)) DEALLOCATE (model_lines)
       ALLOCATE (model_lines(SIZE(failures(k)%line_ids)))
       i = 0
@@ -22697,8 +22892,10 @@ CONTAINS
     TYPE(DeckFailure), INTENT(IN) :: failures(:)
     INTEGER :: k
     DO k = 1, SIZE(failures)
-      IF (.NOT. failures(k)%failed) WRITE (*, '(A,I0,A)') 'CableDyn: FAILURE ', failures(k)%fail_id, &
-        ' did not trigger during the run -- its line end(s) stayed attached'
+      IF (.NOT. failures(k)%failed) WRITE (*, '(A,I0,2A)') 'CableDyn: FAILURE ', failures(k)%fail_id, &
+        ' did not trigger during the run -- ', TRIM(MERGE('its line stayed whole            ', &
+                                                          'its line end(s) stayed attached  ', &
+                                                          failures(k)%break_line > 0))
     END DO
   END SUBROUTINE CD_Report_Unfired_Failures
 
@@ -22709,7 +22906,8 @@ CONTAINS
     !! point, the FairTen/AnchTen channel value; the end segment's tension differs from it
     !! by the load on half an element and would fire late or, near a peak, not at all. Firing
     !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max
-    !! deck point id + row index, the init rule).
+    !! deck point id + row index, the init rule). A row at an arc length probes the tension of the element it breaks and
+    !! cuts it (fire_line_break).
     TYPE(CD_SystemType), INTENT(INOUT) :: system
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     TYPE(DeckPoint), INTENT(IN) :: points(:)
@@ -22733,6 +22931,11 @@ CONTAINS
     END DO
     DO k = 1, SIZE(failures)
       IF (failures(k)%failed) CYCLE
+      IF (failures(k)%break_line > 0) THEN
+        CALL fire_line_break(system, lines, failures(k), t, ErrStat, ErrMsg)
+        IF (ErrStat /= CD_DECKDRV_OK) RETURN
+        CYCLE
+      END IF
       ! a row of finite-EI cables alone (split_failure_rows)
       IF (SIZE(failures(k)%line_ids) == 0) CYCLE
       fire = failures(k)%fail_time > CD_ZERO .AND. t >= failures(k)%fail_time
@@ -22826,6 +23029,8 @@ CONTAINS
       sys_failures(k)%point_id = failures(k)%point_id
       sys_failures(k)%fail_time = failures(k)%fail_time
       sys_failures(k)%fail_ten = failures(k)%fail_ten
+      sys_failures(k)%break_line = failures(k)%break_line
+      sys_failures(k)%break_s = failures(k)%break_s
       sys_failures(k)%line_ids = PACK(failures(k)%line_ids, keep)
       any_line = any_line .OR. ANY(keep)
       DEALLOCATE (keep)
@@ -23055,6 +23260,60 @@ CONTAINS
       END DO
     END DO
   END SUBROUTINE print_cable_run_notes
+
+  SUBROUTINE fire_line_break(system, lines, f, t, ErrStat, ErrMsg)
+    !! Evaluate one unfailed FAILURE row at an arc length at a committed march step and break the
+    !! line when t >= FailTime (when > 0) OR the tension of the element at the arc length
+    !! >= FailTen (when > 0).
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    TYPE(DeckLine), INTENT(IN) :: lines(:)
+    TYPE(DeckFailure), INTENT(INOUT) :: f
+    REAL(wp), INTENT(IN) :: t
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+
+    INTEGER :: li, ne, es
+    LOGICAL :: fire, announce
+    CHARACTER(1024) :: em
+    CHARACTER(:), ALLOCATABLE :: what
+
+    ErrStat = CD_DECKDRV_OK
+    ErrMsg = ''
+    li = deck_line_model_index(lines, f%break_line)
+    IF (li < 1 .OR. f%break_elem < 1) THEN
+      CALL fail(ErrStat, ErrMsg, 'FAILURE references a line the system did not initialize'); RETURN
+    END IF
+    fire = f%fail_time > CD_ZERO .AND. t >= f%fail_time
+    IF (.NOT. fire .AND. f%fail_ten > CD_ZERO) THEN
+      ne = CD_System_Line_NElem(system, li, es, em)
+      IF (es == CD_SYSTEM_OK) THEN
+        BLOCK
+          REAL(wp) :: tension(ne)
+          CALL CD_Get_System_Line_Tension(system, li, tension, es, em)
+          IF (es == CD_SYSTEM_OK) fire = tension(f%break_elem) >= f%fail_ten
+        END BLOCK
+      END IF
+      IF (es /= CD_SYSTEM_OK) THEN
+        CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension probe: '//TRIM(em)); RETURN
+      END IF
+    END IF
+    IF (.NOT. fire) RETURN
+    what = ' s, breaking line '//TRIM(int_to_str(f%break_line))//' at '//TRIM(length_text(f%break_at))// &
+           ' m from End A (between its nodes '//TRIM(int_to_str(f%break_node))//' and '// &
+           TRIM(int_to_str(f%break_node + 1))//')'
+    IF (CD_Model_Is_Cut(system%lines(li), f%break_elem)) THEN
+      what = what//', which an earlier row broke -- ignored'
+    ELSE
+      CALL CD_Break_System_Line(system, li, f%break_elem, es, em)
+      IF (es /= CD_SYSTEM_OK) THEN
+        CALL fail_solve(ErrStat, ErrMsg, 'FAILURE line break failed: '//TRIM(em)); RETURN
+      END IF
+    END IF
+    f%failed = .TRUE.
+    announce = t > f%announced_t .OR. t < f%announced_t
+    IF (announce) WRITE (*, '(A,I0,A,F0.4,A)') 'CableDyn: FAILURE ', f%fail_id, ' triggered at t = ', t, what
+    f%announced_t = t
+  END SUBROUTINE fire_line_break
 
   LOGICAL FUNCTION line_bound_to_point(system, line_index, point_id) RESULT(bound)
     !! Whether either end of the model line is currently bound to the point.
@@ -36550,6 +36809,8 @@ CONTAINS
     worst_strain = -HUGE(CD_ONE)
     worst_elem = 0
     DO e = 1, model%n_elem
+      ! the gap between the two pieces of a broken line is no strain
+      IF (CD_Model_Is_Cut(model, e)) CYCLE
       na = model%elem_conn(1, e)
       nb = model%elem_conn(2, e)
       strain = NORM2(model%q(3*nb - 2:3*nb) - model%q(3*na - 2:3*na))/model%l0(e) - CD_ONE
@@ -36762,7 +37023,11 @@ CONTAINS
             val = work%line_ten(off + 1)
             CALL end_tension_override(li, 1, ne, val)
           ELSE
-            val = nodal_tension_value(work%line_ten(off + 1:off + ne), work%ch_node(i))
+            IF (PRESENT(system)) THEN
+              val = nodal_tension_value(work%line_ten(off + 1:off + ne), work%ch_node(i), system%lines(li)%cut)
+            ELSE
+              val = nodal_tension_value(work%line_ten(off + 1:off + ne), work%ch_node(i))
+            END IF
             CALL end_tension_override(li, work%ch_node(i), ne, val)
           END IF
         END IF
@@ -36775,6 +37040,7 @@ CONTAINS
           nd = work%line_ndof(li)
           nnode = nd/stride
           IF (work%ch_kind(i) == CH_ANGLE) THEN
+            ! an end of the line, whose segment a break never touches
             val = line_geom_value(7, work%ch_node(i), nnode, work%line_q(off + 1:off + nd), stride)
             IF (work%ch_aux(i) == 1) val = val - 90.0_wp
           ELSE IF (work%ch_kind(i) == CH_POINT_LINE) THEN
@@ -36789,8 +37055,13 @@ CONTAINS
             CASE (4)   ! acceleration
               val = work%line_a(off + k)
             CASE DEFAULT   ! geometric channels (curvature / EI=0 bend moment / declination / azimuth)
-              val = line_geom_value(work%ch_aux(i), work%ch_node(i), nnode, work%line_q(off + 1:off + nd), stride, &
-                                    lines(li)%azi_signed)
+              IF (PRESENT(system)) THEN
+                val = line_geom_value(work%ch_aux(i), work%ch_node(i), nnode, work%line_q(off + 1:off + nd), stride, &
+                                      lines(li)%azi_signed, system%lines(li)%cut)
+              ELSE
+                val = line_geom_value(work%ch_aux(i), work%ch_node(i), nnode, work%line_q(off + 1:off + nd), stride, &
+                                      lines(li)%azi_signed)
+              END IF
             END SELECT
           END IF
         END IF
@@ -37400,7 +37671,7 @@ CONTAINS
           ErrMsg = 'CableDyn_DeckDriver: system nodal tension recovery failed: '//TRIM(em)
           RETURN
         END IF
-        val = nodal_tension_value(work%tension(1:nnode - 1), inode)
+        val = nodal_tension_value(work%tension(1:nnode - 1), inode, system%lines(li)%cut)
         ! an end node reports the line-end force (FairTen/AnchTen), as the planned writer does
         IF (inode == 1 .OR. inode == nnode) THEN
           CALL line_model_end_tension(system%lines(li), inode, nnode, val, es, em)
@@ -37426,7 +37697,8 @@ CONTAINS
         CASE (4)   ! acceleration
           val = work%a(3*(inode - 1) + comp)
         CASE DEFAULT   ! curvature (5) / bend moment (6, EI=0 => 0) / declination (7) / azimuth (8)
-          val = line_geom_value(kind, node, nnode, work%q(1:ndof), 3, lines(li)%azi_signed)
+          val = line_geom_value(kind, node, nnode, work%q(1:ndof), 3, lines(li)%azi_signed, &
+                                system%lines(li)%cut)
         END SELECT
       END IF
     END IF
@@ -39542,9 +39814,13 @@ CONTAINS
     END DO
   END FUNCTION line_nelem_from_sections
 
-  REAL(wp) FUNCTION nodal_tension_value(tension, node_id) RESULT(value)
+  REAL(wp) FUNCTION nodal_tension_value(tension, node_id, cut) RESULT(value)
+    !! The mean tension of the two elements at an interior node, and that of the one element at
+    !! an end. cut (CD_ModelType%cut, absent on a whole line) marks the broken elements: their
+    !! two nodes are free ends, whose tension is zero.
     REAL(wp), INTENT(IN) :: tension(:)
     INTEGER, INTENT(IN) :: node_id
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
 
     IF (node_id <= 1) THEN
       value = tension(1)
@@ -39552,6 +39828,9 @@ CONTAINS
       value = tension(SIZE(tension))
     ELSE
       value = 0.5_wp*(tension(node_id - 1) + tension(node_id))
+      IF (PRESENT(cut)) THEN
+        IF (cut(node_id - 1) .OR. cut(node_id)) value = CD_ZERO
+      END IF
     END IF
   END FUNCTION nodal_tension_value
 
@@ -39585,19 +39864,46 @@ CONTAINS
     kappa = 2.0_wp*NORM2(cd_cross(u, w))/den
   END FUNCTION menger_curvature
 
-  PURE REAL(wp) FUNCTION deck_node_curvature(r, nnode, deck_node) RESULT(kappa)
+  PURE SUBROUTINE piece_window(nnode, deck_node, cut, lo, hi)
+    !! The deck nodes lo..hi around deck_node, up to two on each side, that belong to its piece
+    !! of a line with broken elements: cut in INTERNAL element order (CD_ModelType%cut), absent
+    !! on a whole line. Deck nodes n and n + 1 are joined by the internal element nnode - n.
+    INTEGER, INTENT(IN) :: nnode, deck_node
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
+    INTEGER, INTENT(OUT) :: lo, hi
+    lo = MIN(MAX(deck_node, 1), nnode)
+    hi = lo
+    DO WHILE (lo > MAX(1, deck_node - 2))
+      IF (PRESENT(cut)) THEN
+        IF (cut(nnode + 1 - lo)) EXIT
+      END IF
+      lo = lo - 1
+    END DO
+    DO WHILE (hi < MIN(nnode, deck_node + 2))
+      IF (PRESENT(cut)) THEN
+        IF (cut(nnode - hi)) EXIT
+      END IF
+      hi = hi + 1
+    END DO
+  END SUBROUTINE piece_window
+
+  PURE REAL(wp) FUNCTION deck_node_curvature(r, nnode, deck_node, cut) RESULT(kappa)
     !! Discrete curvature [1/m] at a deck node (1 = End A ... nnode = End B).
     !! Interior nodes use the circumcircle of the node and its two neighbours; end
     !! nodes adopt the nearest interior node's value, mirroring how the tension
-    !! channel gives an end node its adjacent element's value.
+    !! channel gives an end node its adjacent element's value. The two nodes of a broken
+    !! element (cut) are ends of their pieces.
     REAL(wp), INTENT(IN) :: r(:, :)      ! 3 x nnode, deck order (col 1 = End A)
     INTEGER, INTENT(IN) :: nnode, deck_node
-    INTEGER :: j
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
+    INTEGER :: j, lo, hi
     kappa = CD_ZERO
     IF (nnode < 3) RETURN                ! a single element is straight
+    CALL piece_window(nnode, deck_node, cut, lo, hi)
+    IF (hi - lo < 2) RETURN              ! so is a piece of one element
     j = deck_node
-    IF (j < 2) j = 2
-    IF (j > nnode - 1) j = nnode - 1
+    IF (j < lo + 1) j = lo + 1
+    IF (j > hi - 1) j = hi - 1
     kappa = menger_curvature(r(:, j - 1), r(:, j), r(:, j + 1))
   END FUNCTION deck_node_curvature
 
@@ -39637,18 +39943,22 @@ CONTAINS
     kvec = circumcircle_curvature_vector(r(:, j - 1), r(:, j), r(:, j + 1))
   END FUNCTION node_curvature_vector
 
-  PURE FUNCTION deck_node_tangent(r, nnode, deck_node) RESULT(t)
+  PURE FUNCTION deck_node_tangent(r, nnode, deck_node, cut) RESULT(t)
     !! Unnormalised axial tangent at a deck node, oriented End A -> End B. Interior
-    !! nodes use a central difference; end nodes a one-sided difference.
+    !! nodes use a central difference; end nodes, and the two nodes of a broken element (cut),
+    !! a one-sided difference.
     REAL(wp), INTENT(IN) :: r(:, :)
     INTEGER, INTENT(IN) :: nnode, deck_node
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     REAL(wp) :: t(3)
+    INTEGER :: lo, hi
     t = CD_ZERO
     IF (nnode < 2) RETURN
-    IF (deck_node <= 1) THEN
-      t = r(:, 2) - r(:, 1)
-    ELSE IF (deck_node >= nnode) THEN
-      t = r(:, nnode) - r(:, nnode - 1)
+    CALL piece_window(nnode, deck_node, cut, lo, hi)
+    IF (deck_node <= lo) THEN
+      t = r(:, lo + 1) - r(:, lo)
+    ELSE IF (deck_node >= hi) THEN
+      t = r(:, hi) - r(:, hi - 1)
     ELSE
       t = r(:, deck_node + 1) - r(:, deck_node - 1)
     END IF
@@ -39699,7 +40009,7 @@ CONTAINS
     IF (ABS(azi) < AZI_ROUNDOFF_DEG) azi = CD_ZERO
   END FUNCTION wrap_azimuth_deg
 
-  PURE REAL(wp) FUNCTION line_geom_value(kind, deck_node, nnode, q_flat, stride, signed) RESULT(v)
+  PURE REAL(wp) FUNCTION line_geom_value(kind, deck_node, nnode, q_flat, stride, signed, cut) RESULT(v)
     !! Shared evaluator for the GEOMETRIC output channels so every writer computes them
     !! identically. `q_flat` holds the line node states in INTERNAL order
     !! (anchor->fairlead) with `stride` reals per node (3 for EI=0: the position; 6 for
@@ -39710,22 +40020,25 @@ CONTAINS
     !! kind = 6 returns 0. signed: the line's azimuth range (DeckLine%azi_signed). The
     !! declination and azimuth of a finite-EI node are those of its tangent DOF
     !! (cable_node_tangent), of an EI = 0 node those of the difference of node positions
-    !! (deck_node_tangent).
+    !! (deck_node_tangent). cut: the broken elements of an EI = 0 line (CD_ModelType%cut), whose
+    !! nodes are ends of their pieces; absent on a whole line.
     INTEGER, INTENT(IN) :: kind, deck_node, nnode, stride
     REAL(wp), INTENT(IN) :: q_flat(:)
     LOGICAL, INTENT(IN), OPTIONAL :: signed
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     IF (stride >= 6 .AND. (kind == 7 .OR. kind == 8)) THEN
       v = cable_tangent_angle(kind, cable_node_tangent(q_flat, stride, nnode, deck_node), signed)
     ELSE
-      v = position_geom_value(kind, deck_node, nnode, q_flat, stride, signed)
+      v = position_geom_value(kind, deck_node, nnode, q_flat, stride, signed, cut)
     END IF
   END FUNCTION line_geom_value
 
-  PURE REAL(wp) FUNCTION position_geom_value(kind, deck_node, nnode, q_flat, stride, signed) RESULT(v)
+  PURE REAL(wp) FUNCTION position_geom_value(kind, deck_node, nnode, q_flat, stride, signed, cut) RESULT(v)
     !! line_geom_value from the node positions alone (line_geom_from_r), q_flat as there.
     INTEGER, INTENT(IN) :: kind, deck_node, nnode, stride
     REAL(wp), INTENT(IN) :: q_flat(:)
     LOGICAL, INTENT(IN), OPTIONAL :: signed
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     REAL(wp) :: r(3, nnode)
     INTEGER :: j, base
     ! Deck node j (1 = End A) <-> internal node (nnode+1-j); extract deck-ordered positions.
@@ -39733,10 +40046,10 @@ CONTAINS
       base = stride*(nnode - j)
       r(:, j) = q_flat(base + 1:base + 3)
     END DO
-    v = line_geom_from_r(kind, r, nnode, deck_node, signed)
+    v = line_geom_from_r(kind, r, nnode, deck_node, signed, cut)
   END FUNCTION position_geom_value
 
-  PURE SUBROUTINE line_geom_values(kind, nnode, stride, q, signed, values)
+  PURE SUBROUTINE line_geom_values(kind, nnode, stride, q, signed, values, cut)
     !! line_geom_value at every deck node of a line. q(:, n) is internal node n's state, its first
     !! three entries the position (and on a finite-EI line, stride 6, the next three its tangent
     !! DOF); the deck-ordered positions are read in place, not copied.
@@ -39744,6 +40057,7 @@ CONTAINS
     REAL(wp), INTENT(IN) :: q(stride, nnode)
     LOGICAL, INTENT(IN) :: signed
     REAL(wp), INTENT(OUT) :: values(nnode)
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     INTEGER :: j
     IF (stride >= 6 .AND. (kind == 7 .OR. kind == 8)) THEN
       DO j = 1, nnode
@@ -39753,7 +40067,7 @@ CONTAINS
       RETURN
     END IF
     DO j = 1, nnode
-      values(j) = line_geom_from_r(kind, q(1:3, nnode:1:-1), nnode, j, signed)
+      values(j) = line_geom_from_r(kind, q(1:3, nnode:1:-1), nnode, j, signed, cut)
     END DO
   END SUBROUTINE line_geom_values
 
@@ -39784,7 +40098,7 @@ CONTAINS
     END IF
   END FUNCTION cable_tangent_angle
 
-  PURE REAL(wp) FUNCTION line_geom_from_r(kind, r, nnode, deck_node, signed) RESULT(v)
+  PURE REAL(wp) FUNCTION line_geom_from_r(kind, r, nnode, deck_node, signed, cut) RESULT(v)
     !! Geometric channel value (kind: 5 curvature, 7 declination, 8 azimuth) from the
     !! deck-ordered node positions r(3, nnode). Factored out of line_geom_value so a caller
     !! that writes EVERY node of a line (the .static.out profile) builds r ONCE per line
@@ -39793,14 +40107,15 @@ CONTAINS
     INTEGER, INTENT(IN) :: kind, nnode, deck_node
     REAL(wp), INTENT(IN) :: r(:, :)      ! 3 x nnode, deck order
     LOGICAL, INTENT(IN), OPTIONAL :: signed
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     v = CD_ZERO
     SELECT CASE (kind)
     CASE (5)   ! curvature [1/m] (OrcaFlex "Curvature" is the geometric centreline curvature)
-      v = deck_node_curvature(r, nnode, deck_node)
+      v = deck_node_curvature(r, nnode, deck_node, cut)
     CASE (7)   ! declination [deg]
-      v = tangent_declination_deg(deck_node_tangent(r, nnode, deck_node))
+      v = tangent_declination_deg(deck_node_tangent(r, nnode, deck_node, cut))
     CASE (8)   ! azimuth [deg]
-      v = tangent_azimuth_deg(deck_node_tangent(r, nnode, deck_node), signed)
+      v = tangent_azimuth_deg(deck_node_tangent(r, nnode, deck_node, cut), signed)
     END SELECT
   END FUNCTION line_geom_from_r
 
@@ -40284,21 +40599,23 @@ CONTAINS
     END DO
   END SUBROUTINE range_positions
 
-  SUBROUTINE range_fill_ei0(rl, stride)
+  SUBROUTINE range_fill_ei0(rl, stride, cut)
     !! Node values of an EI=0-style line from rl%qs (positions in INTERNAL order anchor ->
     !! fairlead, `stride` reals per node) and rl%ten_e (element tensions, internal order):
     !! the Ten channel's segment tension, Menger curvature, zero bend moment and declination.
+    !! cut: the broken elements of the line, absent on a whole one.
     TYPE(CD_RangeLine), INTENT(INOUT) :: rl
     INTEGER, INTENT(IN) :: stride
+    LOGICAL, INTENT(IN), OPTIONAL :: cut(:)
     INTEGER :: j, nn
 
     nn = rl%nn
     CALL range_positions(rl, stride)
     DO j = 1, nn
-      rl%val(CD_RQ_TENSION, j) = nodal_tension_value(rl%ten_e(1:nn - 1), deck_to_internal_node(j, nn - 1))
-      rl%val(CD_RQ_CURVATURE, j) = line_geom_from_r(5, rl%r, nn, j)
+      rl%val(CD_RQ_TENSION, j) = nodal_tension_value(rl%ten_e(1:nn - 1), deck_to_internal_node(j, nn - 1), cut)
+      rl%val(CD_RQ_CURVATURE, j) = line_geom_from_r(5, rl%r, nn, j, cut=cut)
       rl%val(CD_RQ_BEND, j) = CD_ZERO
-      rl%val(CD_RQ_DECLINATION, j) = line_geom_from_r(7, rl%r, nn, j)
+      rl%val(CD_RQ_DECLINATION, j) = line_geom_from_r(7, rl%r, nn, j, cut=cut)
     END DO
   END SUBROUTINE range_fill_ei0
 
@@ -40314,6 +40631,7 @@ CONTAINS
     ErrStat = CD_DECKDRV_OK
     ErrMsg = ''
     nn = rl%nn
+    CALL broken_segment_lengths(model, rl%cut_len)
     CALL CD_Get_Model_State(model, rl%qs(1:3*nn), rl%vs(1:3*nn), rl%as(1:3*nn), es, em)
     IF (es == CD_MODEL_OK .AND. .NOT. rl%want_range) THEN
       CALL range_positions(rl, 3)   ! a touchdown-only line needs the positions alone
@@ -40324,7 +40642,7 @@ CONTAINS
       CALL fail_solve(ErrStat, ErrMsg, 'range-graph sample of line '//TRIM(int_to_str(rl%line_id))//' failed: '// &
                       TRIM(em)); RETURN
     END IF
-    CALL range_fill_ei0(rl, 3)
+    CALL range_fill_ei0(rl, 3, model%cut)
     ! deck node 1 (End A) = internal node nn; deck node nn = internal node 1
     CALL line_model_end_tension(model, nn, nn, rl%val(CD_RQ_TENSION, 1), es, em)
     IF (es == CD_DECKDRV_OK) CALL line_model_end_tension(model, 1, nn, rl%val(CD_RQ_TENSION, nn), es, em)
@@ -40332,6 +40650,22 @@ CONTAINS
       CALL fail_solve(ErrStat, ErrMsg, 'range-graph end-tension recovery failed: '//TRIM(em)); RETURN
     END IF
   END SUBROUTINE range_sample_model
+
+  PURE SUBROUTINE broken_segment_lengths(model, cut_len)
+    !! The unstretched length of each broken segment of an EI=0 line and zero for the others, in
+    !! public order (segment j joins nodes j and j + 1 from End A), for the touchdown search,
+    !! which stays on the piece at the grounded end. Unallocated on a whole line.
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    REAL(wp), ALLOCATABLE, INTENT(INOUT) :: cut_len(:)
+    INTEGER :: j, ne
+    IF (ALLOCATED(cut_len)) DEALLOCATE (cut_len)
+    IF (model%n_cut == 0) RETURN
+    ne = model%n_elem
+    ALLOCATE (cut_len(ne))
+    DO j = 1, ne
+      cut_len(j) = MERGE(model%l0(ne + 1 - j), CD_ZERO, model%cut(ne + 1 - j))
+    END DO
+  END SUBROUTINE broken_segment_lengths
 
   SUBROUTINE range_sample_arrays(q_line, ten_line, rl, end_ten)
     !! Sample a static EI=0 line from its solved arrays (internal order), with the end
@@ -40647,12 +40981,14 @@ CONTAINS
     nn = ranges%lines(line_id)%nn
     BLOCK
       REAL(wp) :: r(3, nn), clearance(nn), tdp(CD_TDP_N)
+      REAL(wp), ALLOCATABLE :: cut_len(:)
       CALL aggregate_line_positions(system, cables, line_is_cable, line_obj_index, line_id, r, ErrStat, ErrMsg)
       IF (ErrStat /= CD_DECKDRV_OK) RETURN
       CALL CD_Range_Clearance(ranges, r, clearance, es, em)
       CALL range_status(es, em, ErrStat, ErrMsg)
       IF (ErrStat /= CD_DECKDRV_OK) RETURN
-      CALL CD_Range_TDP_Evaluate(ranges%lines(line_id), r, clearance, tdp)
+      IF (.NOT. line_is_cable(line_id)) CALL broken_segment_lengths(system%lines(line_obj_index(line_id)), cut_len)
+      CALL CD_Range_TDP_Evaluate(ranges%lines(line_id), r, clearance, tdp, cut_len)
       val = tdp(comp)
     END BLOCK
   END SUBROUTINE aggregate_tdp_value
@@ -41028,7 +41364,8 @@ CONTAINS
         n_done = node
       END DO
     CASE DEFAULT   ! curvature (5) / bend moment (6, EI=0 => 0) / declination (7) / azimuth (8)
-      CALL line_geom_values(kind, nnode, 3, system%lines(li)%q, system%lines(li)%azimuth_signed, values)
+      CALL line_geom_values(kind, nnode, 3, system%lines(li)%q, system%lines(li)%azimuth_signed, values, &
+                            system%lines(li)%cut)
     END SELECT
     n_done = SIZE(values)
   END SUBROUTINE system_line_values
@@ -41220,7 +41557,8 @@ CONTAINS
 
   SUBROUTINE system_node_tension(model, tension, inode, nnode, val, ErrStat, ErrMsg)
     !! Tension at node inode (internal order) of an EI=0 line from its element tensions: the mean
-    !! of the two adjacent elements, and at a line end the force on the end's point.
+    !! of the two adjacent elements, at a line end the force on the end's point, and zero at the
+    !! free ends of a broken line.
     TYPE(CD_ModelType), INTENT(IN) :: model
     REAL(wp), INTENT(IN) :: tension(:)
     INTEGER, INTENT(IN) :: inode, nnode
@@ -41230,7 +41568,7 @@ CONTAINS
 
     ErrStat = CD_DECKDRV_OK
     ErrMsg = ''
-    val = nodal_tension_value(tension, inode)
+    val = nodal_tension_value(tension, inode, model%cut)
     IF (inode == 1 .OR. inode == nnode) CALL line_model_end_tension(model, inode, nnode, val, ErrStat, ErrMsg)
   END SUBROUTINE system_node_tension
 
@@ -41354,7 +41692,7 @@ CONTAINS
       CASE (4)   ! acceleration
         val = a(3*(inode - 1) + comp)
       CASE DEFAULT   ! curvature (5) / bend moment (6, EI=0 => 0) / declination (7) / azimuth (8)
-        val = line_geom_value(kind, node, nnode, q, 3, system%lines(li)%azimuth_signed)
+        val = line_geom_value(kind, node, nnode, q, 3, system%lines(li)%azimuth_signed, system%lines(li)%cut)
       END SELECT
     END BLOCK
   END SUBROUTINE eval_system_line_channel
