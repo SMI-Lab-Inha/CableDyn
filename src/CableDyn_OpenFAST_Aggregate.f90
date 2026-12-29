@@ -174,8 +174,11 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! Deck OPTION CDOutDt [s]: the OpenFAST shell writes a .CD.out row at every whole multiple
     ! of it (a whole multiple of the CableDyn step); 0 writes one after every committed step
     REAL(wp) :: cd_out_dt = CD_ZERO
-    ! Deck OPTION maxStrain: the per-step plausibility bound on the EI=0 system lines.
+    ! Deck OPTION maxStrain: the per-step plausibility bound on the EI=0 system lines and the
+    ! finite-EI cables.
     REAL(wp) :: max_strain = 0.5_wp
+    ! deck line ids of the EI=0 system lines and of the cables, in their order (messages)
+    INTEGER, ALLOCATABLE :: sys_line_ids(:), cable_line_ids(:)
     INTEGER :: ncp_sys = 0                               ! moving points owned by sys
     INTEGER :: ncable = 0                                ! number of cables (= trailing moving points)
     ! Cables with a moving End B (a finite-EI line between two moving points): their count and,
@@ -251,6 +254,7 @@ MODULE CableDyn_OpenFAST_Aggregate
     ! committed time the host threads into CD_AGG_Step_Moving. snap_failures joins
     ! the aggregate snapshot so a correction rewind un-fires rows with the detach
     ! topology (the system snapshot already carries bindings + map).
+    ! fail_lines are the EI=0 system lines in their order: a detach never touches a cable.
     TYPE(DeckFailure), ALLOCATABLE :: failures(:)
     TYPE(DeckLine), ALLOCATABLE :: fail_lines(:)
     TYPE(DeckPoint), ALLOCATABLE :: fail_points(:)
@@ -379,7 +383,7 @@ CONTAINS
     ! thread of the calling host, whose stack size CableDyn does not choose.
     TYPE(CD_AGG_ModuleType), ALLOCATABLE :: candidate
     TYPE(CD_DeckAggregateType), ALLOCATABLE :: parts
-    INTEGER :: es, ncp_total, istat, ich
+    INTEGER :: es, ncp_total, istat, ich, i
     ! Static mesh-sequencing diagnostics can report several independently attempted
     ! hierarchies. Preserve that context through the aggregate boundary so a user sees
     ! the failing level and resolution metric rather than a clipped generic prefix.
@@ -560,6 +564,19 @@ CONTAINS
     END IF
     IF (ALLOCATED(parts%line_is_cable)) CALL MOVE_ALLOC(parts%line_is_cable, candidate%line_is_cable)
     IF (ALLOCATED(parts%line_obj_index)) CALL MOVE_ALLOC(parts%line_obj_index, candidate%line_obj_index)
+    ! the inverse of that map, for the messages of the plausibility guard
+    IF (ALLOCATED(candidate%line_obj_index)) THEN
+      ALLOCATE (candidate%sys_line_ids(candidate%n_ei0_lines), &
+                candidate%cable_line_ids(candidate%n_finite_ei_lines))
+      DO i = 1, SIZE(candidate%line_obj_index)
+        IF (candidate%line_obj_index(i) < 1) CYCLE
+        IF (candidate%line_is_cable(i)) THEN
+          candidate%cable_line_ids(candidate%line_obj_index(i)) = i
+        ELSE
+          candidate%sys_line_ids(candidate%line_obj_index(i)) = i
+        END IF
+      END DO
+    END IF
     candidate%ranges = parts%ranges
     candidate%motion = parts%motion
     candidate%current = parts%current
@@ -1499,11 +1516,24 @@ CONTAINS
     IF (self%has_sys) THEN
       t_start = CD_ZERO
       IF (PRESENT(t_committed)) t_start = t_committed
-      CALL CD_Check_System_Plausibility(self%sys%fast%system, self%max_strain, t_start, es, em)
+      CALL CD_Check_System_Plausibility(self%sys%fast%system, self%max_strain, t_start, es, em, &
+                                        line_ids=self%sys_line_ids)
       IF (es /= CD_DECKDRV_OK) THEN
         converged = .FALSE.
         stalled = .TRUE.
         CALL map_deck_status(es, em, ErrStat, ErrMsg)
+        IF (staged) CALL rewind_step()
+        RETURN
+      END IF
+    END IF
+    ! the same guard on the finite-EI cables, which can be drawn taut by a drifting host
+    IF (self%ncable > 0) THEN
+      t_start = CD_ZERO
+      IF (PRESENT(t_committed)) t_start = t_committed
+      CALL check_cable_plausibility(self, t_start, ErrStat, ErrMsg)
+      IF (ErrStat /= CD_AGG_OK) THEN
+        converged = .FALSE.
+        stalled = .TRUE.
         IF (staged) CALL rewind_step()
         RETURN
       END IF
@@ -1544,6 +1574,55 @@ CONTAINS
       CALL undo_staged_step(self, ErrMsg)
     END SUBROUTINE rewind_step
   END SUBROUTINE CD_AGG_Step_Moving
+
+  SUBROUTINE check_cable_plausibility(self, time, ErrStat, ErrMsg)
+    !! The plausibility guard (OPTION maxStrain) on the committed state of every finite-EI cable:
+    !! a non-finite node position or an element whose chord exceeds its unstretched length by more
+    !! than the bound stops the run. The chord is never longer than the element's arc, so a bent
+    !! element is not flagged by its shape. A cable has no breaking strength here, so a host that
+    !! drifts beyond its reach stretches it elastically up to this bound.
+    TYPE(CD_AGG_ModuleType), INTENT(IN) :: self
+    REAL(wp), INTENT(IN) :: time
+    INTEGER, INTENT(OUT) :: ErrStat
+    CHARACTER(*), INTENT(OUT) :: ErrMsg
+    INTEGER :: c, e, worst
+    REAL(wp) :: strain, worst_strain
+    CHARACTER(256) :: detail
+
+    ErrStat = CD_AGG_OK
+    ErrMsg = ''
+    DO c = 1, self%ncable
+      ASSOCIATE (line => self%cables(c)%line)
+        IF (.NOT. CD_All_Finite(line%q)) THEN
+          WRITE (detail, '(A,I0,A,ES12.5,A)') 'line ', self%cable_line_ids(c), &
+            ' (finite-EI cable) has a non-finite nodal state at t = ', time, ' s'
+          ErrStat = CD_AGG_SOLVEFAIL
+          ErrMsg = 'CableDyn_OpenFAST_Aggregate: plausibility guard: '//TRIM(detail)//'; reduce dtM'
+          RETURN
+        END IF
+        IF (.NOT. (self%max_strain > CD_ZERO)) CYCLE
+        worst = 0
+        worst_strain = self%max_strain
+        DO e = 1, line%ne
+          strain = NORM2(line%q(6*e + 1:6*e + 3) - line%q(6*e - 5:6*e - 3))/line%l0(e) - CD_ONE
+          IF (strain > worst_strain) THEN
+            worst = e
+            worst_strain = strain
+          END IF
+        END DO
+        IF (worst == 0) CYCLE
+        WRITE (detail, '(A,I0,A,I0,A,ES10.3,A,ES10.3,A,ES12.5,A,ES10.3,A)', IOSTAT=e) 'line ', &
+          self%cable_line_ids(c), ' (finite-EI cable) element ', worst, ' strain ', 100.0_wp*worst_strain, &
+          ' % exceeds maxStrain ', 100.0_wp*self%max_strain, ' % at t = ', time, ' s (elastic tension ~', &
+          line%EA(worst)*worst_strain, ' N)'
+        ErrStat = CD_AGG_SOLVEFAIL
+        ErrMsg = 'CableDyn_OpenFAST_Aggregate: plausibility guard: '//TRIM(detail)//'; the cable is drawn '// &
+                 'beyond its length by the motion of its ends, or the solution is numerically unstable '// &
+                 '(OPTION maxStrain sets the bound)'
+        RETURN
+      END ASSOCIATE
+    END DO
+  END SUBROUTINE check_cable_plausibility
 
   SUBROUTINE step_cable(self, c, u_pos, u_vel, u_acc, use_roll, ErrStat, ErrMsg, u_orientation)
     !! One cable's implicit step to its column's t + dt kinematics (CD_HFMF_UpdateStates): the
@@ -1797,7 +1876,10 @@ CONTAINS
         RETURN
       END IF
     END DO
-    IF (ALLOCATED(self%snap_failures)) self%failures = self%snap_failures
+    IF (ALLOCATED(self%snap_failures)) THEN
+      self%snap_failures%announced_t = self%failures%announced_t   ! the log is not rewound
+      self%failures = self%snap_failures
+    END IF
     IF (self%has_rigid6) CALL CD_Rigid6_Restore(self%rigid6)
     IF (self%has_rod) CALL CD_Rod_Restore(self%rod)
     self%objects_committed = self%snap_objects_committed
@@ -2510,6 +2592,8 @@ CONTAINS
     IF (ALLOCATED(self%chan_units)) DEALLOCATE (self%chan_units)
     IF (ALLOCATED(self%line_is_cable)) DEALLOCATE (self%line_is_cable)
     IF (ALLOCATED(self%line_obj_index)) DEALLOCATE (self%line_obj_index)
+    IF (ALLOCATED(self%sys_line_ids)) DEALLOCATE (self%sys_line_ids)
+    IF (ALLOCATED(self%cable_line_ids)) DEALLOCATE (self%cable_line_ids)
     IF (ALLOCATED(self%chan_rows)) DEALLOCATE (self%chan_rows)
     IF (ALLOCATED(self%cable_points)) DEALLOCATE (self%cable_points)
     IF (ALLOCATED(self%fl_off)) DEALLOCATE (self%fl_off)

@@ -3977,7 +3977,9 @@ converges to the smeared section at :math:`O(p^2)`.
 when the end tension reaches a threshold, whichever occurs first. The end is transferred onto a
 pre-allocated reserve free point that then moves with the attached line ends. On a Rigid6 deck
 the bodies keep their staggered step with the remaining lines, and the reserve point is
-integrated on its line-end loads within the same line step.
+integrated on its line-end loads within the same line step. Finite-EI cables on a coupled deck
+are separate objects that meet the ``EI = 0`` lines only through the platform, so a detached line
+leaves their equations unchanged.
 
 **Active line control.** A ``CONTROL`` row assigns a control channel to a line. The command
 acts on the segment at the line's fairlead-side end, the end on a host-driven point (coupled,

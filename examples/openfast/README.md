@@ -18,6 +18,7 @@ NREL), with CableDyn (`CompMooring = 5`), plus a stock MoorDyn twin
 | `IEA-15-UMaine_CompMooring3_MoorDyn.fst` | `.fst` template using MoorDyn |
 | `CableDyn_UMaine_rod.dat`, `MoorDyn_UMaine_rod.dat` | Lines 1 and 2 hung from the ends of a `Coupled` 100 m pontoon rod between their fairleads (the coupled-rod comparison in `validation/OPENFAST_DLC_VERIFICATION.md`) |
 | `IEA-15-UMaine_CompMooring5_CableDyn_LineFailure.fst`, `CableDyn_UMaine_line_failure.dat` | The `CompMooring = 5` model with a `FAILURE` row: line 1 breaks at its fairlead at t = 100 s of a 400 s run (see [Line failure](#line-failure-accidental-limit-state)) |
+| `CableDyn_UMaine_line_failure_cable.dat` | The same line failure beside a finite-EI lazy-wave power cable (see [Line failure beside a power cable](#line-failure-beside-a-power-cable)) |
 | `../iea15mw_umaine_mixed_cabledyn.dat` | CableDyn deck: the three chains plus a finite-EI lazy-wave power cable |
 
 Both mooring decks describe three 120°-spaced R4 studless chains (850 m, 685 kg/m,
@@ -119,8 +120,8 @@ FailID  Point  Line(s)  FailTime  FailTen
 At the break the log prints `CableDyn: FAILURE 1 triggered at t = 100.0000 s, detaching line
 end(s) onto reserve point 7`; the detached end then moves freely and OpenFAST carries on with the
 platform on lines 2 and 3. Set `FailTime` to `0` and `FailTen` to a tension in N to break the line
-the first time its fairlead tension reaches that value instead. `FAILURE` runs on pure `EI = 0`
-decks without Rigid6 bodies, seabed friction or FAST.Farm turbines.
+the first time its fairlead tension reaches that value instead. `FAILURE` breaks `EI = 0` lines, on
+decks without Rigid6 bodies or FAST.Farm turbines; those lines run without seabed friction.
 
 The channels to read for an ALS check:
 
@@ -140,6 +141,25 @@ t = 400 s and is still growing, because the two remaining anchors lie down-wave 
 The intact lines slacken as it approaches them (`FairTen2` mean 1.29 MN over 300–400 s, no peak
 above the 2.51 MN at the break). Run longer (`TMax`) to reach the new equilibrium. The 400 s run
 takes about 60 s.
+
+### Line failure beside a power cable
+
+`CableDyn_UMaine_line_failure_cable.dat` adds the finite-EI lazy-wave cable of
+`../iea15mw_umaine_mixed_cabledyn.dat` as line 4. To run it, set `MooringFile` in
+`IEA-15-UMaine_CompMooring5_CableDyn_LineFailure.fst` to
+`"CableDyn_UMaine_line_failure_cable.dat"`. The 400 s run takes about 90 s.
+
+- Only the chains can break. A `FAILURE` row that lists line 4 stops the run at initialisation.
+- The chains run without seabed friction from the static start on. `frictionMu` holds the cable
+  alone, and an initialisation note says so.
+- In the same sea the platform drifts down-wave towards the seabed end of the cable (`PtfmSurge`
+  147 m at t = 400 s), so this cable is bent, not stretched: `FairTen4` stays between 9.7 and
+  13.6 kN, while the curvature at its sag bend rises from 0.07 to 0.20 1/m. Compare it with the
+  minimum bend radius.
+- A cable that leads the other way is drawn taut instead. It has no breaking strength and then
+  holds the platform like a mooring line. Compare `FairTen4` and `AnchTen4` with its breaking load.
+- Set `WaterKin SEASTATE_SPECTRAL` when the platform may drift out of the `SeaState` grid: the waves
+  are then evaluated at every node, wherever it is.
 
 ## Notes
 

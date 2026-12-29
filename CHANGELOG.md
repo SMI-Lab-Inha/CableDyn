@@ -8,6 +8,16 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- In OpenFAST (`CompMooring = 5`) a `FAILURE` row can break an `EI = 0` line on a deck that also
+  holds finite-EI cables, wherever the cables stand in the deck. A row that lists a cable is refused
+  by name. The `EI = 0` lines of such a deck run without seabed friction, `frictionMu` acts on the
+  cables alone, and a note says so.
+- `maxStrain` also guards the finite-EI cables of coupled and mixed decks. Before, a cable drawn far
+  beyond its length by a drifting platform was never stopped.
+- Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: a chain breaks beside a power cable.
+
 ## [0.5.2] - 2026-12-29
 
 ### Changed
