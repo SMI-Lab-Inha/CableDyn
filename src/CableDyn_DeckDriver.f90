@@ -259,6 +259,7 @@ MODULE CableDyn_DeckDriver
   PUBLIC :: CD_Attachment_Discrete_Verdict
   PUBLIC :: CD_Check_System_Plausibility
   PUBLIC :: CD_Replay_Deck_Failures
+  PUBLIC :: CD_Report_Unfired_Failures
   PUBLIC :: CD_Classify_Dynamic_Completion
   ! Geometric output-channel helpers, exposed so the channel gate (test_driver_channels)
   ! can verify curvature/bend-moment/declination/azimuth against hand-computed geometry.
@@ -665,6 +666,9 @@ MODULE CableDyn_DeckDriver
     REAL(wp) :: fail_time = CD_ZERO
     REAL(wp) :: fail_ten = CD_ZERO
     LOGICAL :: failed = .FALSE.
+    ! the time this row was last announced for: a correction iteration that repeats the step
+    ! fires the row again, at the same time, and is not announced again
+    REAL(wp) :: announced_t = -HUGE(CD_ONE)
   END TYPE
 
   TYPE :: DeckControl
@@ -1364,7 +1368,8 @@ MODULE CableDyn_DeckDriver
     INTEGER, ALLOCATABLE :: line_obj_index(:)
     ! FAILURE rows plus the deck lines/points the trigger needs at run time
     ! (attachment-end resolution + the reserve-id rule). Populated only for a
-    ! failure-declaring deck (pure EI=0, non-farm); the facade owns firing them.
+    ! failure-declaring deck (non-farm); the facade owns firing them. fail_lines holds the
+    ! lines of the EI = 0 system in its order (no finite-EI cable), fail_points every point.
     TYPE(DeckFailure), ALLOCATABLE :: failures(:)
     TYPE(DeckLine), ALLOCATABLE :: fail_lines(:)
     TYPE(DeckPoint), ALLOCATABLE :: fail_points(:)
@@ -8294,6 +8299,8 @@ CONTAINS
     TYPE(DeckOptions) :: opts
     ! opts plus the host's steady current (static_current): the options of the static builders
     TYPE(DeckOptions) :: opts_static
+    ! the options of the EI = 0 lines: opts_static, without the seabed friction on a FAILURE deck
+    TYPE(DeckOptions) :: opts_ei0
     ! the deck's steady current of static_deck_current, kept for the static builders
     LOGICAL :: keep_static_current, kept_has_current, kept_has_profile
     REAL(wp), ALLOCATABLE :: host_static_current(:, :)
@@ -8848,17 +8855,24 @@ CONTAINS
       END IF
     END IF
 
-    ! FAILURE scope in the coupled aggregate: pure EI=0, non-farm, frictionless
-    ! decks only (the same class the standalone march supports).
+    ! FAILURE scope in the coupled aggregate: non-farm decks, and rows that detach EI = 0 lines.
+    ! Finite-EI cables may share the deck: a detach rewires the EI = 0 system alone. The freed
+    ! line ends make that system a dynamic-point system, which carries no seabed friction, so
+    ! frictionMu is refused on a deck without a cable and acts on the cables alone beside one
+    ! (opts_ei0).
     IF (SIZE(fails) > 0) THEN
       IF (nturb > 0) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE on a FAST.Farm deck is not supported'); RETURN
       END IF
-      IF (n_fin > 0) THEN
-        CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE on a deck with finite-EI cables is '// &
-                  'not supported'); RETURN
-      END IF
-      IF (opts%has_friction) THEN
+      DO i = 1, SIZE(fails)
+        DO j = 1, SIZE(lines)
+          IF (.NOT. is_fin(j) .OR. ALL(fails(i)%line_ids /= lines(j)%id)) CYCLE
+          CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE '//TRIM(int_to_str(fails(i)%fail_id))// &
+                    ' lists line '//TRIM(int_to_str(lines(j)%id))//', a finite-EI cable: a FAILURE row can '// &
+                    'detach EI = 0 lines only'); RETURN
+        END DO
+      END DO
+      IF (opts%has_friction .AND. n_fin == 0) THEN
         CALL fail(ErrStat, ErrMsg, 'CD_Init_Deck_Aggregate: FAILURE deck does not support seabed friction '// &
                   '(the dynamic-point rule)'); RETURN
       END IF
@@ -8933,6 +8947,9 @@ CONTAINS
       END IF
     END IF
 
+    opts_ei0 = opts_static
+    IF (SIZE(fails) > 0) CALL drop_seabed_friction(opts_ei0)
+
     ! Build the EI=0 mooring system from the EI=0 line subset over ALL points. The finite-EI
     ! cable endpoints are Fixed/Coupled points bound to no EI=0 line, so the point-coupled map
     ! skips them (they are not Free/Connect, which would be rejected) and CD_Get_System_PointBlocks
@@ -8952,11 +8969,11 @@ CONTAINS
         CALL load_bathymetry_file(path_join(deck_dir(deck_path), opts%bathymetry_file), bathymetry, ErrStat, ErrMsg, &
                                   points=points)
         IF (ErrStat /= CD_DECKDRV_OK) RETURN
-        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_static, agg%sys, ErrStat, &
+        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_ei0, agg%sys, ErrStat, &
                                           ErrMsg, bathymetry=bathymetry, failures=fails)
         CALL CD_End_Bathymetry(bathymetry)
       ELSE
-        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_static, agg%sys, ErrStat, &
+        CALL init_deck_system_from_parsed(types, points, ei0_lines, sections, opts_ei0, agg%sys, ErrStat, &
                                           ErrMsg, failures=fails)
       END IF
       IF (ErrStat /= CD_DECKDRV_OK) THEN
@@ -8988,12 +9005,13 @@ CONTAINS
       END IF
       agg%has_rod = .TRUE.
     END IF
-    ! FAILURE runtime table: rows + the deck lines/points the trigger consumes (the
-    ! failure scope above guarantees ei0_lines == lines, so deck line ids resolve
-    ! to system line indices by array position exactly as the standalone march).
+    ! FAILURE runtime table: rows + the lines/points the trigger consumes. fail_lines are the
+    ! lines of the EI = 0 system in its order, so a deck line id resolves to its system line
+    ! index by array position wherever the finite-EI cables stand in the deck. fail_points are
+    ! all deck points: the reserve point ids follow the largest of them, a cable's included.
     IF (SIZE(fails) > 0) THEN
       CALL MOVE_ALLOC(fails, agg%failures)
-      agg%fail_lines = lines
+      agg%fail_lines = ei0_lines
       agg%fail_points = points
     END IF
 
@@ -9106,18 +9124,29 @@ CONTAINS
     END IF
     ! the static fold note of each EI = 0 line (the finite-EI cables carry their own notes),
     ! appended to the notes the line already has; the system rejects frictionMu beside
-    ! Connect/Free, Point3, body or rod points
+    ! Connect/Free, Point3, body or rod points and runs without it on a FAILURE deck
     IF (agg%has_sys) THEN
       BLOCK
         CHARACTER(1024) :: fold_note
+        TYPE(DeckOptions) :: opts_fold
+        INTEGER :: fold_friction
+        opts_fold = opts
+        fold_friction = MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, deck_has_dynamic_points(points))
+        IF (ALLOCATED(agg%failures)) THEN
+          fold_friction = FOLD_FRICTION_NONE
+          CALL drop_seabed_friction(opts_fold)
+        END IF
         DO c = 1, SIZE(lines)
           IF (agg%line_is_cable(lines(c)%id)) CYCLE
-          CALL ei0_fold_note(lines(c), points, opts, agg%sys%lines(agg%line_obj_index(lines(c)%id))%q, &
+          CALL ei0_fold_note(lines(c), points, opts_fold, agg%sys%lines(agg%line_obj_index(lines(c)%id))%q, &
                              fold_note, model=agg%sys%lines(agg%line_obj_index(lines(c)%id)), &
-                             friction_support=MERGE(FOLD_FRICTION_NONE, FOLD_FRICTION_FULL, &
-                                                    deck_has_dynamic_points(points)))
+                             friction_support=fold_friction)
           IF (LEN_TRIM(fold_note) > 0) CALL append_note_line(agg%init_lines(c)%note, fold_note)
         END DO
+        IF (ALLOCATED(agg%failures) .AND. opts%has_friction) &
+          CALL append_note_line(agg%init_lines(FINDLOC(is_fin, .FALSE., 1))%note, &
+                                'this deck has a FAILURE section: its EI = 0 lines run without seabed friction '// &
+                                'from the static start on, and frictionMu acts on the finite-EI cables only')
       END BLOCK
     END IF
     IF (capture_notes) CALL deck_start_notes(bodies, lines, channels, opts,.NOT. static_only, .FALSE.)
@@ -9139,11 +9168,25 @@ CONTAINS
             agg%init_lines(c)%seabed_drift = cable_seabed_drift(opts_static, &
                                                                 agg%cables(agg%line_obj_index(lines(c)%id)))
           ELSE IF (agg%has_sys) THEN
-            agg%init_lines(c)%seabed_drift = model_seabed_drift(opts_static, &
+            agg%init_lines(c)%seabed_drift = model_seabed_drift(opts_ei0, &
                                                                 agg%sys%lines(agg%line_obj_index(lines(c)%id)))
           END IF
         END DO
-        IF (ANY(agg%init_lines%seabed_drift)) THEN
+        IF (ALLOCATED(agg%failures)) THEN
+          ! frictionMu can hold the cables of a FAILURE deck but not its EI = 0 lines
+          IF (ANY(agg%init_lines%seabed_drift .AND. .NOT. is_fin)) THEN
+            CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift .AND. .NOT. is_fin), &
+                                   .TRUE., drift_note)
+            CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift .AND. .NOT. is_fin, &
+                                                         .TRUE., 1))%note, drift_note)
+          END IF
+          IF (ANY(agg%init_lines%seabed_drift .AND. is_fin)) THEN
+            CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift .AND. is_fin), &
+                                   .FALSE., drift_note)
+            CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift .AND. is_fin, &
+                                                         .TRUE., 1))%note, drift_note)
+          END IF
+        ELSE IF (ANY(agg%init_lines%seabed_drift)) THEN
           CALL seabed_drift_note(PACK(agg%init_lines%line_id, agg%init_lines%seabed_drift), &
                                  deck_has_dynamic_points(points), drift_note)
           CALL append_note_line(agg%init_lines(FINDLOC(agg%init_lines%seabed_drift, .TRUE., 1))%note, drift_note)
@@ -22453,6 +22496,7 @@ CONTAINS
     CALL CD_Classify_Dynamic_Completion('dynamic point-system run', nstep, miss_count, max_consecutive_miss, &
                                         first_miss_time, last_miss_time, converged, ErrStat, ErrMsg)
     IF (ErrStat == CD_DECKDRV_OK) CALL report_system_line_audits(system, lines, opts%dtM)
+    IF (ErrStat == CD_DECKDRV_OK .AND. PRESENT(failures)) CALL CD_Report_Unfired_Failures(failures)
     IF (ErrStat == CD_DECKDRV_OK .AND. converged) CALL range_write(output_work%rset, out_root, ErrStat, ErrMsg)
   END SUBROUTINE write_system_dynamic_out
 
@@ -22534,12 +22578,35 @@ CONTAINS
     END DO
   END SUBROUTINE CD_Replay_Deck_Failures
 
+  SUBROUTINE CD_Report_Unfired_Failures(failures)
+    !! At the end of a run, one line per FAILURE row that never fired (a FailTime after the end
+    !! or a FailTen that was not reached): such a run is an intact-line run.
+    TYPE(DeckFailure), INTENT(IN) :: failures(:)
+    INTEGER :: k
+    DO k = 1, SIZE(failures)
+      IF (.NOT. failures(k)%failed) WRITE (*, '(A,I0,A)') 'CableDyn: FAILURE ', failures(k)%fail_id, &
+        ' did not trigger during the run -- its line end(s) stayed attached'
+    END DO
+  END SUBROUTINE CD_Report_Unfired_Failures
+
+  PURE SUBROUTINE drop_seabed_friction(opts)
+    !! The options without seabed friction: those of the EI = 0 lines of a coupled FAILURE deck,
+    !! whose reserve points make them a dynamic-point system.
+    TYPE(DeckOptions), INTENT(INOUT) :: opts
+    opts%has_friction = .FALSE.
+    opts%friction_mu = CD_ZERO
+    opts%friction_mu_axial = -1.0_wp
+    opts%static_friction = CD_STATIC_FRICTION_NONE
+  END SUBROUTINE drop_seabed_friction
+
   SUBROUTINE check_and_fire_failures(system, lines, points, failures, t, ErrStat, ErrMsg)
     !! Evaluate every unfailed FAILURE row at a committed march step and fire the
     !! MoorDyn trigger: t >= FailTime (when > 0) OR the attachment-end tension of
-    !! ANY listed line >= FailTen (when > 0). Firing detaches the listed line ends
-    !! onto the row's pre-allocated reserve Free point (id = max deck point id +
-    !! row index, the init rule).
+    !! ANY listed line >= FailTen (when > 0). That tension is the force of the line on its
+    !! point, the FairTen/AnchTen channel value; the end segment's tension differs from it
+    !! by the load on half an element and would fire late or, near a peak, not at all. Firing
+    !! detaches the listed line ends onto the row's pre-allocated reserve Free point (id = max
+    !! deck point id + row index, the init rule).
     TYPE(CD_SystemType), INTENT(INOUT) :: system
     TYPE(DeckLine), INTENT(IN) :: lines(:)
     TYPE(DeckPoint), INTENT(IN) :: points(:)
@@ -22548,10 +22615,9 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
 
-    INTEGER :: k, j, li, ne, es, maxid, i
+    INTEGER :: k, j, li, es, maxid, i
     INTEGER, ALLOCATABLE :: model_lines(:)
-    REAL(wp), ALLOCATABLE :: tension(:)
-    REAL(wp) :: ten_end
+    REAL(wp) :: ten_end, f_first(3), f_last(3)
     LOGICAL :: fire
     CHARACTER(1024) :: em
 
@@ -22574,26 +22640,16 @@ CONTAINS
           ! reads as this row's attachment: skip it (MoorDyn ignores duplicate
           ! failure configurations).
           IF (.NOT. line_bound_to_point(system, li, failures(k)%point_id)) CYCLE
-          ne = CD_System_Line_NElem(system, li, es, em)
-          IF (es /= CD_SYSTEM_OK) THEN
-            CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension probe (element count): '//TRIM(em)); RETURN
-          END IF
-          ! Re-sized per listed line: rows may list several lines with different meshes.
-          IF (ALLOCATED(tension)) THEN
-            IF (SIZE(tension) /= ne) DEALLOCATE (tension)
-          END IF
-          IF (.NOT. ALLOCATED(tension)) ALLOCATE (tension(ne))
-          CALL CD_Get_System_Line_Tension(system, li, tension, es, em)
-          IF (es /= CD_SYSTEM_OK) THEN
+          CALL CD_Get_Model_EndForces(system%lines(li), f_first, f_last, es, em)
+          IF (es /= CD_MODEL_OK) THEN
             CALL fail_solve(ErrStat, ErrMsg, 'FAILURE tension probe: '//TRIM(em)); RETURN
           END IF
-          ! Attachment end: deck nodeB binds the line's END_A (first node, element
-          ! 1); deck nodeA binds END_B (last node, element ne) -- the init_deck
-          ! binding convention.
+          ! Attachment end: deck nodeB binds the line's END_A (first node); deck nodeA binds
+          ! END_B (last node) -- the init_deck binding convention.
           IF (lines(li)%nodeB == failures(k)%point_id) THEN
-            ten_end = tension(1)
+            ten_end = NORM2(f_first)
           ELSE
-            ten_end = tension(ne)
+            ten_end = NORM2(f_last)
           END IF
           IF (ten_end >= failures(k)%fail_ten) THEN
             fire = .TRUE.
@@ -22621,8 +22677,10 @@ CONTAINS
       END DO
       IF (i == 0) THEN
         failures(k)%failed = .TRUE.
-        WRITE (*, '(A,I0,A,F0.4,A)') 'CableDyn: FAILURE ', failures(k)%fail_id, ' at t = ', t, &
+        IF (t > failures(k)%announced_t .OR. t < failures(k)%announced_t) &
+          WRITE (*, '(A,I0,A,F0.4,A)') 'CableDyn: FAILURE ', failures(k)%fail_id, ' at t = ', t, &
           ' s duplicates an earlier detach -- ignored'
+        failures(k)%announced_t = t
         CYCLE
       END IF
       CALL CD_Detach_System_LineEnds(system, failures(k)%point_id, model_lines(1:i), maxid + k, es, em)
@@ -22630,8 +22688,10 @@ CONTAINS
         CALL fail_solve(ErrStat, ErrMsg, 'FAILURE detach failed: '//TRIM(em)); RETURN
       END IF
       failures(k)%failed = .TRUE.
-      WRITE (*, '(A,I0,A,F0.4,A,I0)') 'CableDyn: FAILURE ', failures(k)%fail_id, ' triggered at t = ', t, &
+      IF (t > failures(k)%announced_t .OR. t < failures(k)%announced_t) &
+        WRITE (*, '(A,I0,A,F0.4,A,I0)') 'CableDyn: FAILURE ', failures(k)%fail_id, ' triggered at t = ', t, &
         ' s, detaching line end(s) onto reserve point ', maxid + k
+      failures(k)%announced_t = t
     END DO
   END SUBROUTINE check_and_fire_failures
 
@@ -22839,6 +22899,7 @@ CONTAINS
     CALL CD_Classify_Dynamic_Completion('Rigid6 dynamic run', nstep, miss_count, max_consecutive_miss, &
                                         first_miss_time, last_miss_time, converged, ErrStat, ErrMsg)
     IF (ErrStat == CD_DECKDRV_OK) CALL report_system_line_audits(system, lines, opts%dtM)
+    IF (ErrStat == CD_DECKDRV_OK .AND. PRESENT(failures)) CALL CD_Report_Unfired_Failures(failures)
     IF (ErrStat == CD_DECKDRV_OK .AND. converged) CALL range_write(output_work%rset, out_root, ErrStat, ErrMsg)
   END SUBROUTINE write_rigid6_dynamic_out
 
@@ -35967,15 +36028,17 @@ CONTAINS
     END DO
   END SUBROUTINE check_models_plausibility
 
-  SUBROUTINE CD_Check_System_Plausibility(system, max_strain, time, ErrStat, ErrMsg, lines)
+  SUBROUTINE CD_Check_System_Plausibility(system, max_strain, time, ErrStat, ErrMsg, lines, line_ids)
     !! The plausibility guard over every EI=0 line of a point-connected system, for the
     !! standalone point/body/rod marches and the coupled OpenFAST step. lines (the deck
-    !! lines, system line i = deck line i) only labels the message with deck line ids.
+    !! lines, system line i = deck line i) or line_ids (the deck line id of each system line)
+    !! only labels the message with deck line ids.
     TYPE(CD_SystemType), INTENT(IN) :: system
     REAL(wp), INTENT(IN) :: max_strain, time
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     TYPE(DeckLine), INTENT(IN), OPTIONAL :: lines(:)
+    INTEGER, INTENT(IN), OPTIONAL :: line_ids(:)
     INTEGER :: i, line_id
 
     ErrStat = CD_DECKDRV_OK
@@ -35985,6 +36048,8 @@ CONTAINS
       line_id = i
       IF (PRESENT(lines)) THEN
         IF (i <= SIZE(lines)) line_id = lines(i)%id
+      ELSE IF (PRESENT(line_ids)) THEN
+        IF (i <= SIZE(line_ids)) line_id = line_ids(i)
       END IF
       CALL check_model_plausibility(system%lines(i), max_strain, line_id, time, ErrStat, ErrMsg)
       IF (ErrStat /= CD_DECKDRV_OK) RETURN

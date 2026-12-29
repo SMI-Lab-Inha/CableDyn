@@ -33,8 +33,8 @@ Exit codes at a glance
      - an ``EI = 0`` static line or a dynamic step did not converge, a finite-EI static
        initialisation failed or was rejected, or a result became non-finite. A message
        starting ``plausibility guard:`` means a converged dynamic step produced an element
-       strain beyond ``maxStrain`` (default 50 %) — a numerically unstable march, not a
-       physical load. A Windows GNU source build also stops with code 2 when it cannot load
+       strain beyond ``maxStrain`` (default 50 %) — a numerically unstable march, or a
+       finite-EI cable drawn far beyond its length by a drifting platform. A Windows GNU source build also stops with code 2 when it cannot load
        its LAPACK library (``openblas.dll``)
      - geometry, mesh, time step, and continuation — see :ref:`Non-convergence <non-convergence>`;
        for the plausibility guard, reduce ``dtM`` first; for a missing library, see the last
@@ -479,7 +479,9 @@ FAILURE and CONTROL sections
        ``... on ROD decks`` / ``FAILURE deck does not support motionFile coupling``
        / ``... seabed friction``
      - FAILURE runs on the ``EI = 0`` point-system and Rigid6 dynamic routes without rods,
-       ``motionFile``, or ``frictionMu``.
+       ``motionFile``, or ``frictionMu``. A deck with finite-EI cables runs it in OpenFAST only.
+   * - ``FAILURE N lists line L, a finite-EI cable``
+     - only ``EI = 0`` lines can be detached; remove the cable from the row.
    * - ``FAILURE on a Rigid6 BODY deck does not support Connect/Free or Point3 body points``
      - a FAILURE deck with Rigid6 bodies runs on the staggered body scheme, which takes the
        bodies and their lines only; model a clump or buoy on the line as part of a body.

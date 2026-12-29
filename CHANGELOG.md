@@ -8,6 +8,40 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- In OpenFAST (`CompMooring = 5`) a `FAILURE` row can break an `EI = 0` line on a deck that also
+  holds finite-EI cables, wherever the cables stand in the deck. A row that lists a cable is refused
+  by name. The `EI = 0` lines of such a deck run without seabed friction, `frictionMu` acts on the
+  cables alone, and a note says so.
+- `maxStrain` also guards the finite-EI cables of coupled and mixed decks. Before, a cable drawn far
+  beyond its length by a drifting platform was never stopped.
+- Example `openfast/CableDyn_UMaine_line_failure_cable.dat`: a chain breaks beside a power cable.
+- A completed run names every `FAILURE` row that never fired. A `FailTime` after `TMax` or a
+  `FailTen` that was not reached gave an intact-line run without a word.
+
+### Changed
+
+- After a line failure the end channel of the broken line at its loose end (`FairTen<L>` or
+  `AnchTen<L>`), its end-node tension channel and the end node of its range graph read zero. They
+  reported the force on the lumped end node, whose seabed damping at the landing gave peaks of
+  several MN that no part of the line carries and that changed with the mesh. The ends of lines that
+  one row detaches together stay joined and keep the former value. The dynamics are unchanged.
+
+### Fixed
+
+- The `FailTen` trigger of a `FAILURE` row compares the end force of the line, the `FairTen` or
+  `AnchTen` channel, as MoorDyn does. It read the tension of the end segment, which misses the load
+  on half an element: on a chain a row fired late, or not at all when the peak was close to
+  `FailTen`.
+- The free end of a broken viscoelastic or Syrope line no longer diverges. The end node was
+  integrated without the stiffness of these elements, so the run stopped on the plausibility guard
+  within a second at `dtM` 0.025 s and above. `Connect` and `Free` points that carry such lines on
+  the staggered scheme (every coupled run) diverged from rest in the same way and now hold.
+- With `dtM` above the OpenFAST `DT`, the load predictor (`predictLoads`) no longer extrapolates
+  across a line failure. For one mooring step after the break it gave the platform the lost line load
+  with the opposite sign; the committed loads are now held for that step.
+
 ## [0.5.2] - 2026-12-29
 
 ### Changed

@@ -491,7 +491,8 @@ row. On this route:
   field;
 - a finite-EI cable cannot share a coupled deck with Rigid6 bodies, rods, or `Connect`/`Free`
   points;
-- FAILURE rows are rejected on decks that contain finite-EI cables; CONTROL rows may name
+- FAILURE rows detach `EI = 0` lines, also beside finite-EI cables; a row that lists a cable is
+  rejected by name (see [FAILURE](#failure-optional-ei--0-lines)). CONTROL rows may name
   finite-EI cables (see [CONTROL](#control-optional-openfast-line-control));
 - `Coupled`/`Vessel` rods are platform-borne and need no `motionFile`: each is a node of the
   OpenFAST mesh at its End A, turns rigidly with the platform orientation (its deck coordinates,
@@ -1537,7 +1538,7 @@ Behaviour:
   A row fails if it is not `TypeName a b [c]`, names an undefined or already named type or one
   without an amplitude table, or holds a value out of range.
 
-### FAILURE (optional, EI = 0 decks)
+### FAILURE (optional, EI = 0 lines)
 
 A FAILURE row detaches line ends from a point during a dynamic run, with MoorDyn's trigger rules.
 
@@ -1553,25 +1554,52 @@ FailID  Point  Line(s)  FailTime  FailTen
 | `FailID` | integer; rows are numbered 1, 2, 3, … in order |
 | `Point` | the point the lines detach from: `P<n>` or a positive integer id. Rod ends (`R<n>A`/`R<n>B`) are rejected |
 | `Line(s)` | one line id or a comma list without spaces (`1,2`); every listed line must be attached to `Point` |
-| `FailTime` | trigger time [s]; `0` disables the time trigger |
-| `FailTen` | trigger tension [N] at the attached line end; `0` disables the tension trigger |
+| `FailTime` | trigger time [s]; `0` (or a negative value) disables the time trigger |
+| `FailTen` | trigger tension [N] at the attached line end, compared with the line's `FairTen<L>` or `AnchTen<L>` there; `0` (or a negative value) disables the tension trigger |
 
 At least one of `FailTime > 0` or `FailTen > 0` is required; both must be finite. At each
 committed step an unfailed row fires when `t >= FailTime` (if positive) or when the attached-end
 tension of any listed line reaches `FailTen` (if positive). Firing moves the listed line ends onto
 a new free point with id = largest deck point id + row number, and prints
 `CableDyn: FAILURE <id> triggered at t = ...`. A row whose lines were already detached by an
-earlier row has no effect.
+earlier row has no effect. At the end of a completed run a row that never fired is reported with
+`CableDyn: FAILURE <id> did not trigger during the run`.
+
+After the break nothing holds the released end: its load leaves the point at once (`Point<P>F`), and
+the end channel of the broken line (`FairTen<L>` or `AnchTen<L>` at that end), its end-node tension
+channel and the end node of its range graph read zero. The segment channels, the other end of the
+line and all other lines are computed as before. Lines that one row detaches together stay joined at
+their ends, so their end channels still report the force on the common end node. It includes the
+contact damping of half an element and can peak at several MN when the ends hit the seabed; do not
+use these peaks. Give each line its own row if the lines come free separately.
+Where the free end comes to rest on the seabed depends on `dtM` and the mesh (tens of metres for an
+850 m chain), so do not read a clearance from one run. A stiff, taut rope that snaps back needs a
+smaller `dtM` than the intact line; compare two steps.
 
 FAILURE rows are used by three routes: the standalone EI = 0 dynamic point-system run, the
-standalone Rigid6 body run, and the OpenFAST aggregate for pure EI = 0, non-FAST.Farm, frictionless
-decks without Rigid6 bodies. In the standalone driver a FAILURE deck needs `dtM` and `TMax`;
+standalone Rigid6 body run, and the OpenFAST aggregate for non-FAST.Farm decks without Rigid6
+bodies. In the standalone driver a FAILURE deck needs `dtM` and `TMax`;
 finite-EI lines, rods, `motionFile`, and `frictionMu` are each rejected by name. A FAILURE deck with
 free Rigid6 bodies runs on the staggered body scheme (`bodyScheme` is overridden, with a note) and
 may not also hold `Connect`/`Free` points or `Point3` bodies; a detached line end is integrated as
 a free point while the bodies carry on with the remaining lines. This models a line break at a
 fairlead in an accidental limit state (ALS) analysis; see
 `examples/als_volturnus_line_break_time.dat`.
+
+In OpenFAST a FAILURE deck may also hold finite-EI cables:
+
+- Only `EI = 0` lines can break. A row that lists a cable stops the run at initialisation with a
+  message naming the row and the line. The cables may stand anywhere in the LINES rows, and line and
+  point ids may have gaps.
+- Lines that share the fairlead with the broken one stay attached, unless the row lists them too.
+- The `EI = 0` lines of a FAILURE deck run without seabed friction from the static start on. Beside
+  a cable, `frictionMu` acts on the cables alone and an initialisation note says so; on a deck
+  without a cable it is rejected.
+- A cable has no breaking strength. When the platform drifts beyond the reach of the cable, the
+  cable becomes taut and holds the platform like a mooring line. Compare `FairTen<L>` and `AnchTen<L>`
+  of the cable with its breaking load. An element stretched beyond `maxStrain` stops the run.
+
+See `examples/openfast/CableDyn_UMaine_line_failure_cable.dat`.
 
 ### CONTROL (optional, OpenFAST line control)
 
@@ -1676,7 +1704,7 @@ syntax form. The most frequently edited keywords are:
 | `kBot` | seabed penalty stiffness base [Pa/m = N/m³], scaled per line node and rod contact station by diameter × tributary length, at a Free/Connect point with Mass or Vol and a Point3 buoy by its footprint `V^(2/3)` (`V` = Vol, or Mass/7850), and by a fixed 1 m² reference area at a Rigid6 reference point (only with `WtrDpth`/`bathymetryFile`) | 1.0e5 |
 | `cBot` | seabed normal damping base [Pa·s/m = N·s/m³], scaled like `kBot` (also over a point footprint); active only on contacting nodes and points moving downward | 1.0e4 |
 | `bodyIC` | `static`: free `Rigid6` bodies and free rods, with `Free`/`Connect` points, start at their static equilibrium; `deck`: they start at their deck pose (for example a free-decay test) | `static` |
-| `frictionMu` / `mu` | isotropic seabed friction coefficient: stick-slip springs on line nodes (held by the static solve too in a deck current, from the still-water laid shape, or toward the as-laid position with `staticsFriction asLaid`), regularised kinetic friction on rods and bodies; requires `WtrDpth` or `bathymetryFile`, and `dtM`/`TMax` in the standalone driver. Rejected on some routes (decks with `Connect`/`Free` points, `Point3` buoys or `FAILURE` rows, and body or rod decks off the default monolithic march); see the [OPTIONS reference](options.rst) | 0 |
+| `frictionMu` / `mu` | isotropic seabed friction coefficient: stick-slip springs on line nodes (held by the static solve too in a deck current, from the still-water laid shape, or toward the as-laid position with `staticsFriction asLaid`), regularised kinetic friction on rods and bodies; requires `WtrDpth` or `bathymetryFile`, and `dtM`/`TMax` in the standalone driver. Rejected on some routes (decks with `Connect`/`Free` points, `Point3` buoys or `FAILURE` rows, and body or rod decks off the default monolithic march; on a coupled `FAILURE` deck with finite-EI cables it acts on the cables alone); see the [OPTIONS reference](options.rst) | 0 |
 | `frictionMuAxial` / `frictionMuLateral` | anisotropic line friction: the coefficients along and across the local line axis (OrcaFlex axial/normal); an omitted one takes `frictionMu`; both positive or both zero; rods and bodies use the lateral one | `frictionMu` |
 | `staticsFriction` | statics seabed friction policy (OrcaFlex): `none` solves frictionless statics (in a deck current, friction from the still-water equilibrium); `asLaid` holds every grounded node toward its as-laid position (laid from the line's lower end, the anchor or the fairlead when that is lower, along `layAzimuth` at `asLaidTension`) with the regularised Coulomb law; rejected where the statics solve the lines without seabed friction (decks with bodies, rods or `Connect`/`Free` points, and a finite-EI line whose End B is not `Fixed`, as a line shared between two turbines) | `none` |
 | `layAzimuth`, `layAzimuth<ID>` | lay azimuth (deg, from +x toward +y) of every line, or of line `ID` | chord direction, from the lower end |
@@ -1684,7 +1712,7 @@ syntax form. The most frequently edited keywords are:
 | `dtM` | dynamic time step [s] | — |
 | `TMax` | dynamic end time [s]; an integer multiple of `dtM` | — |
 | `rhoInf` | generalised-α spectral radius | 0.4 |
-| `maxStrain` | plausibility bound on `EI = 0` element strain, checked after every committed dynamic step; a non-finite state or a larger strain stops the run with exit code 2. `0` disables it | 0.5 |
+| `maxStrain` | plausibility bound on the element strain of `EI = 0` lines and, on coupled and mixed decks, of finite-EI cables, checked after every committed dynamic step; a non-finite state or a larger strain stops the run with exit code 2. `0` disables it | 0.5 |
 | `RangeStart` / `range_start` | first output time [s] in the range graphs of the `LINES` `Outputs` flag `r`; earlier rows (a start-up transient) are left out. ≥ 0 and ≤ `TMax` (the host's in OpenFAST); needs a line with the `r` flag and, standalone, `TMax` | 0 |
 | `modified_newton` | `True`/`False`: reuse the tangent within a step on every dynamic solver the deck builds (the EI = 0 system and each coupled finite-EI cable): one effective-tangent factorization per step, contraction-checked with a refresh when the direction goes stale. Committed states meet the same Newton tolerance either way | `False` |
 | `cable_load_feedback` | coupled finite-EI cable reaction switch. `True` returns cable force and moment to the host. `False` marches the cable with the same moving boundary and host fluid field and keeps its output channels, but returns zero force and moment; use it for a one-way comparison, not as a physical model | `True` |

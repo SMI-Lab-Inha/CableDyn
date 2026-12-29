@@ -1740,6 +1740,8 @@ PROGRAM test_deck_driver
 
   ! --- (7) line FAILURE on a free Rigid6 body (the staggered body march) ---
   CALL check_rigid6_failure()
+  CALL check_failure_trigger_tension()
+  CALL check_failure_rope_end()
 
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
@@ -2291,6 +2293,105 @@ CONTAINS
     CLOSE (u)
     IF (ios == 0) READ (last, *, IOSTAT=ios) t, vals
   END SUBROUTINE read_last_row
+
+  FUNCTION hanging_failure_deck(type_row, failure_row, dtM, z_fair, length) RESULT(body)
+    !! One line from a driven fairlead (point 1) to a fixed end (point 2) on a coarse mesh, clear
+    !! of the seabed. Outputs: FairTen1, AnchTen1, x and z of both end nodes.
+    CHARACTER(*), INTENT(IN) :: type_row, failure_row, dtM, z_fair, length
+    CHARACTER(:), ALLOCATABLE :: body
+    CHARACTER(1) :: nl
+    nl = NEW_LINE('a')
+    body = 'line failure at either end'//nl//'--- LINE TYPES ---'//nl// &
+           'Name Diam Mass EA BA EI Cdn Cdt Can Cat'//nl//'(-) (m) (kg/m) (N) (-) (Nm2) (-) (-) (-) (-)'//nl// &
+           type_row//nl//'--- POINTS ---'//nl//'ID Type X Y Z'//nl//'(-) (-) (m) (m) (m)'//nl// &
+           '1 Coupled 0.0 0.0 '//z_fair//nl//'2 Fixed -400.0 0.0 -100.0'//nl// &
+           '--- LINES ---'//nl//'ID NodeA NodeB Outputs'//nl//'(-) (-) (-) (-)'//nl//'1 1 2 -'//nl// &
+           '--- SECTIONS ---'//nl//'LineID LineType Length NumSegs'//nl//'(-) (-) (m) (-)'//nl// &
+           '1 line '//length//' 20'//nl
+    IF (LEN_TRIM(failure_row) > 0) body = body//'--- FAILURE ---'//nl//'FailID Point Line(s) FailTime FailTen'// &
+                                          nl//'(-) (-) (-) (s) (N)'//nl//failure_row//nl
+    body = body//'--- OPTIONS ---'//nl//'9.80665 g'//nl//'1025.0 rhoW'//nl//'600.0 WtrDpth'//nl// &
+           dtM//' dtM'//nl//'3.0 TMax'//nl//'staggered bodyScheme'//nl// &
+           '--- OUTPUTS ---'//nl//'FairTen1 AnchTen1 L1N1px L1N1pz L1N21px L1N21pz'//nl//'--- need this line ---'
+  END FUNCTION hanging_failure_deck
+
+  SUBROUTINE check_failure_trigger_tension()
+    !! FailTen is compared with the FairTen/AnchTen channel of the listed line end, not with the
+    !! tension of its end segment. On a coarse mesh of slack heavy chain the two differ by some
+    !! per cent, the segment lower at the fairlead and higher at the lower end: a threshold 0.1 % below the
+    !! resting channel value fires at the first step, one 0.1 % above it never does.
+    CHARACTER(*), PARAMETER :: CHAIN = 'line 0.333 685.0 3.27e9 -1.0 0.0 1.2 0.2 1.0 0.0'
+    REAL(wp) :: rest(6), twin(6), v(6)
+    INTEGER :: es_l, ios, k, side
+    LOGICAL :: conv_l
+    CHARACTER(512) :: em_l
+    CHARACTER(40) :: row
+    CHARACTER(8) :: tag
+
+    CALL write_text_file('deck_failten_0.dat', hanging_failure_deck(CHAIN, '', '0.02', '-20.0', '425.0'))
+    CALL CD_Run_Deck_Driver('deck_failten_0.dat', 'deck_failten_0', conv_l, es_l, em_l)
+    CALL require(es_l == CD_DECKDRV_OK .AND. conv_l, 'FailTen twin converged: '//TRIM(em_l))
+    CALL read_first_row('deck_failten_0.out', rest, ios)
+    CALL require(ios == 0, 'read FailTen twin, first row')
+    CALL read_last_row('deck_failten_0.out', twin, ios)
+    CALL require(ios == 0, 'read FailTen twin, last row')
+    DO k = 1, 2        ! 1 the fairlead end (P1), 2 the lower end (P2)
+      DO side = -1, 1, 2
+        WRITE (row, '(A,I0,A,ES16.9)') '1 P', k, ' 1 0 ', rest(k)*(1.0_wp + 1.0e-3_wp*side)
+        WRITE (tag, '(I0,A)') k, MERGE('a', 'b', side < 0)
+        CALL write_text_file('deck_failten_'//TRIM(tag)//'.dat', &
+                             hanging_failure_deck(CHAIN, TRIM(row), '0.02', '-20.0', '425.0'))
+        CALL CD_Run_Deck_Driver('deck_failten_'//TRIM(tag)//'.dat', 'deck_failten_'//TRIM(tag), conv_l, es_l, em_l)
+        CALL require(es_l == CD_DECKDRV_OK .AND. conv_l, 'FailTen run '//TRIM(tag)//' converged: '//TRIM(em_l))
+        CALL read_last_row('deck_failten_'//TRIM(tag)//'.out', v, ios)
+        CALL require(ios == 0, 'read FailTen run '//TRIM(tag))
+        IF (side < 0) THEN
+          CALL require(v(k) < 0.5_wp*rest(k), 'FailTen just below the channel value fires, '//TRIM(tag))
+        ELSE
+          CALL require(ABS(v(k) - twin(k)) <= 1.0e-9_wp*rest(k), &
+                       'FailTen just above the channel value does not fire, '//TRIM(tag))
+        END IF
+      END DO
+    END DO
+  END SUBROUTINE check_failure_trigger_tension
+
+  SUBROUTINE check_failure_rope_end()
+    !! The released end of a taut viscoelastic or Syrope rope at an ordinary mooring step. Its
+    !! node weighs a few kN on an axial spring of some MN/m, so the end-node update needs the
+    !! rope's own stiffness implicitly; without it the run diverged within a few steps. The end
+    !! follows the run with a tenth of the step.
+    CHARACTER(120) :: types(2)
+    CHARACTER(6), PARAMETER :: NAME(2) = ['visco ', 'syrope'], STEP(2) = ['0.05  ', '0.005 ']
+    REAL(wp) :: v(6, 2)
+    INTEGER :: es_l, ios, k, i, p
+    LOGICAL :: conv_l
+    CHARACTER(512) :: em_l
+    CHARACTER(40) :: root
+    CHARACTER(1), PARAMETER :: PT(2) = ['1', '2']
+
+    CALL write_syrope_files('failrope_settings.dat', 'failrope_owc.dat')
+    ! an exponential working curve, admissible at the resting tension of this rig
+    CALL write_text_file('failrope_settings.dat', 'failrope_owc.dat OWC'//NEW_LINE('a')//'EXP WCType'//NEW_LINE('a')// &
+                         '0.20 k1'//NEW_LINE('a')//'1.50 k2')
+    types(1) = 'line 0.1438 22.42 1.424e8|2.50e8 4.0e9|1.1e7 0.0 1.2 0.2 1.0 0.0'
+    types(2) = 'line 0.1438 22.42 "SYROPE:failrope_settings.dat|1.53e8|23.12" 5.0e10|1.0e5 0.0 1.2 0.2 1.0 0.0'
+    DO k = 1, 2
+      DO p = 1, 2
+        DO i = 1, 2
+          root = 'deck_fail_'//TRIM(NAME(k))//PT(p)//MERGE('a', 'b', i == 1)
+          CALL write_text_file(TRIM(root)//'.dat', &
+                               hanging_failure_deck(TRIM(types(k)), '1 P'//PT(p)//' 1 0.5 0', TRIM(STEP(i)), &
+                                                    '-14.0', '404.0'))
+          CALL CD_Run_Deck_Driver(TRIM(root)//'.dat', TRIM(root), conv_l, es_l, em_l)
+          CALL require(es_l == CD_DECKDRV_OK .AND. conv_l, 'broken rope '//TRIM(root)//' completes: '//TRIM(em_l))
+          CALL read_last_row(TRIM(root)//'.out', v(:, i), ios)
+          CALL require(ios == 0, 'read '//TRIM(root))
+        END DO
+        CALL require(NORM2(v(3:6, 1) - v(3:6, 2)) < 1.0_wp, 'broken rope end at 3 s, dtM 0.05 against 0.005: '// &
+                     TRIM(NAME(k))//PT(p))
+      END DO
+    END DO
+  END SUBROUTINE check_failure_rope_end
 
   SUBROUTINE check_rigid6_failure()
     !! Line FAILURE on a free Rigid6 body. (a) A row that never fires leaves the staggered march

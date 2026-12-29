@@ -284,6 +284,8 @@ MODULE CableDyn_Model
     REAL(wp), ALLOCATABLE :: load_jq_work(:, :)
     REAL(wp), ALLOCATABLE :: load_jv_work(:, :)
     LOGICAL :: has_seabed = .FALSE.
+    ! first and last node left loose by a line failure (set by the owning system)
+    LOGICAL :: loose_end(2) = .FALSE.
     LOGICAL :: has_bathymetry = .FALSE.
     REAL(wp) :: seabed_z_floor = CD_ZERO
     TYPE(CD_BathymetryType) :: bathymetry
@@ -6503,7 +6505,7 @@ CONTAINS
     tangent = model%dynamic_workspace%end_k
   END SUBROUTINE CD_Get_Model_EndQuery
 
-  SUBROUTINE CD_Get_Model_EndNodeTangent(model, coupled_slot, k_block, c_block, ErrStat, ErrMsg, kv_neighbour)
+  SUBROUTINE CD_Get_Model_EndNodeTangent(model, coupled_slot, k_block, c_block, ErrStat, ErrMsg, kv_neighbour, dt)
     !! The coupled end node's OWN 3x3 stiffness and damping blocks at the current
     !! model%q/v, summed over the elements attached to that node:
     !!   k_block = sum (EA_dyn/l0) t t^T + (max(T, 0)/l) (I - t t^T)   (elastic tangent),
@@ -6515,9 +6517,13 @@ CONTAINS
     !! load, so the blocks only shape the implicit correction. The end node's own seabed
     !! contact is added: the normal penalty tangent to k_block and, while the node moves
     !! down, the normal damping to c_block, so a free line end resting on a stiff seabed
-    !! is not limited by the explicit contact frequency. Viscoelastic, Syrope, drag and
-    !! seabed friction contributions are not included (they stay in the reaction at the
-    !! step-start state). coupled_slot follows CD_Get_Model_EndNodeMassDiag.
+    !! is not limited by the explicit contact frequency. Drag and seabed friction
+    !! contributions are not included (they stay in the reaction at the step-start state).
+    !! coupled_slot follows CD_Get_Model_EndNodeMassDiag.
+    !! A viscoelastic or Syrope element (its EA_dyn and BA_dyn are zero here) takes dT/dl and
+    !! dT/d(l_dot) of its own element law, with the slow state eliminated over a step of dt
+    !! (optional; absent or 0: the slow state held). Without them the end node of a stiff rope
+    !! would be integrated explicitly and diverge at any usual step.
     !! kv_neighbour (optional) is sum K_e v_o over the same elements, v_o the velocity of each
     !! element's other node at model%v: the cross-block (-K_e) coupling that carries the
     !! neighbours along with the end node, so an implicit end-node update springs against the
@@ -6528,12 +6534,17 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     REAL(wp), INTENT(OUT), OPTIONAL :: kv_neighbour(3)
+    REAL(wp), INTENT(IN), OPTIONAL :: dt
     INTEGER :: e, node, d0, idx(6), i
+    REAL(wp) :: v2(6), damping, dt_step
+    LOGICAL :: rope
     REAL(wp) :: q2(6), chord(3), ell, tang(3), tt(3, 3), strain, material, tension, ke(3, 3), v_other(3)
     REAL(wp) :: z_floor, dfdx, dfdy, gap, fvec(3), jac3(3, 3), damp_force, damp_dgap, damp_dvz, curv_end(3)
     k_block = CD_ZERO
     c_block = CD_ZERO
     IF (PRESENT(kv_neighbour)) kv_neighbour = CD_ZERO
+    dt_step = CD_ZERO
+    IF (PRESENT(dt)) dt_step = dt
     ErrStat = CD_MODEL_OK
     ErrMsg = ''
     IF (.NOT. model%initialized) THEN
@@ -6576,6 +6587,13 @@ CONTAINS
       material = model%ea_dyn(e)/model%l0(e)
       tension = model%ea_dyn(e)*strain
       IF (model%tension_only .AND. strain < CD_ZERO) material = CD_ZERO
+      CALL end_element_law(rope)
+      IF (ErrStat /= CD_MODEL_OK) THEN
+        k_block = CD_ZERO
+        c_block = CD_ZERO
+        IF (PRESENT(kv_neighbour)) kv_neighbour = CD_ZERO
+        RETURN
+      END IF
       ke = material*tt + (MAX(tension, CD_ZERO)/ell)*(identity3() - tt)
       k_block = k_block + ke
       IF (PRESENT(kv_neighbour)) THEN
@@ -6586,7 +6604,11 @@ CONTAINS
         END IF
         kv_neighbour = kv_neighbour + MATMUL(ke, v_other)
       END IF
-      IF (model%has_damping) c_block = c_block + (MAX(model%ba_dyn(e), CD_ZERO)/model%l0(e))*tt
+      IF (rope) THEN
+        c_block = c_block + damping*tt
+      ELSE IF (model%has_damping) THEN
+        c_block = c_block + (MAX(model%ba_dyn(e), CD_ZERO)/model%l0(e))*tt
+      END IF
     END DO
     IF (model%has_seabed) THEN
       ! the end node's seabed contact (its neighbour is the fixed seabed, so no kv term)
@@ -6648,6 +6670,37 @@ CONTAINS
       IF (PRESENT(kv_neighbour)) kv_neighbour = CD_ZERO
     END IF
   CONTAINS
+    SUBROUTINE end_element_law(is_rope)
+      !! material, tension and damping of a viscoelastic or Syrope element e from its own law;
+      !! a plain element (is_rope false) keeps the values the caller set.
+      LOGICAL, INTENT(OUT) :: is_rope
+      REAL(wp) :: f6(6), jq(6, 6), jv(6, 6), ea_d_eff, ea_1_eff, t_mean, dslow
+      INTEGER :: es
+      CHARACTER(1024) :: em
+      is_rope = .FALSE.
+      IF (model%has_viscoelastic) is_rope = model%ve_mode(e) /= 0
+      IF (is_rope) THEN
+        v2 = model%v(idx)
+        CALL model_viscoelastic_coeffs(model, e, ea_d_eff, ea_1_eff, es, em)
+        IF (es == CD_MODEL_OK) &
+          CALL CD_Viscoelastic_Element_Load(q2(1:3), q2(4:6), v2(1:3), v2(4:6), model%l0(e), ea_d_eff, ea_1_eff, &
+                                            model%ve_ba(e), model%ve_ba_d(e), model%ve_dl_1(e), dt_step, &
+                                            f6, jq, jv, es, em)
+      ELSE
+        IF (model%has_syrope) is_rope = model%syrope_is(e)
+        IF (.NOT. is_rope) RETURN
+        v2 = model%v(idx)
+        CALL model_syrope_element(model, e, q2, v2, f6, jq, jv, t_mean, dslow, es, em, dt=dt_step)
+      END IF
+      IF (es /= CD_MODEL_OK) THEN
+        CALL fail(ErrStat, ErrMsg, 'end-node tangent: '//TRIM(em))
+        RETURN
+      END IF
+      tension = DOT_PRODUCT(f6(1:3), tang)
+      material = MAX(DOT_PRODUCT(tang, MATMUL(jq(1:3, 1:3), tang)), CD_ZERO)
+      damping = MAX(DOT_PRODUCT(tang, MATMUL(jv(1:3, 1:3), tang)), CD_ZERO)
+    END SUBROUTINE end_element_law
+
     PURE FUNCTION identity3() RESULT(eye)
       REAL(wp) :: eye(3, 3)
       INTEGER :: j
@@ -6668,6 +6721,9 @@ CONTAINS
     !! tension; it equals the coupled load of the node (CD_Calc_Model_CoupledLoads) less the
     !! end node's structural and added-mass inertia. At rest it is the static initializer's
     !! end force. Its norm is the FairTen/AnchTen channel value.
+    !! An end left loose by a line failure (loose_end) is held by nothing, so its force is zero.
+    !! The sum at its node is then the node's own inertia with opposite sign: not a tension, and
+    !! dominated by the contact damping of half an element when the end lands on the seabed.
     TYPE(CD_ModelType), INTENT(IN) :: model
     REAL(wp), INTENT(OUT) :: force_first(3), force_last(3)
     INTEGER, INTENT(OUT) :: ErrStat
@@ -6722,6 +6778,8 @@ CONTAINS
     END IF
     force_first = model%f_ext(1:3) + load(1:3) - fint_first
     force_last = model%f_ext(n - 2:n) + load(4:6) - fint_last
+    IF (model%loose_end(1)) force_first = CD_ZERO
+    IF (model%loose_end(2)) force_last = CD_ZERO
   END SUBROUTINE CD_Get_Model_EndForces
 
   SUBROUTINE CD_Get_Model_Tension(model, tension, ErrStat, ErrMsg)
@@ -8738,24 +8796,27 @@ CONTAINS
     END SELECT
   END SUBROUTINE model_viscoelastic_coeffs
 
-  SUBROUTINE model_syrope_element(model, e, q2, v2, force, jac_q, jac_v, t_mean, dslow, ErrStat, ErrMsg)
+  SUBROUTINE model_syrope_element(model, e, q2, v2, force, jac_q, jac_v, t_mean, dslow, ErrStat, ErrMsg, dt)
     !! One Syrope element's production MoorDyn force and position/velocity
     !! Jacobians. Regenerates the working curve from the committed running maximum,
     !! selects the branch by the evaluated slow strain vs the branch divider at
     !! that maximum, and calls the element load. Inside a step (ve_dt > 0) the
     !! slow strain is eliminated by the same backward-Euler solve the commit makes;
     !! outside (ve_dt = 0) the committed state is used as is. The slow strain is the committed
-    !! one at the element's present length (model_syrope_slow).
+    !! one at the element's present length (model_syrope_slow). dt (optional) replaces ve_dt.
     TYPE(CD_ModelType), INTENT(IN) :: model
     INTEGER, INTENT(IN) :: e
     REAL(wp), INTENT(IN) :: q2(6), v2(6)
+    REAL(wp), INTENT(IN), OPTIONAL :: dt
     REAL(wp), INTENT(OUT) :: force(6), jac_q(6, 6), jac_v(6, 6), t_mean, dslow
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
-    REAL(wp) :: ws(CD_SYROPE_NWC), wt(CD_SYROPE_NWC), wsl(CD_SYROPE_NWC), slow_at, slow
+    REAL(wp) :: ws(CD_SYROPE_NWC), wt(CD_SYROPE_NWC), wsl(CD_SYROPE_NWC), slow_at, slow, dt_step
     LOGICAL :: on_wc
     INTEGER :: es
     CHARACTER(200) :: em
+    dt_step = model%ve_dt
+    IF (PRESENT(dt)) dt_step = dt
     force = CD_ZERO
     jac_q = CD_ZERO
     jac_v = CD_ZERO
@@ -8771,7 +8832,7 @@ CONTAINS
     on_wc = slow < slow_at
     CALL CD_Syrope_Element_Load(q2(1:3), q2(4:6), v2(1:3), v2(4:6), model%l0(e), model%syrope_type(e), &
                                 ws, wt, wsl, on_wc, slow, model%tension_only, &
-                                force, jac_q, t_mean, dslow, es, em, jac_v=jac_v, dt=model%ve_dt, &
+                                force, jac_q, t_mean, dslow, es, em, jac_v=jac_v, dt=dt_step, &
                                 divider=slow_at)
     IF (es /= CD_SYROPE_OK) THEN
       CALL fail(ErrStat, ErrMsg, TRIM(em)); RETURN

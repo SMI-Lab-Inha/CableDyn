@@ -127,8 +127,8 @@ Keyword map
        elevation record keeps its components up to ``WvHiCOff`` (default 0.5 Hz); give
        ``none WvHiCOff`` to keep all of them, as MoorDyn-F does
    * - ``FAILURE``, ``CONTROL`` sections
-     - ``FAILURE`` on ``EI = 0`` decks, standalone and in OpenFAST (a deck with a finite-EI
-       cable rejects it); ``CONTROL`` on ``EI = 0`` lines and finite-EI cables in OpenFAST, not
+     - ``FAILURE`` on ``EI = 0`` lines, standalone and in OpenFAST (there also on a deck with
+       finite-EI cables, which cannot break themselves); ``CONTROL`` on ``EI = 0`` lines and finite-EI cables in OpenFAST, not
        in FAST.Farm (the standalone driver rejects it). The command changes the segment at the
        line's host-driven end, or at the ``NodeB`` written in the deck when both or neither ends
        are host-driven; a stock-order deck is controlled where MoorDyn-F controls it. A

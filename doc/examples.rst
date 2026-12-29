@@ -470,6 +470,8 @@ formerly NREL).
        ``openfast/CableDyn_UMaine_line_failure.dat``
      - the ``CompMooring = 5`` model with a ``FAILURE`` row: line 1 breaks at its fairlead at
        t = 100 s of a 400 s run (accidental limit state)
+   * - ``openfast/CableDyn_UMaine_line_failure_cable.dat``
+     - the same line failure beside a finite-EI lazy-wave power cable
    * - ``openfast/README.md``
      - file roles and where to obtain the turbine sub-models
    * - ``iea15mw_umaine_mixed_cabledyn.dat``

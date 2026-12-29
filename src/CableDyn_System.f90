@@ -168,6 +168,8 @@ MODULE CableDyn_System
     INTEGER :: line_index = 0
     INTEGER :: line_end = 0
     INTEGER :: point_id = 0
+    ! a line failure left this end alone on its massless reserve point: nothing holds it
+    LOGICAL :: loose = .FALSE.
   END TYPE CD_LineEndpointBinding
 
   TYPE :: CD_SystemType
@@ -2118,7 +2120,7 @@ CONTAINS
         ! cross terms (m/6, added-mass and stiffness coupling to the first interior node)
         ! stay at the step-start state inside L; the dissipative implicit-Euler point
         ! kinematics keep that one-step lag from exciting the stiff end-segment mode.
-        CALL point_line_end_blocks(system, p, ma_blk, k_blk, c_blk, kv_nbr, es, em)
+        CALL point_line_end_blocks(system, p, dt, ma_blk, k_blk, c_blk, kv_nbr, es, em)
         IF (es /= CD_SYSTEM_OK) THEN
           CALL restore_failed_dynamic_points(system, system%point_rollback, es, em, ErrStat, ErrMsg)
           RETURN
@@ -2184,13 +2186,14 @@ CONTAINS
     IF (ErrStat /= CD_SYSTEM_OK) system%points = system%point_rollback
   END SUBROUTINE CD_Step_System_DynamicPoints
 
-  SUBROUTINE point_line_end_blocks(system, point_index, ma_block, k_block, c_block, kv_neighbour, ErrStat, ErrMsg)
+  SUBROUTINE point_line_end_blocks(system, point_index, dt, ma_block, k_block, c_block, kv_neighbour, ErrStat, ErrMsg)
     !! Sum the attached end nodes' Morison added-mass self blocks over every line end
     !! bound to one point, together with the end-element stiffness and axial-damping
     !! self blocks and the stiffness-weighted neighbour velocity sum K_e v_o, at the
-    !! lines' current configuration.
+    !! lines' current configuration, for a step of dt.
     TYPE(CD_SystemType), INTENT(IN) :: system
     INTEGER, INTENT(IN) :: point_index
+    REAL(wp), INTENT(IN) :: dt
     REAL(wp), INTENT(OUT) :: ma_block(3, 3), k_block(3, 3), c_block(3, 3), kv_neighbour(3)
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
@@ -2209,7 +2212,7 @@ CONTAINS
       CALL CD_Get_Model_EndNodeAddedMass(system%lines(system%bindings(k)%line_index), &
                                          system%bindings(k)%line_end, blk, es, em)
       IF (es == CD_MODEL_OK) CALL CD_Get_Model_EndNodeTangent(system%lines(system%bindings(k)%line_index), &
-                                                              system%bindings(k)%line_end, kb, cb, es, em, kv)
+                                                              system%bindings(k)%line_end, kb, cb, es, em, kv, dt)
       IF (es /= CD_MODEL_OK) THEN
         CALL fail(ErrStat, ErrMsg, 'end-node implicit blocks failed: '//TRIM(em))
         ma_block = CD_ZERO
@@ -2384,6 +2387,19 @@ CONTAINS
     END DO
   END SUBROUTINE recompute_point_line_mass_diag
 
+  PURE SUBROUTINE mark_loose_ends(system)
+    !! Tell each line which of its ends a line failure left loose (its end force is then zero:
+    !! CD_Get_Model_EndForces). The bindings carry the state, so a rewind or a replayed failure
+    !! brings it back.
+    TYPE(CD_SystemType), INTENT(INOUT) :: system
+    INTEGER :: k
+    DO k = 1, SIZE(system%bindings)
+      ASSOCIATE (b => system%bindings(k))
+        system%lines(b%line_index)%loose_end(b%line_end) = b%loose
+      END ASSOCIATE
+    END DO
+  END SUBROUTINE mark_loose_ends
+
   SUBROUTINE CD_Detach_System_LineEnds(system, fail_point_id, line_indices, reserve_point_id, ErrStat, ErrMsg)
     !! Line-failure detach (the MoorDyn DetachLines semantics on the reserve-point
     !! pre-allocation): move the listed lines' ends bound to fail_point_id onto the
@@ -2462,6 +2478,12 @@ CONTAINS
       CALL fail(ErrStat, ErrMsg, 'no listed line end is bound to the failing point')
       RETURN
     END IF
+    ! Ends that break off together stay joined at the reserve point and may pull on each other;
+    ! an end that breaks off alone is loose.
+    DO k = 1, SIZE(system%bindings)
+      IF (system%bindings(k)%point_id == reserve_point_id) system%bindings(k)%loose = nmoved == 1
+    END DO
+    CALL mark_loose_ends(system)
 
     ! Activate the reserve at the failing point's committed kinematics (the MoorDyn
     ! DetachLines convention: the freed end starts exactly where it was).
@@ -3751,7 +3773,10 @@ CONTAINS
     IF (ALLOCATED(system%snap_points)) system%points = system%snap_points
     ! Roll the detach topology back with the states: a failure fired after the
     ! snapshot un-fires (its row will re-trigger on the re-advance).
-    IF (ALLOCATED(system%snap_bindings)) system%bindings = system%snap_bindings
+    IF (ALLOCATED(system%snap_bindings)) THEN
+      system%bindings = system%snap_bindings
+      CALL mark_loose_ends(system)
+    END IF
     IF (ALLOCATED(system%snap_map)) system%coupled_dof_map = system%snap_map
     ! Roll the LENGTH-derived state back too (active line control): restore l0 and
     ! l0_dot, rebuild the mass and any recompute-capable seabed coefficients from

@@ -580,7 +580,10 @@ without an auxiliary process:
   connections. Gravity, water density, depth, and ``TMax`` are host-owned and must agree across
   turbines, otherwise initialisation fails.
 * **Line failures** detach a line end on a time or tension trigger and replay correctly after a
-  restart. Verify the trigger and the post-failure topology in a dedicated case first.
+  restart. Verify the trigger and the post-failure topology in a dedicated case first. ``EI = 0``
+  lines can break on a deck that also holds finite-EI cables; the cables themselves cannot, and
+  carry any tension the drifting platform gives them. The ``EI = 0`` lines of such a deck run
+  without seabed friction (:doc:`driver_format`, FAILURE).
 * **Active tensioning** maps ServoDyn ``CableDeltaL``/``CableDeltaLdot`` control onto the
   fairlead-side segment of ``EI = 0`` lines and finite-EI cables, the segment at the line's end
   on a host-driven point, or at the ``NodeB`` written in the deck when both or neither ends are
@@ -706,7 +709,7 @@ start at ``t = 0``.
 
 Initialisation fails with a named message for Free and Connect points, Point3 buoys, Rigid6 bodies
 and rods, a line with VIV (``Cl > 0``: it oscillates about a lock-in cycle, not an equilibrium), a
-``CONTROL`` section, a cable with a ``Rigid`` end connection, and FAST.Farm. Their states are not
+``CONTROL`` or ``FAILURE`` section, a cable with a ``Rigid`` end connection, and FAST.Farm. Their states are not
 linearisation states. Time-domain runs support all of them.
 
 Performance

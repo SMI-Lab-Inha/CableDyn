@@ -34,7 +34,8 @@ PROGRAM test_openfast_aggregate
                                          CD_AGG_SOLVEFAIL, &
                                          CD_AGG_NumChannels, CD_AGG_ChannelHeader, CD_AGG_EvalChannel, &
                                          CD_AGG_WriteStaticProfile, CD_AGG_GetInitMetadata, CD_AGG_GetInitLine, &
-                                         CD_AGG_NFailures, CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags, &
+                                         CD_AGG_NFailures, CD_AGG_NFired, &
+                                         CD_AGG_Get_Failure_Flags, CD_AGG_Set_Failure_Flags, &
                                          CD_AGG_NCtrlChans, CD_AGG_Apply_LineControl, &
                                          CD_AGG_Refresh_PointMesh, CD_AGG_HasRigid6, CD_AGG_HasRod, &
                                          CD_AGG_Rigid6_MirrorSize, CD_AGG_Get_Rigid6_States, &
@@ -42,7 +43,7 @@ PROGRAM test_openfast_aggregate
                                          CD_AGG_Get_Rod_States, CD_AGG_Set_Rod_States, &
                                          CD_AGG_Range_Sample, CD_AGG_Range_Write, CD_AGG_Range_Discard, &
                                          CD_AGG_Range_Graphs, CD_AGG_Range_MirrorSize, CD_AGG_Range_Get_State, &
-                                         CD_AGG_Range_Set_State
+                                         CD_AGG_Range_Set_State, CD_AGG_EvalChannels
   USE CableDyn_RangeOutput, ONLY: CD_RQ_TENSION, CD_RQ_CURVATURE, CD_RQ_BEND, CD_RQ_DECLINATION
   USE CableDyn_OpenFAST_FMF, ONLY: CD_FMF_ModuleType, CD_FMF_Init_From_Deck, CD_FMF_NMovingPoints, &
                                    CD_FMF_GetMovingPointMesh, CD_FMF_Step_Moving, CD_FMF_CalcOutput, &
@@ -174,6 +175,7 @@ PROGRAM test_openfast_aggregate
   CALL case_farm_free_clump()
   CALL case_farm_shared_anchor()
   CALL case_aggregate_failures()
+  CALL case_failures_with_cable()
   CALL case_aggregate_line_control()
   CALL case_aggregate_cable_control()
   CALL case_restart_cable_control()
@@ -3531,10 +3533,12 @@ CONTAINS
     CALL require(es == CD_AGG_OK, 'aggfail: firing step: '//TRIM(em))
     CALL CD_AGG_Get_Failure_Flags(aggf, flg, es, em)
     CALL require(es == CD_AGG_OK .AND. flg(1), 'aggfail: fired at its committed time')
+    CALL require(CD_AGG_NFired(aggf) == 1 .AND. CD_AGG_NFired(agg) == 0, 'aggfail: count of fired rows')
     CALL CD_AGG_Restore(aggf, es, em)
     CALL require(es == CD_AGG_OK, 'aggfail: restore: '//TRIM(em))
     CALL CD_AGG_Get_Failure_Flags(aggf, flg, es, em)
     CALL require(es == CD_AGG_OK .AND. .NOT. flg(1), 'aggfail: rewind un-fires the row')
+    CALL require(CD_AGG_NFired(aggf) == 0, 'aggfail: the rewind takes the count back')
     CALL CD_AGG_Step_Moving(aggf, DT, q0, v0, a0, cv, st, ni, es, em, t_committed=2.0_wp*DT)
     CALL require(es == CD_AGG_OK, 'aggfail: re-advance: '//TRIM(em))
     CALL CD_AGG_Get_Failure_Flags(aggf, flg, es, em)
@@ -3583,6 +3587,212 @@ CONTAINS
     CALL CD_AGG_End(aggf, es, em)
     CALL CD_AGG_End(aggr, es, em)
   END SUBROUTINE case_aggregate_failures
+
+  SUBROUTINE overlay_failure_state(src, dst)
+    !! Overlay dst, fresh from the same deck, with the state of src as the OpenFAST shell reloads a
+    !! checkpoint: failure flags, point store, coupled motion, line interiors, cables, mesh.
+    TYPE(CD_AGG_ModuleType), INTENT(INOUT) :: src, dst
+    REAL(wp), ALLOCATABLE :: q(:), qd(:), qdd(:), pst(:), buf(:)
+    LOGICAL, ALLOCATABLE :: flags(:)
+    INTEGER :: es, n, il
+    CHARACTER(512) :: em
+
+    ALLOCATE (flags(CD_AGG_NFailures(src)))
+    CALL CD_AGG_Get_Failure_Flags(src, flags, es, em)
+    CALL CD_AGG_Set_Failure_Flags(dst, flags, es, em)
+    CALL require(es == CD_AGG_OK, 'overlay: flag replay: '//TRIM(em))
+    ALLOCATE (pst(9*CD_System_NDynamicPoints(src%sys%fast%system)))
+    CALL CD_Get_System_DynamicPoint_States(src%sys%fast%system, pst, es, em)
+    CALL CD_Set_System_DynamicPoint_States(dst%sys%fast%system, pst, es, em)
+    CALL require(es == CD_SYSTEM_OK, 'overlay: point store: '//TRIM(em))
+    n = CD_System_NSystemCoupledDOF(src%sys%fast%system)
+    ALLOCATE (q(n), qd(n), qdd(n))
+    CALL CD_Get_System_CoupledMotion(src%sys%fast%system, q, qd, qdd, es, em)
+    CALL CD_Update_System_CoupledMotion(dst%sys%fast%system, q, qd, qdd, es, em)
+    CALL require(es == CD_SYSTEM_OK, 'overlay: coupled motion: '//TRIM(em))
+    DO il = 1, CD_System_NLines(src%sys%fast%system, es, em)
+      n = CD_System_Line_NDOF(src%sys%fast%system, il, es, em)
+      DEALLOCATE (q, qd, qdd)
+      ALLOCATE (q(n), qd(n), qdd(n))
+      CALL CD_Get_System_Line_State(src%sys%fast%system, il, q, qd, qdd, es, em)
+      CALL CD_Update_System_Line_Interior_State(dst%sys%fast%system, il, q(4:n - 3), qd(4:n - 3), es, em, &
+                                                a_interior=qdd(4:n - 3))
+      CALL require(es == CD_SYSTEM_OK, 'overlay: interiors: '//TRIM(em))
+    END DO
+    DO il = 1, SIZE(src%cables)
+      ALLOCATE (buf(CD_HFMF_MirrorSize(src%cables(il))))
+      CALL CD_HFMF_PackMirror(src%cables(il), buf, es, em)
+      CALL CD_HFMF_UnpackMirror(dst%cables(il), buf, src%cables(il)%line%t, es, em)
+      CALL require(es == CD_HFMF_OK, 'overlay: cable mirror: '//TRIM(em))
+      DEALLOCATE (buf)
+    END DO
+    CALL CD_AGG_Refresh_PointMesh(dst, es, em)
+    CALL require(es == CD_AGG_OK, 'overlay: mesh refresh: '//TRIM(em))
+  END SUBROUTINE overlay_failure_state
+
+  SUBROUTINE case_failures_with_cable()
+    !! Line failures of EI = 0 chains beside a finite-EI cable (chains 7 and 12 share fairlead
+    !! point 1, chain 20 has its own, cable 9; the line ids have gaps). (a) A row that lists the
+    !! cable is refused by name, frictionMu stays refused without a cable. (b) The chains of a
+    !! FAILURE deck with frictionMu carry none and a note says so; the cable keeps it. (c) With
+    !! the cable last, first or between the chains the same line breaks, and under a prescribed
+    !! motion the chains move bit for bit as in the deck without the cable, the cable as in the
+    !! deck without the failure. (d) The other chain on the shared fairlead stays attached.
+    !! (e) A rewind across the break un-fires the row and the re-advance repeats it. (f) A fresh
+    !! instance overlaid with the state before or after the break continues the run.
+    TYPE(CD_AGG_ModuleType) :: ref, agg(3), chn, frc, rst
+    REAL(wp), PARAMETER :: DT = 0.05_wp
+    CHARACTER(6), PARAMETER :: PLACE(3) = ['last  ', 'first ', 'middle']
+    INTEGER, PARAMETER :: NFIRE = 6, NEND = 40
+    CHARACTER(*), PARAMETER :: ROW = '1 P1 7 0.27 0.0'
+    REAL(wp) :: r0(3, 3), vel(3, 3), acc(3, 3), tgt(3, 3), p3(3, 3), v3(3, 3), a3(3, 3), ld(3, 3), ldr(3, 3)
+    REAL(wp) :: c0(3, 2), cv2(3, 2), ca2(3, 2), ct(3, 2), cl(3, 2), vref(4), v(4), vc(3), v_keep(4), before(4)
+    REAL(wp) :: w, twin_diff
+    INTEGER :: es, ni, s, k, nd
+    LOGICAL :: cv, st, flg(1)
+    CHARACTER(512) :: em
+
+    ! (a) scope
+    CALL write_fail_cable_deck('agg_fcab_cable.dat', 'last', failure_row='1 P30 9 1.0 0.0')
+    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_cable.dat', DT, es, em)
+    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'FAILURE 1 lists line 9') > 0 .AND. &
+                 INDEX(em, 'finite-EI cable') > 0, 'failcable: a row on the cable is refused by name: '//TRIM(em))
+    CALL write_fail_cable_deck('agg_fcab_chainfric.dat', 'none', failure_row=ROW, extra_option='0.35 frictionMu')
+    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_chainfric.dat', DT, es, em)
+    CALL require(es /= CD_AGG_OK .AND. INDEX(em, 'friction') > 0, &
+                 'failcable: friction on a chain-only FAILURE deck stays refused: '//TRIM(em))
+
+    ! (b) seabed friction beside a cable
+    CALL write_fail_cable_deck('agg_fcab_fric.dat', 'middle', failure_row=ROW, extra_option='0.35 frictionMu')
+    CALL CD_AGG_Init_From_Deck(frc, 'agg_fcab_fric.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'failcable: friction init: '//TRIM(em))
+    IF (es /= CD_AGG_OK) RETURN
+    CALL require(CD_HFMF_FrictionMirrorSize(frc%cables(1)) > 0, 'failcable: the cable keeps frictionMu')
+    DO k = 1, 3
+      CALL require(.NOT. CD_System_Line_Has_Friction(frc%sys%fast%system, k), 'failcable: the chains carry none')
+    END DO
+    CALL require(INDEX(frc%init_lines(1)%note, 'run without seabed friction') > 0, &
+                 'failcable: the note on the friction: '//TRIM(frc%init_lines(1)%note))
+    CALL CD_AGG_End(frc, es, em)
+
+    ! (c) reference decks: chains alone with the failure, and all lines without it
+    CALL write_fail_cable_deck('agg_fcab_intact.dat', 'last')
+    CALL write_fail_cable_deck('agg_fcab_chains.dat', 'none', failure_row=ROW)
+    CALL CD_AGG_Init_From_Deck(ref, 'agg_fcab_intact.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'failcable: intact init: '//TRIM(em))
+    IF (es /= CD_AGG_OK) RETURN
+    CALL CD_AGG_Init_From_Deck(chn, 'agg_fcab_chains.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'failcable: chains init: '//TRIM(em))
+    IF (es /= CD_AGG_OK) RETURN
+    DO k = 1, 3
+      CALL write_fail_cable_deck('agg_fcab_'//TRIM(PLACE(k))//'.dat', TRIM(PLACE(k)), failure_row=ROW)
+      CALL CD_AGG_Init_From_Deck(agg(k), 'agg_fcab_'//TRIM(PLACE(k))//'.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'failcable: init, cable '//TRIM(PLACE(k))//': '//TRIM(em))
+      IF (es /= CD_AGG_OK) RETURN
+    END DO
+    CALL CD_AGG_GetMovingPointMesh(ref, r0, vel, acc, ldr, es, em)
+    CALL CD_AGG_GetMovingPointMesh(chn, c0, cv2, ca2, cl, es, em)
+    before = 0.0_wp
+    twin_diff = 0.0_wp
+    DO s = 1, NEND
+      tgt = r0
+      vel = 0.0_wp
+      acc = 0.0_wp
+      w = 2.0_wp*PI/8.0_wp
+      tgt(1, :) = r0(1, :) + 0.5_wp*(1.0_wp - COS(w*REAL(s, wp)*DT))
+      vel(1, :) = 0.5_wp*w*SIN(w*REAL(s, wp)*DT)
+      acc(1, :) = 0.5_wp*w*w*COS(w*REAL(s, wp)*DT)
+      CALL CD_AGG_Step_Moving(ref, DT, tgt, vel, acc, cv, st, ni, es, em)
+      CALL require(es == CD_AGG_OK .AND. cv, 'failcable: intact step: '//TRIM(em))
+      ct = tgt(:, 1:2)
+      cv2 = vel(:, 1:2)
+      ca2 = acc(:, 1:2)
+      CALL CD_AGG_Step_Moving(chn, DT, ct, cv2, ca2, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+      CALL require(es == CD_AGG_OK .AND. cv, 'failcable: chains step: '//TRIM(em))
+      CALL CD_AGG_EvalChannels(ref, vref, nd, es, em)
+      CALL CD_AGG_EvalChannels(chn, vc, nd, es, em)
+      CALL CD_AGG_CalcOutput(ref, es, em)
+      CALL CD_AGG_GetMovingPointMesh(ref, p3, v3, a3, ldr, es, em)
+      DO k = 1, 3
+        ! (e) the first deck passes the break twice, as a correction iteration does
+        IF (k == 1 .AND. s == NFIRE) THEN
+          CALL CD_AGG_Snapshot(agg(1), es, em)
+          CALL CD_AGG_Step_Moving(agg(1), DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+          CALL CD_AGG_Get_Failure_Flags(agg(1), flg, es, em)
+          CALL require(flg(1), 'failcable: fired on the first pass')
+          CALL CD_AGG_EvalChannels(agg(1), v_keep, nd, es, em)
+          CALL CD_AGG_Restore(agg(1), es, em)
+          CALL require(es == CD_AGG_OK, 'failcable: rewind: '//TRIM(em))
+          CALL CD_AGG_Get_Failure_Flags(agg(1), flg, es, em)
+          CALL require(.NOT. flg(1), 'failcable: the rewind un-fires the row')
+          CALL require(v_keep(1) <= 0.0_wp, 'failcable: the loose end carries no force')
+          CALL CD_AGG_EvalChannels(agg(1), v, nd, es, em)
+          CALL require(nan_max_abs(v - before) <= 0.0_wp, 'failcable: the rewind restores the end force')
+        END IF
+        CALL CD_AGG_Step_Moving(agg(k), DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'failcable: step, cable '//TRIM(PLACE(k))//': '//TRIM(em))
+        IF (es /= CD_AGG_OK) RETURN
+        CALL CD_AGG_Get_Failure_Flags(agg(k), flg, es, em)
+        CALL require(flg(1) .EQV. s >= NFIRE, 'failcable: the row fires at its committed time')
+        CALL CD_AGG_EvalChannels(agg(k), v, nd, es, em)
+        CALL require(es == CD_AGG_OK .AND. nd == 4, 'failcable: channels: '//TRIM(em))
+        IF (k == 1 .AND. s == NFIRE) CALL require(nan_max_abs(v - v_keep) <= 0.0_wp, &
+                                                  'failcable: the re-advance repeats the break')
+        CALL require(nan_max_abs(v(1:3) - vc) <= 0.0_wp, &
+                     'failcable: the chains move as without the cable, cable '//TRIM(PLACE(k)))
+        CALL require(ABS(v(4) - vref(4)) <= 0.0_wp, &
+                     'failcable: the cable moves as without the failure, cable '//TRIM(PLACE(k)))
+        CALL CD_AGG_CalcOutput(agg(k), es, em)
+        CALL CD_AGG_GetMovingPointMesh(agg(k), p3, v3, a3, ld, es, em)
+        CALL require(nan_max_abs(ld(:, 3) - ldr(:, 3)) <= 0.0_wp, 'failcable: the cable load on the host')
+        IF (s < NFIRE) CALL require(nan_max_abs(ld - ldr) <= 0.0_wp, 'failcable: bit-identical before the break')
+        IF (k == 1 .AND. s == NFIRE - 1) before = v
+      END DO
+      ! (f) overlay a fresh instance just before the break and well after it
+      IF (s == NFIRE - 1 .OR. s == NEND - 10) THEN
+        CALL CD_AGG_End(rst, es, em)
+        CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_first.dat', DT, es, em)
+        CALL require(es == CD_AGG_OK, 'failcable: restart init: '//TRIM(em))
+        CALL overlay_failure_state(agg(2), rst)
+      ELSE IF (s >= NFIRE .AND. s < NFIRE + 5 .OR. s > NEND - 10) THEN
+        CALL CD_AGG_Step_Moving(rst, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=REAL(s, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'failcable: restarted step: '//TRIM(em))
+        CALL CD_AGG_Get_Failure_Flags(rst, flg, es, em)
+        CALL require(flg(1), 'failcable: the restarted row fires at its time')
+        CALL CD_AGG_EvalChannels(rst, v_keep, nd, es, em)
+        CALL CD_AGG_EvalChannels(agg(2), v, nd, es, em)
+        CALL require(nan_max_abs(v - v_keep) <= 1.0e-9_wp*MAX(1.0_wp, nan_max_abs(v)), &
+                     'failcable: the restarted run continues the saved one')
+        twin_diff = MAX(twin_diff, nan_max_abs(v - v_keep))
+      END IF
+    END DO
+    ! (d) the broken chain has lost its fairlead tension, its neighbour keeps the shared point
+    CALL require(before(1) > 1.0e6_wp .AND. v(1) <= 0.0_wp, 'failcable: the broken chain is released')
+    CALL require(v(2) > 0.8_wp*before(2) .AND. ld(3, 1) < 0.0_wp, 'failcable: its neighbour stays attached')
+    WRITE (*, '(A,4ES12.4,A,4ES12.4)') '  failcable: FairTen7/12/20/9 before', before, ' end', v
+    WRITE (*, '(A,ES10.2)') '  failcable: largest channel difference after a restart [N]', twin_diff
+
+    CALL CD_AGG_End(ref, es, em)
+    CALL CD_AGG_End(chn, es, em)
+    CALL CD_AGG_End(rst, es, em)
+    DO k = 1, 3
+      CALL CD_AGG_End(agg(k), es, em)
+    END DO
+
+    ! (g) the plausibility guard reads the cable too, and names it
+    CALL write_fail_cable_deck('agg_fcab_guard.dat', 'first', failure_row=ROW)
+    CALL CD_AGG_Init_From_Deck(rst, 'agg_fcab_guard.dat', DT, es, em)
+    CALL require(es == CD_AGG_OK, 'failcable: guard init: '//TRIM(em))
+    rst%cables(1)%line%l0 = 0.5_wp*rst%cables(1)%line%l0
+    rst%max_strain = 0.05_wp
+    tgt = r0
+    vel = 0.0_wp
+    acc = 0.0_wp
+    CALL CD_AGG_Step_Moving(rst, DT, tgt, vel, acc, cv, st, ni, es, em, t_committed=DT)
+    CALL require(es /= CD_AGG_OK, 'failcable: a stretched cable stops the run: '//TRIM(em))
+    WRITE (*, '(2A)') '  failcable: ', TRIM(em)
+    CALL CD_AGG_End(rst, es, em)
+  END SUBROUTINE case_failures_with_cable
 
   SUBROUTINE case_aggregate_line_control()
     !! Active line control on the coupled aggregate: (a) a zero command is
@@ -3652,6 +3862,26 @@ CONTAINS
     CALL require(ten_after(ne2) < ten_before(ne2), 'aggctrl: payout drops the controlled segment tension')
     CALL CD_AGG_Step_Moving(aggc, DT, q0, v0, a0, cv, st, ni, es, em)
     CALL require(es == CD_AGG_OK .AND. cv, 'aggctrl: post-payout step converges: '//TRIM(em))
+
+    ! (b3) a controlled line that breaks: the commands before and after the break are accepted
+    BLOCK
+      TYPE(CD_AGG_ModuleType) :: aggb
+      INTEGER :: i
+      CALL write_agg_failure_deck('agg_ctrl_break.dat', failure_row='1 P1 1 0.012 0.0', control_row='1 1,2')
+      CALL CD_AGG_Init_From_Deck(aggb, 'agg_ctrl_break.dat', DT, es, em)
+      CALL require(es == CD_AGG_OK, 'aggctrl: init of a deck with CONTROL and FAILURE: '//TRIM(em))
+      DO i = 1, 8
+        CALL CD_AGG_Apply_LineControl(aggb, [0.001_wp*REAL(i, wp)], [0.2_wp], es, em)
+        CALL require(es == CD_AGG_OK, 'aggctrl: command on a line that breaks: '//TRIM(em))
+        CALL CD_AGG_Step_Moving(aggb, DT, q0, v0, a0, cv, st, ni, es, em, t_committed=REAL(i - 1, wp)*DT)
+        CALL require(es == CD_AGG_OK .AND. cv, 'aggctrl: step across the break: '//TRIM(em))
+      END DO
+      CALL require(CD_AGG_NFired(aggb) == 1, 'aggctrl: the controlled line broke')
+      ASSOCIATE (loose => aggb%sys%fast%system%lines(1)%loose_end)
+        CALL require(loose(1) .AND. .NOT. loose(2), 'aggctrl: the end at P1 alone is loose')
+      END ASSOCIATE
+      CALL CD_AGG_End(aggb, es, em)
+    END BLOCK
 
     ! (a2) IDEMPOTENCE: re-applying the same command is bit-inert (the apply is an
     ! absolute assignment over every derived quantity -- lengths, mass, f_ext,
@@ -4459,6 +4689,80 @@ CONTAINS
     WRITE (u, '(A)') '--- end ---'
     CLOSE (u)
   END SUBROUTINE write_agg_failure_deck
+
+  SUBROUTINE write_fail_cable_deck(path, place, failure_row, extra_option)
+    !! Three EI = 0 chains and a finite-EI cable on a 200 m seabed: chains 7 and 12 on fairlead
+    !! point 1, chain 20 on point 4, cable 9 between points 30 and 41. place writes the cable
+    !! 'last', 'first' or in the 'middle' of the LINES rows, 'none' leaves it and its points out.
+    CHARACTER(*), INTENT(IN) :: path, place
+    CHARACTER(*), INTENT(IN), OPTIONAL :: failure_row, extra_option
+    INTEGER :: u, ios
+
+    OPEN (NEWUNIT=u, FILE=path, STATUS='REPLACE', ACTION='WRITE', IOSTAT=ios)
+    CALL require(ios == 0, 'failcable: create deck '//path)
+    IF (ios /= 0) RETURN
+    WRITE (u, '(A)') 'Chains on a shared fairlead beside a finite-EI cable'
+    WRITE (u, '(A)') '--- LINE TYPES ---'
+    WRITE (u, '(A)') 'Name Diam Mass EA BA EI Cdn Cdt Can Cat'
+    WRITE (u, '(A)') '(-) (m) (kg/m) (N) (-) (Nm2) (-) (-) (-) (-)'
+    WRITE (u, '(A)') 'main 0.333 685.00 3.27e9 -1.0 0.0 2.0 0.4 0.82 0.27'
+    IF (place /= 'none') THEN
+      WRITE (u, '(A)') 'bare 0.16 36.70 4.69e8 0.0 1.99e4 1.2 0.1 1.0 0.0'
+      WRITE (u, '(A)') 'buoy 0.29 59.53 4.69e8 0.0 1.99e4 1.2 0.1 1.0 0.0'
+    END IF
+    WRITE (u, '(A)') '--- POINTS ---'
+    WRITE (u, '(A)') 'ID Type X Y Z'
+    WRITE (u, '(A)') '(-) (-) (m) (m) (m)'
+    WRITE (u, '(A)') '1 Coupled -58.0 0.0 -14.0'
+    WRITE (u, '(A)') '2 Fixed -832.0 95.0 -200.0'
+    WRITE (u, '(A)') '3 Fixed -832.0 -95.0 -200.0'
+    WRITE (u, '(A)') '4 Coupled 58.0 0.0 -14.0'
+    WRITE (u, '(A)') '5 Fixed 837.6 0.0 -200.0'
+    IF (place /= 'none') THEN
+      WRITE (u, '(A)') '30 Coupled 30.0 0.0 -20.0'
+      WRITE (u, '(A)') '41 Fixed 500.0 0.0 -200.0'
+    END IF
+    WRITE (u, '(A)') '--- LINES ---'
+    WRITE (u, '(A)') 'ID NodeA NodeB Outputs'
+    WRITE (u, '(A)') '(-) (-) (-) (-)'
+    IF (place == 'first') WRITE (u, '(A)') '9 30 41 -'
+    WRITE (u, '(A)') '7 1 2 -'
+    IF (place == 'middle') WRITE (u, '(A)') '9 30 41 -'
+    WRITE (u, '(A)') '12 1 3 -'
+    WRITE (u, '(A)') '20 4 5 -'
+    IF (place == 'last') WRITE (u, '(A)') '9 30 41 -'
+    WRITE (u, '(A)') '--- SECTIONS ---'
+    WRITE (u, '(A)') 'LineID LineType Length NumSegs'
+    WRITE (u, '(A)') '(-) (-) (m) (-)'
+    WRITE (u, '(A)') '7 main 850.0 25'
+    WRITE (u, '(A)') '12 main 850.0 25'
+    WRITE (u, '(A)') '20 main 850.0 25'
+    IF (place /= 'none') THEN
+      WRITE (u, '(A)') '9 bare 80.0 20'
+      WRITE (u, '(A)') '9 buoy 100.0 25'
+      WRITE (u, '(A)') '9 bare 420.0 42'
+    END IF
+    IF (PRESENT(failure_row)) THEN
+      WRITE (u, '(A)') '--- FAILURE ---'
+      WRITE (u, '(A)') 'FailID Point Lines FailTime FailTen'
+      WRITE (u, '(A)') '(-) (-) (-) (s) (N)'
+      WRITE (u, '(A)') TRIM(failure_row)
+    END IF
+    WRITE (u, '(A)') '--- OPTIONS ---'
+    WRITE (u, '(A)') '9.80665 g'
+    WRITE (u, '(A)') '1025.0 rhoW'
+    WRITE (u, '(A)') '200.0 WtrDpth'
+    WRITE (u, '(A)') '3.0e6 kBot'
+    WRITE (u, '(A)') '3.0e5 cBot'
+    IF (PRESENT(extra_option)) WRITE (u, '(A)') extra_option
+    WRITE (u, '(A)') '--- OUTPUTS ---'
+    WRITE (u, '(A)') 'FairTen7'
+    WRITE (u, '(A)') 'FairTen12'
+    WRITE (u, '(A)') 'FairTen20'
+    IF (place /= 'none') WRITE (u, '(A)') 'FairTen9'
+    WRITE (u, '(A)') '--- end ---'
+    CLOSE (u)
+  END SUBROUTINE write_fail_cable_deck
 
   SUBROUTINE write_farm_deck(path, plain_coupled, y_shift, stock_order, ambient, clump)
     !! Two-turbine farm deck: one anchored EI=0 line per turbine plus one SHARED line
