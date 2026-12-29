@@ -11,13 +11,17 @@ PROGRAM test_wave_grid
   !!   * positions read at one time and sampled at another are advanced by their velocity;
   !!   * a node below the seabed is sampled at the seabed, also after the point is rounded to the
   !!     host's single precision; any other point is sampled as it is;
+  !!   * the levels of the steady current for the static start make a profile that the current
+  !!     interpolation accepts in shallow and deep water, with the near-surface part ending
+  !!     anywhere, and that follows the current between the levels;
   !!   * OPTION waveGridCheck reaches the coupled aggregate (the mixed IEA-15 MW example deck, the
   !!     first argument): error by default and as written, warn as written, any other value is
   !!     refused by name.
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Along_Axis, CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, &
                                CD_WAVEGRID_DIR_TOL, CD_WAVEGRID_FIELD_RTOL, CD_WaveGrid_Advance, &
-                               CD_WaveGrid_Sample_Point
+                               CD_WaveGrid_Sample_Point, CD_WaveGrid_Current_Levels
+  USE CableDyn_Hydro, ONLY: CD_Current_Profile_Velocity, CD_SeaState_Steady_Current, CD_HYDRO_OK
   USE CableDyn_OpenFAST_Aggregate, ONLY: CD_AGG_ModuleType, CD_AGG_Init_From_Deck, CD_AGG_End, CD_AGG_OK
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_VALUE, IEEE_QUIET_NAN
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: REAL32
@@ -170,6 +174,12 @@ PROGRAM test_wave_grid
     CALL require(xs(3) /= xs(3), 'a NaN position is not hidden')
   END BLOCK
 
+  ! the levels of the steady current for the static start
+  DO k = 1, 7
+    CALL check_current_levels([5.0_wp, 10.0_wp, 30.0_wp, REAL(30.1_REAL32, wp), 200.0_wp, 1000.0_wp, &
+                               4000.0_wp], k)
+  END DO
+
   ! the deck option, through the aggregate the OpenFAST shell reads it from
   IF (COMMAND_ARGUMENT_COUNT() < 1) THEN
     WRITE (*, '(A)') 'FAIL: the mixed example deck path argument is required'
@@ -230,6 +240,49 @@ CONTAINS
     END IF
     CALL CD_AGG_End(agg, es, em)
   END SUBROUTINE check_option
+
+  SUBROUTINE check_current_levels(depths, id)
+    !! The profile at CD_WaveGrid_Current_Levels, for a current with all three parts of SeaState's
+    !! CurrMod 1 at depth depths(id), against the current itself at 2001 heights.
+    REAL(wp), INTENT(IN) :: depths(:)
+    INTEGER, INTENT(IN) :: id
+    REAL(wp), PARAMETER :: REF(9) = [0.0_wp, 1.0E-13_wp, 1.0E-11_wp, 0.3_wp, 0.5_wp, 1.0_wp - 1.0E-11_wp, &
+                                     1.0_wp - 1.0E-14_wp, 1.0_wp, 2.0_wp]
+    REAL(wp), ALLOCATABLE :: z(:), v(:, :)
+    REAL(wp) :: h, v_ns, zq, a(3), b(3), worst
+    INTEGER :: i, j, es
+    CHARACTER(256) :: em
+    CHARACTER(64) :: name
+
+    h = depths(id)
+    DO i = 1, SIZE(REF)
+      WRITE (name, '(A,F8.2,A,ES10.3)') 'depth', h, ' m, near-surface part/depth', REF(i)
+      ! a near-surface part of no height would be a step at the surface: none is given there
+      v_ns = MERGE(0.4_wp, 0.0_wp, REF(i) > 1.0E-9_wp)
+      z = CD_WaveGrid_Current_Levels(h, -REF(i)*h)
+      CALL require(.NOT. (ABS(z(1) + h) > 0.0_wp .OR. ABS(z(SIZE(z))) > 0.0_wp), &
+                   TRIM(name)//': the levels run from the seabed to the still-water level')
+      IF (ALLOCATED(v)) DEALLOCATE (v)
+      ALLOCATE (v(3, SIZE(z)))
+      DO j = 1, SIZE(z)
+        CALL CD_SeaState_Steady_Current(z(j), h, 1, 0.8_wp, 20.0_wp, REF(i)*h, v_ns, 70.0_wp, 0.3_wp, -40.0_wp, &
+                                        v(:, j), es, em)
+        CALL require(es == CD_HYDRO_OK, TRIM(name)//': the current at a level: '//TRIM(em))
+      END DO
+      worst = 0.0_wp
+      DO j = 0, 2000
+        zq = -h*(1.0_wp - REAL(j, wp)/2000.0_wp)
+        CALL CD_Current_Profile_Velocity(zq, z, v, a, es, em)
+        IF (es /= CD_HYDRO_OK) EXIT
+        CALL CD_SeaState_Steady_Current(zq, h, 1, 0.8_wp, 20.0_wp, REF(i)*h, v_ns, 70.0_wp, 0.3_wp, -40.0_wp, &
+                                        b, es, em)
+        IF (es /= CD_HYDRO_OK) EXIT
+        worst = MAX(worst, MAXVAL(ABS(a - b)))
+      END DO
+      CALL require(es == CD_HYDRO_OK, TRIM(name)//': the profile is accepted: '//TRIM(em))
+      CALL require(worst < 1.0E-4_wp, TRIM(name)//': the profile follows the current')
+    END DO
+  END SUBROUTINE check_current_levels
 
   SUBROUTINE wave_along(f, axis)
     !! A long-crested wave travelling along grid axis `axis` (1: x, 2: y), with a different

@@ -138,7 +138,7 @@ MODULE CableDyn
    USE SeaSt_WaveField, ONLY: WaveField_GetNodeWaveKin
    USE SeaSt_WaveField_Types, ONLY: WaveMod_None, WaveMod_ExtFull
    USE CableDyn_WaveGrid, ONLY: CD_WaveGrid_Coarse_Axes, CD_WaveGrid_Field_Varies, CD_WaveGrid_Advance, &
-                                CD_WaveGrid_Sample_Point, CD_WAVEGRID_DIR_TOL, &
+                                CD_WaveGrid_Sample_Point, CD_WaveGrid_Current_Levels, CD_WAVEGRID_DIR_TOL, &
                                 CD_WAVEGRID_COARSE_HALF_NODES, CD_WAVEGRID_FIELD_RTOL
    USE IfW_FlowField_Types, ONLY: Grid3D_FieldType
    USE IfW_FlowField, ONLY: IfW_FlowField_GetVelAcc
@@ -6753,21 +6753,18 @@ CONTAINS
    !> only through the run's samples (CD_Init notes it).
    !> nodewise: the profile of a deck on WaterKin SEASTATE_SPECTRAL (static_current_nodewise),
    !> whose steps evaluate the current at each node's depth (sample_nodewise), not on the grid:
-   !> levels at which linear interpolation follows the profile itself, whatever the grid. They
-   !> are uniform in ((z + h)/h)^(1/7), so the 1/7 power law grows by CurrSSV0/NPOW from one to
-   !> the next, and include the seabed, the still-water level and the near-surface knee at
-   !> -CurrNSRef, between which the other parts are linear in z.
+   !> levels at which linear interpolation follows the profile itself, whatever the grid
+   !> (CD_WaveGrid_Current_Levels).
    SUBROUTINE seastate_static_current( wf, prof, ErrStat, ErrMsg, nodewise )
       TYPE(SeaSt_WaveFieldType), INTENT(IN   ) :: wf
       REAL(wp), ALLOCATABLE,     INTENT(  OUT) :: prof(:,:)
       INTEGER(IntKi),            INTENT(  OUT) :: ErrStat
       CHARACTER(*),              INTENT(  OUT) :: ErrMsg
       LOGICAL, OPTIONAL,         INTENT(IN   ) :: nodewise
-      INTEGER(IntKi), PARAMETER :: NPOW = 200
       INTEGER(IntKi)  :: k, nz, m, es
-      REAL(wp)        :: zk, v(3), h, zn
+      REAL(wp)        :: zk, v(3), h
       REAL(wp), ALLOCATABLE :: zs(:)
-      LOGICAL         :: exact, knee
+      LOGICAL         :: exact
       CHARACTER(1024) :: em
       ErrStat = ErrID_None
       ErrMsg  = ''
@@ -6777,21 +6774,8 @@ CONTAINS
       h = REAL(wf%EffWtrDpth, wp)
       IF (exact) THEN
          IF (.NOT. h > 0.0_wp) RETURN
-         zn = -REAL(wf%Current_InitInput%CurrNSRef, wp)
-         knee = zn > -h .AND. zn < 0.0_wp
-         ALLOCATE (zs(NPOW + 2))
-         nz = 0
-         DO k = 0, NPOW
-            zk = -h + h*(REAL(k, wp)/REAL(NPOW, wp))**7
-            IF (k == NPOW) zk = 0.0_wp
-            IF (knee .AND. zn < zk) THEN
-               nz = nz + 1
-               zs(nz) = zn
-               knee = .FALSE.
-            END IF
-            nz = nz + 1
-            zs(nz) = zk
-         END DO
+         zs = CD_WaveGrid_Current_Levels( h, -REAL(wf%Current_InitInput%CurrNSRef, wp) )
+         nz = SIZE(zs)
       ELSE
          nz = wf%VolGridParams%n(4)
          IF (nz < 2) RETURN
