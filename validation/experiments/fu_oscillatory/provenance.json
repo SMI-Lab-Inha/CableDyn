@@ -18,8 +18,8 @@
     "viv_frame": "VIV FRAME Tf 0.2 s on every set in the primary runs (the cylinder moves through still water); none, 0.1 and 0.3 s as sensitivity"
   },
   "processing": "the vertical (cross-flow) displacement at mid-span, band-passed 0.5-25 Hz by FFT, Hilbert envelope over D; U_R(t) = |V(t)|/(f1 D) of the prescribed motion; the acceleration path where |V| rises; the envelope averaged in U_R bins of +-0.125 at the grid points over the half-cycles from 2 periods to the end less half a period (13 half-cycles); scores over the measured grid points of both paths: r.m.s. and mean A/D error, the mean gap deceleration less acceleration where both paths exist, the largest A/D; the lock-in share of each half-cycle above sqrt(2)/2 of its maximum, averaged",
-  "CableDyn_commit": "a244dfc (dev)",
-  "validation_date": "2026-11-17",
+  "CableDyn_commit": "c3c2663 (fix/wake-still-water)",
+  "validation_date": "2026-12-30",
   "executable_name": "cabledyn.exe",
   "executable_sha256": "see summary.json",
   "compiler": "GNU Fortran 16.2.0",

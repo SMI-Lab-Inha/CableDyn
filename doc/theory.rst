@@ -1460,7 +1460,8 @@ it. So where the free-stream speed falls below half the relative one the lift an
 
    g = \min\Bigl(1, \bigl(U_a/(c\,U)\bigr)^2\Bigr), \qquad c = 0.5 ,
 
-with which the lift goes as :math:`U_a^2`, as in the paper, and vanishes in still water. In a
+with which the lift goes as :math:`U_a^2`, as in the paper, and vanishes in still water. The limit
+:math:`c` and the factor on :math:`A` are choices of CableDyn, not of the paper. In a
 lock-in :math:`U^2 = U_a^2\,(1 + (2\pi\,\mathrm{St}\,A/D)^2)` at most, so :math:`g` is 1 up to an A/D
 of 1.38 at St 0.2, and the results there do not change. Where the ambient flow is exactly zero
 the wake state is held. On a 13 m tension riser with 0.7 m/s over its lower half and still water

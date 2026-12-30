@@ -199,7 +199,7 @@ deviations (CableDyn over measured, where the error bar was read):
 | `none` (C_d 1.2) | 0.245; 19.6 N | 0.135; 18.4 N | 0.365; 11.5 N | 0.385; 22.8 N |
 | `uls19` | 0.178; 14.5 N; sd 0.81 | 0.150; 12.2 N; sd 1.14 | 0.322; 6.9 N; sd 1.43 | 0.296; 14.3 N; sd 1.61 |
 | `b1` | **0.098; 1.8 N**; sd 0.59 | 0.238; **4.9 N**; sd 0.69 | 0.318; **3.9 N**; sd 1.20 | 0.236; 13.4 N; sd 1.20 |
-| `wake` | 0.234; 18.8 N; sd 0.19 | 0.139; 17.7 N; sd 0.42 | 0.351; 10.5 N; sd 0.42 | 0.316; 16.4 N; sd 0.76 |
+| `wake` | 0.234; 18.8 N; sd 0.19 | 0.139; 17.7 N; sd 0.42 | 0.351; 10.5 N; sd 0.42 | 0.316; 16.2 N; sd 0.73 |
 
 Tension at 1.4 m/s (N; the increment from still water in brackets):
 
@@ -289,7 +289,7 @@ coefficient the inclination implies by Eq. 9 (measured: 1.84 for m* 1.12 and 2.4
 | `none` (C_d 1.2) | 18.6°; C_d 0.80 | 10.1°; C_d 1.33 |
 | `uls19` | 15.0°; 0.90 | 10.1°; 1.36 |
 | `b1` | 14.7°; 0.94 | **5.2°; 2.55** |
-| `wake` | 15.7°; 0.92 | 10.3°; 1.36 |
+| `wake` | 15.8°; 0.92 | 10.3°; 1.35 |
 
 - For the heavy riser the generic set's drag amplification gives the measured inclination and
   drag: the article's C_d 2.0-2.8 follows from the response, not from an input. The sets with
@@ -305,14 +305,17 @@ coefficient the inclination implies by Eq. 9 (measured: 1.84 for m* 1.12 and 2.4
   −1.2 m/s, whose frequency moves by −11 %); the standard deviation by at most 5.5 % and the
   largest A/D_rms by at most 7.9 %. Twice the elements change the mean
   tension by at most 2.9 %, its standard deviation by at most 17 % (`uls19`, light, −1.2 m/s)
-  and the frequency by at most one bin.
+  and the frequency by at most one bin except in one run: the wake oscillator on the light riser
+  at −1.2 m/s responds at 1.2 Hz in place of 0.95 Hz, with a largest A/D_rms 19 % smaller and the
+  mean tension within 0.2 %. The runs without damping and without friction have the same second
+  frequency at mid-depth.
 - **Without structural damping** (36 runs at 0.4, 0.8 and 1.2 m/s): the mean tension changes by
-  −3.2 to +14.1 % (above 5 % in four runs, all in negative current); the standard deviation of
-  the tension by up to +296 % (the wake oscillator, light, +0.8 m/s), so the 3 % damping
+  −3.2 to +13.2 % (above 5 % in four runs, all in negative current); the standard deviation of
+  the tension by up to +297 % (the wake oscillator, light, +0.8 m/s), so the 3 % damping
   matters for the fluctuation and not for the mean; 13 of the 54 compared frequencies change.
 - **Frictionless floor** (36 runs): the mean tension changes by −9 to +40 % (above 5 % in six
   runs, the largest the wake oscillator, light, −0.4 m/s, where the riser lifts off); the
-  standard deviation by up to +412 %, the laid part sliding sideways; 34 of the 54 frequencies
+  standard deviation by up to +414 %, the laid part sliding sideways; 35 of the 54 frequencies
   change, by −15 % to +150 %. The friction coefficient, not given, is the largest modelling
   uncertainty of the case after the still-water geometry.
 - The default command, run into a new work directory, reproduces `response_comparison.csv` and
