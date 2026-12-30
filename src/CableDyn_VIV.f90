@@ -75,6 +75,7 @@ MODULE CableDyn_VIV
   PUBLIC :: CD_VIV_Inline_Per_Length
   PUBLIC :: CD_VIV_Inline_Phase_Rate
   PUBLIC :: CD_VIV_Wake_Advance
+  PUBLIC :: CD_VIV_Wake_Stream_Factor
   PUBLIC :: CD_VIV_Amplitude_Update
   PUBLIC :: CD_VIV_Table
   PUBLIC :: CD_VIV_Check_Amp_Table
@@ -102,6 +103,10 @@ MODULE CableDyn_VIV
   REAL(wp), PARAMETER, PUBLIC :: CD_VIV_WAKE_DEFAULT_CL0 = 0.3_wp
   REAL(wp), PARAMETER, PUBLIC :: CD_VIV_WAKE_DEFAULT_EPS = 0.3_wp
   REAL(wp), PARAMETER, PUBLIC :: CD_VIV_WAKE_DEFAULT_A = 12.0_wp
+  !> The wake lift goes with the free-stream speed U_a, as the paper's does, where U_a is below
+  !> this share of the relative normal speed U (CD_VIV_Wake_Stream_Factor). A cross-flow
+  !> vibration at the wake frequency stays above it up to A/D = sqrt(3)/(2 pi St), 1.38 at St 0.2.
+  REAL(wp), PARAMETER, PUBLIC :: CD_VIV_WAKE_STREAM_SHARE = 0.5_wp
   !> Rows of the per-node VIV motion statistics: the running mean squares of the cross-flow
   !> velocity and acceleration (CD_VIV_NMS), and with an amplitude table (VIV AMPLITUDE section)
   !> the four values of the amplitude estimate after them (CD_VIV_NMS_AMP; CD_VIV_Amplitude_Update).
@@ -165,15 +170,17 @@ CONTAINS
     c(3) = a(1)*b(2) - a(2)*b(1)
   END FUNCTION cross3
 
-  PURE SUBROUTINE CD_VIV_Node_Lift(r_prev, r_next, rd, u, coef, phi, force, ok, jac_v, jac_prev, jac_next)
+  PURE SUBROUTINE CD_VIV_Node_Lift(r_prev, r_next, rd, u, coef, phi, force, ok, jac_v, jac_prev, jac_next, ufree)
     !! Lift force on one node, F = coef cos(phi) U (q x v_n), and optionally its residual
     !! Jacobians (all three present or none): jac_v = -dF/dr', jac_prev = -dF/dr_prev,
-    !! jac_next = -dF/dr_next. ok = .FALSE. (and F = 0) when the two neighbours coincide.
+    !! jac_next = -dF/dr_next. ok = .FALSE. (and F = 0) when the two neighbours coincide. ufree
+    !! (optional; the wake oscillator) is the free stream: F takes CD_VIV_Wake_Stream_Factor.
     REAL(wp), INTENT(IN) :: r_prev(3), r_next(3), rd(3), u(3), coef, phi
     REAL(wp), INTENT(OUT) :: force(3)
     LOGICAL, INTENT(OUT) :: ok
     REAL(wp), INTENT(OUT), OPTIONAL :: jac_v(3, 3), jac_prev(3, 3), jac_next(3, 3)
-    REAL(wp) :: q(3), chord, vr(3), vn(3), un, w(3), s, alpha
+    REAL(wp), INTENT(IN), OPTIONAL :: ufree(3)
+    REAL(wp) :: q(3), chord, vr(3), vn(3), un, w(3), s, alpha, f0(3), g, dgv(3), dgt(3)
     REAL(wp) :: dfdq(3, 3), dfdv(3, 3), proj(3, 3)
     INTEGER :: i, j
 
@@ -187,6 +194,11 @@ CONTAINS
     IF (.NOT. ok) RETURN
     s = coef*COS(phi)
     w = cross3(q, vn)
+    IF (PRESENT(ufree)) THEN
+      f0 = (s*un)*w
+      CALL stream_factor(q, ufree, vr, g, dgv, dgt)
+      s = s*g
+    END IF
     force = (s*un)*w
     IF (.NOT. PRESENT(jac_v)) RETURN
     IF (.NOT. (un > CD_ZERO)) RETURN   ! F and its derivatives vanish with the normal flow
@@ -203,6 +215,7 @@ CONTAINS
     dfdv(2, 3) = dfdv(2, 3) - s*un*q(1)
     dfdv(3, 1) = dfdv(3, 1) - s*un*q(2)
     dfdv(3, 2) = dfdv(3, 2) + s*un*q(1)
+    IF (PRESENT(ufree)) dfdv = dfdv + outer3(f0, dgv)
     jac_v = dfdv
     ! dF/dq = s [-(alpha/U) w (x) v_r - U [v_r]x], alpha = q.v_r (U^2 = |v_r|^2 - alpha^2 and
     ! d(q x v_r)/dq = -[v_r]x), chained through dq/dr_next = (I - q q^T)/chord = -dq/dr_prev.
@@ -218,6 +231,7 @@ CONTAINS
     dfdq(2, 3) = dfdq(2, 3) + s*un*vr(1)
     dfdq(3, 1) = dfdq(3, 1) + s*un*vr(2)
     dfdq(3, 2) = dfdq(3, 2) - s*un*vr(1)
+    IF (PRESENT(ufree)) dfdq = dfdq + outer3(f0, dgt)
     DO j = 1, 3
       DO i = 1, 3
         proj(i, j) = -q(i)*q(j)/chord
@@ -257,18 +271,20 @@ CONTAINS
     END IF
   END SUBROUTINE CD_VIV_Crossflow_Motion
 
-  PURE SUBROUTINE CD_VIV_Lift_Per_Length(urel, rp, k, f, ok, jrel, jtan)
+  PURE SUBROUTINE CD_VIV_Lift_Per_Length(urel, rp, k, f, ok, jrel, jtan, ufree)
     !! Lift per unit length of a cable centreline point (the finite-EI cable's Gauss points),
     !! f = k U (t x v_r), with k = 1/2 rho D Cl cos(phi), the unit tangent t = rp/|rp| of the raw
     !! centreline derivative rp = dr/dxi, the relative flow v_r = urel and its normal speed U.
     !! Optionally (both or neither) its Jacobians jrel = df/dv_r and jtan = df/drp, for chaining
     !! through the shape functions as the drag primitive is. ok = .FALSE. (and f = 0) for a
-    !! degenerate centreline; f and its derivatives vanish with the normal flow.
+    !! degenerate centreline; f and its derivatives vanish with the normal flow. ufree (optional;
+    !! the wake oscillator) is the free stream: f takes CD_VIV_Wake_Stream_Factor.
     REAL(wp), INTENT(IN) :: urel(3), rp(3), k
     REAL(wp), INTENT(OUT) :: f(3)
     LOGICAL, INTENT(OUT) :: ok
     REAL(wp), INTENT(OUT), OPTIONAL :: jrel(3, 3), jtan(3, 3)
-    REAL(wp) :: speed, t(3), alpha, vn(3), un, w(3), dfdt(3, 3), proj(3, 3)
+    REAL(wp), INTENT(IN), OPTIONAL :: ufree(3)
+    REAL(wp) :: speed, t(3), alpha, vn(3), un, w(3), dfdt(3, 3), proj(3, 3), kg, f0(3), g, dgv(3), dgt(3)
     INTEGER :: i, j
 
     f = CD_ZERO
@@ -284,33 +300,41 @@ CONTAINS
     vn = urel - alpha*t
     un = SQRT(vn(1)*vn(1) + vn(2)*vn(2) + vn(3)*vn(3))
     w = cross3(t, urel)                ! = t x v_n
-    f = (k*un)*w
+    kg = k
+    IF (PRESENT(ufree)) THEN
+      f0 = (k*un)*w
+      CALL stream_factor(t, ufree, urel, g, dgv, dgt)
+      kg = k*g
+    END IF
+    f = (kg*un)*w
     IF (.NOT. PRESENT(jrel)) RETURN
     IF (.NOT. (un > CD_ZERO)) RETURN
     ! df/dv_r = k [w (x) v_n/U + U [t]x]
     DO j = 1, 3
       DO i = 1, 3
-        jrel(i, j) = k*w(i)*vn(j)/un
+        jrel(i, j) = kg*w(i)*vn(j)/un
       END DO
     END DO
-    jrel(1, 2) = jrel(1, 2) - k*un*t(3)
-    jrel(1, 3) = jrel(1, 3) + k*un*t(2)
-    jrel(2, 1) = jrel(2, 1) + k*un*t(3)
-    jrel(2, 3) = jrel(2, 3) - k*un*t(1)
-    jrel(3, 1) = jrel(3, 1) - k*un*t(2)
-    jrel(3, 2) = jrel(3, 2) + k*un*t(1)
+    jrel(1, 2) = jrel(1, 2) - kg*un*t(3)
+    jrel(1, 3) = jrel(1, 3) + kg*un*t(2)
+    jrel(2, 1) = jrel(2, 1) + kg*un*t(3)
+    jrel(2, 3) = jrel(2, 3) - kg*un*t(1)
+    jrel(3, 1) = jrel(3, 1) - kg*un*t(2)
+    jrel(3, 2) = jrel(3, 2) + kg*un*t(1)
+    IF (PRESENT(ufree)) jrel = jrel + outer3(f0, dgv)
     ! df/dt = k [-(alpha/U) w (x) v_r - U [v_r]x], chained through dt/drp = (I - t t^T)/|rp|
     DO j = 1, 3
       DO i = 1, 3
-        dfdt(i, j) = -k*(alpha/un)*w(i)*urel(j)
+        dfdt(i, j) = -kg*(alpha/un)*w(i)*urel(j)
       END DO
     END DO
-    dfdt(1, 2) = dfdt(1, 2) + k*un*urel(3)
-    dfdt(1, 3) = dfdt(1, 3) - k*un*urel(2)
-    dfdt(2, 1) = dfdt(2, 1) - k*un*urel(3)
-    dfdt(2, 3) = dfdt(2, 3) + k*un*urel(1)
-    dfdt(3, 1) = dfdt(3, 1) + k*un*urel(2)
-    dfdt(3, 2) = dfdt(3, 2) - k*un*urel(1)
+    dfdt(1, 2) = dfdt(1, 2) + kg*un*urel(3)
+    dfdt(1, 3) = dfdt(1, 3) - kg*un*urel(2)
+    dfdt(2, 1) = dfdt(2, 1) - kg*un*urel(3)
+    dfdt(2, 3) = dfdt(2, 3) + kg*un*urel(1)
+    dfdt(3, 1) = dfdt(3, 1) + kg*un*urel(2)
+    dfdt(3, 2) = dfdt(3, 2) - kg*un*urel(1)
+    IF (PRESENT(ufree)) dfdt = dfdt + outer3(f0, dgt)
     DO j = 1, 3
       DO i = 1, 3
         proj(i, j) = -t(i)*t(j)/speed
@@ -519,6 +543,51 @@ CONTAINS
     END DO
   END SUBROUTINE inline_jacobians
 
+  PURE REAL(wp) FUNCTION CD_VIV_Wake_Stream_Factor(ua, un) RESULT(g)
+    !! The factor of the wake lift and of the wake's acceleration coupling at a free-stream speed
+    !! ua and a relative speed un, both normal to the line. The lift of Facchinetti et al. (2004)
+    !! goes with the free stream, U_a^2. The lift here takes the relative flow U, which in still
+    !! water would leave a moving line a lift with no wake to give it, driven by a q that has no
+    !! restoring term there. So where U_a < c U (c = CD_VIV_WAKE_STREAM_SHARE) the lift goes with
+    !! U_a^2/c^2 in place of U^2, and the coupling falls with it: g = min(1, (U_a/(c U))^2),
+    !! continuous, 1 in lock-in and 0 in still water.
+    REAL(wp), INTENT(IN) :: ua, un
+    REAL(wp) :: r
+    g = CD_ONE
+    r = CD_VIV_WAKE_STREAM_SHARE*un
+    IF (ua < r) g = (ua/r)*(ua/r)
+  END FUNCTION CD_VIV_Wake_Stream_Factor
+
+  PURE SUBROUTINE stream_factor(t, us, vr, g, dgv, dgt)
+    !! CD_VIV_Wake_Stream_Factor of the free stream us and the relative flow vr across the unit
+    !! tangent t, with dgv = dg/dv_r at a fixed free stream and dgt = dg/dt (U^2 = |v_r|^2 -
+    !! (t.v_r)^2, as in the lift's own dF/dt).
+    REAL(wp), INTENT(IN) :: t(3), us(3), vr(3)
+    REAL(wp), INTENT(OUT) :: g, dgv(3), dgt(3)
+    REAL(wp) :: vn(3), usn(3), alpha, beta, un2, c2
+    dgv = CD_ZERO
+    dgt = CD_ZERO
+    alpha = t(1)*vr(1) + t(2)*vr(2) + t(3)*vr(3)
+    beta = t(1)*us(1) + t(2)*us(2) + t(3)*us(3)
+    vn = vr - alpha*t
+    usn = us - beta*t
+    un2 = vn(1)*vn(1) + vn(2)*vn(2) + vn(3)*vn(3)
+    g = CD_VIV_Wake_Stream_Factor(SQRT(usn(1)*usn(1) + usn(2)*usn(2) + usn(3)*usn(3)), SQRT(un2))
+    IF (.NOT. (g < CD_ONE)) RETURN
+    c2 = CD_VIV_WAKE_STREAM_SHARE*CD_VIV_WAKE_STREAM_SHARE
+    dgv = -(2.0_wp*g/un2)*vn
+    dgt = (2.0_wp*g*alpha/un2)*vr - (2.0_wp*beta/(c2*un2))*us
+  END SUBROUTINE stream_factor
+
+  PURE FUNCTION outer3(a, b) RESULT(c)
+    REAL(wp), INTENT(IN) :: a(3), b(3)
+    REAL(wp) :: c(3, 3)
+    INTEGER :: j
+    DO j = 1, 3
+      c(:, j) = a*b(j)
+    END DO
+  END FUNCTION outer3
+
   PURE SUBROUTINE CD_VIV_Wake_Advance(s, om, eps, ad, f0, f1, h)
     !! Advance the wake oscillator of Facchinetti et al. (2004, Eq. 5 with the acceleration
     !! coupling F = A Y''/D; Violette et al., J. Fluids Struct. 26, 2010, Eq. 3) over a time h:
@@ -533,13 +602,15 @@ CONTAINS
     !! against the wake period and however large eps is. Should the rate at a sub-step exceed
     !! 0.2/dt (q grown on the way) or the result not be finite, the interval is redone from its
     !! start with twice the sub-steps. q = 2 C_L/C_L0: the free oscillator settles on its limit
-    !! cycle q = 2 cos(om t), the lift of a fixed cylinder.
+    !! cycle q = 2 cos(om t), the lift of a fixed cylinder. Without flow (om = 0) no wake forms and
+    !! the state is held.
     REAL(wp), INTENT(INOUT) :: s(2)
     REAL(wp), INTENT(IN) :: om, eps, ad, f0, f1, h
     INTEGER :: n, i, attempt
     REAL(wp) :: dt, t, k1(2), k2(2), k3(2), k4(2), s0(2)
     LOGICAL :: ok
     IF (.NOT. (h > CD_ZERO)) RETURN
+    IF (ABS(om) <= CD_ZERO) RETURN
     s0 = s
     n = MAX(1, CEILING(MIN(rate(s0)*h/0.1_wp, 1.0e6_wp)))
     DO attempt = 1, 24

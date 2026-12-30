@@ -60,6 +60,7 @@ MODULE CableDyn_Model
                           CD_VIV_Wrap_Phase, CD_VIV_NM, CD_VIV_TWO_PI, CD_VIV_Node_Inline, CD_VIV_Inline_Phase_Rate, &
                           CD_VIV_NMS, CD_VIV_NMS_AMP, CD_VIV_AMP_MAXP, CD_VIV_Amplitude_Update, CD_VIV_Table, &
                           CD_VIV_Check_Amp_Table, CD_VIV_Ambient_Crossflow_Rate, CD_VIV_Wake_Advance, &
+                          CD_VIV_Wake_Stream_Factor, &
                           CD_VIV_NMS_FRAME, CD_VIV_Mean_Square_Weight, CD_VIV_Filter_Linear, &
                           CD_VIV_NMS_CYC, CD_VIV_Cycle_Init, CD_VIV_Cycle_Update, CD_VIV_Cycle_Valid, &
                           CD_VIV_Sto_Node, CD_VIV_Sto_Centre, CD_VIV_STO_MAXF
@@ -4858,6 +4859,14 @@ CONTAINS
       ! the wake lift: the scale times the wake variable q (held in the phase slot)
       coef = coef*phi
       phi = CD_ZERO
+      IF (PRESENT(jac_v)) THEN
+        CALL CD_VIV_Node_Lift(q(ia - 3:ia - 1), q(ia + 3:ia + 5), smoothed(v, ia), uu, coef, phi, force, ok, &
+                              jac_v, jac_prev, jac_next, wake_free_stream(model, nd, uu))
+      ELSE
+        CALL CD_VIV_Node_Lift(q(ia - 3:ia - 1), q(ia + 3:ia + 5), smoothed(v, ia), uu, coef, phi, force, ok, &
+                              ufree=wake_free_stream(model, nd, uu))
+      END IF
+      RETURN   ! no in-line VIV on a wake line
     END IF
     IF (PRESENT(jac_v)) THEN
       CALL CD_VIV_Node_Lift(q(ia - 3:ia - 1), q(ia + 3:ia + 5), smoothed(v, ia), uu, coef, phi, force, ok, &
@@ -4894,6 +4903,29 @@ CONTAINS
     END IF
     force = force + fx
   END SUBROUTINE viv_node_load
+
+  PURE FUNCTION wake_free_stream(model, nd, uu) RESULT(us)
+    !! The free stream of wake node nd: the ambient flow uu, less the node's committed filtered
+    !! velocity where it has a wake filter time (VIV FRAME).
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: nd
+    REAL(wp), INTENT(IN) :: uu(3)
+    REAL(wp) :: us(3)
+    us = uu
+    IF (.NOT. model%wo_filter) RETURN
+    IF (model%wo_tf(nd) > CD_ZERO) us = uu - model%viv_ms(3:5, nd)
+  END FUNCTION wake_free_stream
+
+  PURE REAL(wp) FUNCTION wake_coupling(model, nd, om, un) RESULT(ad)
+    !! The acceleration coupling A/D of wake node nd at the wake frequency om (of the free stream
+    !! U_a = om D/(2 pi St)) and the relative normal speed un, with the free-stream factor the wake
+    !! lift takes (CD_VIV_Wake_Stream_Factor).
+    TYPE(CD_ModelType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: nd
+    REAL(wp), INTENT(IN) :: om, un
+    ad = model%wo_a(nd)/model%viv_dn(nd)
+    IF (CD_Is_Finite(un)) ad = ad*CD_VIV_Wake_Stream_Factor(om*model%viv_dn(nd)/(CD_VIV_TWO_PI*model%wo_st(nd)), un)
+  END FUNCTION wake_coupling
 
   PURE LOGICAL FUNCTION CD_Model_Has_VIV(model) RESULT(has)
     !! True if the model carries the cross-flow VIV phase state.
@@ -5144,6 +5176,9 @@ CONTAINS
         RETURN
       END IF
       IF (model%viv_wake) THEN
+        ! the relative normal speed at the step start, for the coupling's free-stream factor
+        CALL CD_VIV_Crossflow_Motion(model%q(ia - 3:ia - 1), model%q(ia + 3:ia + 5), smoothed(model%v, ia), &
+                                     [CD_ZERO, CD_ZERO, CD_ZERO], uu, yd, ydd, un, ok)
         ! the wake frequency of the ambient flow normal to the line (the free stream of the
         ! paper), not of the relative flow, which the line's own cross-flow motion modulates
         IF (model%wo_filter) THEN
@@ -5152,7 +5187,8 @@ CONTAINS
         END IF
         model%viv_rate(nd) = CD_VIV_TWO_PI*model%wo_st(nd)*viv_node_ambient_speed(model%q, ia, uu)/model%viv_dn(nd)
         sw = [model%viv_phi(nd), model%viv_ms(1, nd)]
-        CALL CD_VIV_Wake_Advance(sw, model%viv_rate(nd), model%wo_eps(nd), model%wo_a(nd)/model%viv_dn(nd), &
+        CALL CD_VIV_Wake_Advance(sw, model%viv_rate(nd), model%wo_eps(nd), &
+                                 wake_coupling(model, nd, model%viv_rate(nd), un), &
                                  model%viv_ms(ir, nd), model%viv_ms(ir, nd), (CD_ONE - alpha_f)*dt)
         model%viv_phi_eval(nd) = sw(1)
         CYCLE
@@ -5246,13 +5282,13 @@ CONTAINS
         om = 0.5_wp*(om + CD_VIV_TWO_PI*model%wo_st(nd)*viv_node_ambient_speed(model%q_step, ia, uu)/model%viv_dn(nd))
         IF (.NOT. CD_Is_Finite(om)) om = model%viv_rate(nd)
         sw = [model%viv_phi(nd), model%viv_ms(1, nd)]
-        CALL CD_VIV_Wake_Advance(sw, om, model%wo_eps(nd), model%wo_a(nd)/model%viv_dn(nd), ydd, ydd, dt)
+        CALL CD_VIV_Wake_Advance(sw, om, model%wo_eps(nd), wake_coupling(model, nd, om, un), ydd, ydd, dt)
         IF (.NOT. (CD_Is_Finite(sw(1)) .AND. CD_Is_Finite(sw(2)))) THEN
           ! a non-finite result keeps the step-start frequency and the predictor's forcing
           ydd = ap
           sw = [model%viv_phi(nd), model%viv_ms(1, nd)]
-          CALL CD_VIV_Wake_Advance(sw, model%viv_rate(nd), model%wo_eps(nd), model%wo_a(nd)/model%viv_dn(nd), &
-                                   ydd, ydd, dt)
+          CALL CD_VIV_Wake_Advance(sw, model%viv_rate(nd), model%wo_eps(nd), &
+                                   wake_coupling(model, nd, model%viv_rate(nd), un), ydd, ydd, dt)
         END IF
         model%viv_phi_next(nd) = sw(1)
         model%viv_ms_next(1, nd) = sw(2)

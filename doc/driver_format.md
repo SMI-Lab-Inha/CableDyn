@@ -1288,11 +1288,15 @@ cable      0.3    0.2    0.3    12
 Behaviour:
 
 - Per unit length the lift is `1/4 rho D CL0 q U^2` across the relative flow, the direction of the
-  `Cl` lift (`U` the relative normal flow speed), with `q'' + eps om (q^2 - 1) q' + om^2 q = (A/D) y''`
-  at each node, `om = 2 pi St U_a/D` with `U_a` the ambient flow speed normal to the line and `y''`
+  `Cl` lift (`U` the relative normal flow speed; see the next item for still water), with
+  `q'' + eps om (q^2 - 1) q' + om^2 q = (A/D) y''` at each node, `om = 2 pi St U_a/D` with `U_a` the ambient flow speed normal to the line and `y''`
   the node's cross-flow acceleration. The defaults are the values Facchinetti et al. fix
   from forced-wake data. The cross-flow damping of the fluid is the Morison drag of the type's
   `Cd`, which the paper's `gamma = Cd/(4 pi St)` linearises.
+- Where the ambient speed `U_a` is below half the relative speed `U`, the lift and the coupling `A`
+  carry the factor `(2 U_a/U)^2`, so the lift goes with the free stream as in the paper and a part
+  of the line in still water has none. In lock-in the factor is 1. With a [VIV
+  FRAME](#viv-frame-optional) row `U_a` is relative to the filtered motion here as well.
 - `q` starts on its limit cycle at the node's VIV phase seed, `q = 2 cos(phi_0)` (`VIVphaseSeed`),
   and is part of the step-recovery, snapshot and checkpoint state. The Outputs flag `V` file and
   `VIVPow` carry the wake lift. A row with `CL0 = 0` leaves the run exactly as without it.

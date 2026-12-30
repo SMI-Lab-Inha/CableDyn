@@ -67,7 +67,8 @@ MODULE CableDyn_HermiteCableDynamic
   USE CableDyn_Linalg, ONLY: CD_Factor_Banded, CD_Solve_Factored_Banded, CD_LINALG_OK
   USE CableDyn_VIV, ONLY: CD_VIV_Lift_Per_Length, CD_VIV_Crossflow_Along, CD_VIV_Phase_Rate, CD_VIV_Mean_Square, &
                           CD_VIV_Wrap_Phase, CD_VIV_TWO_PI, CD_VIV_NM, CD_VIV_Inline_Per_Length, &
-                          CD_VIV_Inline_Phase_Rate, CD_VIV_Wake_Advance, CD_VIV_NMS, CD_VIV_NMS_AMP, &
+                          CD_VIV_Inline_Phase_Rate, CD_VIV_Wake_Advance, CD_VIV_Wake_Stream_Factor, &
+                          CD_VIV_NMS, CD_VIV_NMS_AMP, &
                           CD_VIV_AMP_MAXP, CD_VIV_Amplitude_Update, CD_VIV_Table, CD_VIV_Check_Amp_Table, &
                           CD_VIV_Ambient_Crossflow_Rate, CD_VIV_NMS_FRAME, CD_VIV_Mean_Square_Weight, &
                           CD_VIV_NMS_CYC, CD_VIV_Cycle_Init, CD_VIV_Cycle_Update, &
@@ -2106,6 +2107,37 @@ CONTAINS
     ua = NORM2(un)
   END FUNCTION viv_node_ambient_speed
 
+  PURE REAL(wp) FUNCTION wake_coupling(model, k, om, un) RESULT(ad)
+    !! The acceleration coupling A/D of wake node k at the wake frequency om (of the free stream
+    !! U_a = om D/(2 pi St)) and the relative normal speed un, with the free-stream factor the wake
+    !! lift takes (CD_VIV_Wake_Stream_Factor).
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: k
+    REAL(wp), INTENT(IN) :: om, un
+    ad = model%wo_a(k)/model%viv_dn(k)
+    IF (CD_Is_Finite(un)) ad = ad*CD_VIV_Wake_Stream_Factor(om*model%viv_dn(k)/(CD_VIV_TWO_PI*model%wo_st(k)), un)
+  END FUNCTION wake_coupling
+
+  PURE FUNCTION elem_free_stream(model, e, uu) RESULT(us)
+    !! The free stream of element e's wake: the ambient flow uu there, less the mean filtered
+    !! velocity of its end nodes that have a wake filter time (VIV FRAME).
+    TYPE(CD_HermiteCableDynType), INTENT(IN) :: model
+    INTEGER, INTENT(IN) :: e
+    REAL(wp), INTENT(IN) :: uu(3)
+    REAL(wp) :: us(3), vbar(3)
+    INTEGER :: k, n
+    us = uu
+    IF (.NOT. model%wo_filter) RETURN
+    vbar = CD_ZERO
+    n = 0
+    DO k = e, e + 1
+      IF (.NOT. (model%viv_node(k) .AND. model%wo_tf(k) > CD_ZERO)) CYCLE
+      vbar = vbar + model%wo_s(3:5, k)
+      n = n + 1
+    END DO
+    IF (n > 0) us = uu - vbar/REAL(n, wp)
+  END FUNCTION elem_free_stream
+
   SUBROUTINE viv_node_motion(model, k, yd, ydd, un, ok, xd, xdd)
     !! Cross-flow velocity and acceleration of node k at the committed state, along its own
     !! tangent (the slope DOFs), in the flow the drag sees there (current plus a held field);
@@ -2284,7 +2316,7 @@ CONTAINS
         END IF
         model%wo_ydd0(k) = model%viv_ms(ir, k)
         sw = model%wo_s(1:2, k)
-        CALL CD_VIV_Wake_Advance(sw, model%wo_om0(k), model%wo_eps(k), model%wo_a(k)/model%viv_dn(k), &
+        CALL CD_VIV_Wake_Advance(sw, model%wo_om0(k), model%wo_eps(k), wake_coupling(model, k, model%wo_om0(k), un), &
                                  model%wo_ydd0(k), model%wo_ydd0(k), frac*dt)
         model%wo_q_eval(k) = sw(1)
       END DO
@@ -2356,11 +2388,11 @@ CONTAINS
         om = 0.5_wp*(model%wo_om0(k) + CD_VIV_TWO_PI*model%wo_st(k)*om/model%viv_dn(k))
         IF (.NOT. CD_Is_Finite(om)) om = model%wo_om0(k)
         sw = model%wo_s(1:2, k)
-        CALL CD_VIV_Wake_Advance(sw, om, model%wo_eps(k), model%wo_a(k)/model%viv_dn(k), ydd, ydd, dt)
+        CALL CD_VIV_Wake_Advance(sw, om, model%wo_eps(k), wake_coupling(model, k, om, un), ydd, ydd, dt)
         IF (.NOT. (CD_Is_Finite(sw(1)) .AND. CD_Is_Finite(sw(2)))) THEN
           ydd = ap
           sw = model%wo_s(1:2, k)
-          CALL CD_VIV_Wake_Advance(sw, model%wo_om0(k), model%wo_eps(k), model%wo_a(k)/model%viv_dn(k), &
+          CALL CD_VIV_Wake_Advance(sw, model%wo_om0(k), model%wo_eps(k), wake_coupling(model, k, model%wo_om0(k), un), &
                                    ydd, ydd, dt)
         END IF
         model%wo_s(1:2, k) = sw
@@ -2497,7 +2529,16 @@ CONTAINS
       wl = 0.5_wp*(model%hf_wl(e) + model%hf_wl(e + 1))
     END IF
     IF (model%viv_wake) THEN
+      ! no in-line VIV on a wake cable
       kn = model%viv_k(e)*[model%wo_q_eval(e), model%wo_q_eval(e + 1)]
+      IF (PRESENT(djq)) THEN
+        CALL CD_HermiteCable_VIV_Lift_Element(qe, ve, model%l0(e), uu, wl, kn, flift, djq, djv, ErrStat, ErrMsg, &
+                                              diam=model%diam(e), ufree=elem_free_stream(model, e, uu))
+      ELSE
+        CALL CD_HermiteCable_VIV_Lift_Element(qe, ve, model%l0(e), uu, wl, kn, flift, ErrStat=ErrStat, &
+                                              ErrMsg=ErrMsg, diam=model%diam(e), ufree=elem_free_stream(model, e, uu))
+      END IF
+      RETURN
     ELSE
       kn = elem_viv_k(model, e)*[COS(model%viv_phi_eval(e)), COS(model%viv_phi_eval(e + 1))]
     END IF
@@ -13363,7 +13404,7 @@ CONTAINS
   END SUBROUTINE CD_HermiteCable_Drag_Element
 
   SUBROUTINE CD_HermiteCable_VIV_Lift_Element(qe, ve, l0, fluid, waterline_z, k_node, flift, djq, djv, &
-                                              ErrStat, ErrMsg, kx_node, diam)
+                                              ErrStat, ErrMsg, kx_node, diam, ufree)
     !! Consistent Gauss-integrated cross-flow VIV lift on one cubic-Hermite element: the load
     !! integral N^T f ds of the per-length lift f = k(xi) U (t x v_r) (CD_VIV_Lift_Per_Length),
     !! with k = 1/2 rho D Cl cos(phi) interpolated linearly between the element's end nodes
@@ -13377,6 +13418,8 @@ CONTAINS
     INTEGER, INTENT(OUT) :: ErrStat
     CHARACTER(*), INTENT(OUT) :: ErrMsg
     REAL(wp), INTENT(IN), OPTIONAL :: kx_node(2)
+    !! ufree (optional; the wake oscillator): the free stream of the lift (CD_VIV_Lift_Per_Length)
+    REAL(wp), INTENT(IN), OPTIONAL :: ufree(3)
     !! diam (optional): the section diameter; with it a Gauss point carries the immersed fraction of
     !! its section (CD_HermiteCable_Immersion) across the free surface, without it a point above
     !! waterline_z carries no load
@@ -13412,9 +13455,10 @@ CONTAINS
       IF (.NOT. (wf > CD_ZERO)) CYCLE                  ! dry Gauss point: no lift
       kg = (CD_ONE - gp(g))*k_node(1) + gp(g)*k_node(2)
       IF (want_jac) THEN
-        CALL CD_VIV_Lift_Per_Length(fluid - vvel, rp, kg, fpl, ok, jrel, jtan)
+        ! an absent ufree passes on absent
+        CALL CD_VIV_Lift_Per_Length(fluid - vvel, rp, kg, fpl, ok, jrel, jtan, ufree)
       ELSE
-        CALL CD_VIV_Lift_Per_Length(fluid - vvel, rp, kg, fpl, ok)
+        CALL CD_VIV_Lift_Per_Length(fluid - vvel, rp, kg, fpl, ok, ufree=ufree)
       END IF
       IF (.NOT. ok) THEN
         ErrStat = CD_HCDYN_NOCONVERGE

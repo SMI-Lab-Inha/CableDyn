@@ -1418,7 +1418,8 @@ with :math:`U_a` the speed of the ambient flow (current and host field) normal t
 free stream of the paper, so that the cable's own cross-flow velocity does not modulate the wake
 frequency, and :math:`\ddot y` along the cross-flow axis :math:`\mathbf t\times\mathbf v_n/U` of
 the synchronisation model. The ambient flow sets no frequency for a cable moved through still
-water, which then never sheds; a ``VIV FRAME`` row with the filter time :math:`T_f > 0` takes
+water, which then never sheds and has no wake lift; a ``VIV FRAME`` row with the filter time
+:math:`T_f > 0` takes
 :math:`U_a` relative to the node's velocity low-pass filtered over :math:`T_f`,
 
 .. math::
@@ -1448,6 +1449,23 @@ forced-wake data with :math:`C_{L0}` 0.3, which the row gives. Their
 fluid-added damping :math:`\gamma\,\omega_f\,\rho D^2\dot y` with
 :math:`\gamma = C_D/(4\pi\mathrm{St})` is the linearised Morison drag, which CableDyn applies
 in full, and their inviscid added mass is the Morison :math:`C_a`; the wake adds the lift only.
+
+In the paper the lift takes the free-stream speed, and a cylinder in still water has none. The
+relative speed :math:`U` of a vibrating cable in still or nearly still water does not vanish, and
+there :math:`q` has no restoring term (:math:`\omega_f \to 0`) while the acceleration still drives
+it. So where the free-stream speed falls below half the relative one the lift and the coupling
+:math:`A` take the factor
+
+.. math::
+
+   g = \min\Bigl(1, \bigl(U_a/(c\,U)\bigr)^2\Bigr), \qquad c = 0.5 ,
+
+with which the lift goes as :math:`U_a^2`, as in the paper, and vanishes in still water. In a
+lock-in :math:`U^2 = U_a^2\,(1 + (2\pi\,\mathrm{St}\,A/D)^2)` at most, so :math:`g` is 1 up to an A/D
+of 1.38 at St 0.2, and the results there do not change. Where the ambient flow is exactly zero
+the wake state is held. On a 13 m tension riser with 0.7 m/s over its lower half and still water
+above, the cross-flow motion settles at an A/D of 0.33; without the factor it drifted to
+25 diameters.
 
 The wake state :math:`(q, \dot q)` of a node is integrated beside the cable, as the phase of the
 synchronisation model is. At the start of a step it is advanced under the predictor, the

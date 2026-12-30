@@ -19,7 +19,7 @@ PROGRAM test_viv_kernels
   !!      2 rate_y [1 + alpha sin(phi_xd - phi_x)] (twice the cross-flow rate at phase lock).
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_VIV, ONLY: CD_VIV_Node_Lift, CD_VIV_Crossflow_Motion, CD_VIV_Phase_Rate, CD_VIV_Mean_Square, &
-                          CD_VIV_Wrap_Phase, CD_VIV_TWO_PI, CD_VIV_NM, CD_VIV_Lift_Per_Length, &
+                        CD_VIV_Wrap_Phase, CD_VIV_TWO_PI, CD_VIV_NM, CD_VIV_Lift_Per_Length, CD_VIV_WAKE_STREAM_SHARE, &
                           CD_VIV_Node_Inline, CD_VIV_Inline_Per_Length, CD_VIV_Inline_Phase_Rate, &
                           CD_VIV_Crossflow_Along
   IMPLICIT NONE
@@ -75,6 +75,11 @@ PROGRAM test_viv_kernels
     fd(:, j) = -(fp - fm)/(2.0_wp*h)
   END DO
   CALL require(MAXVAL(ABS(jn - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)), 'next-node Jacobian matches differences')
+
+  ! (2b) the wake lift's free stream: the lift itself while U_a is at least half the relative
+  ! speed, the lift at U_a^2/c^2 below it (c 0.5), nothing in still water; Jacobians of both forms
+  ! against differences, on an inclined free stream
+  CALL check_free_stream()
 
   ! (3) cross-flow motion along e = q x v_n / U
   CALL CD_VIV_Crossflow_Motion(rp, rn, rd, [1.0_wp, 2.0_wp, -0.5_wp], u, yd, ydd, un2, ok)
@@ -211,6 +216,58 @@ CALL require(MAXVAL(ABS(jr - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)), 'in-line: per-le
   WRITE (*, '(A)') 'PASS: VIV synchronisation-model kernels'
 
 CONTAINS
+
+  SUBROUTINE check_free_stream()
+    REAL(wp) :: us(3), usn(3), f0(3), f1(3), jv0(3, 3), jp0(3, 3), jn0(3, 3), g, step
+    INTEGER :: jj
+    step = 1.0e-6_wp
+    CALL CD_VIV_Node_Lift(rp, rn, rd, u, coef, phi, f0, ok, jv0, jp0, jn0)
+    CALL CD_VIV_Node_Lift(rp, rn, rd, u, coef, phi, f1, ok, jv, jp, jn, ufree=0.6_wp*(u - rd))
+  CALL require(ALL(ABS(f1 - f0) <= 0.0_wp) .AND. ALL(ABS(jv - jv0) <= 0.0_wp) .AND. ALL(ABS(jp - jp0) <= 0.0_wp) .AND. &
+                 ALL(ABS(jn - jn0) <= 0.0_wp), &
+                 'free stream: above half the relative speed the lift is as it was')
+    CALL CD_VIV_Node_Lift(rp, rn, rd, u, coef, phi, f1, ok, jv, jp, jn, ufree=[0.0_wp, 0.0_wp, 0.0_wp])
+    CALL require(ok .AND. MAXVAL(ABS(f1)) <= 0.0_wp .AND. MAXVAL(ABS(jv)) <= 0.0_wp .AND. MAXVAL(ABS(jp)) <= 0.0_wp, &
+                 'free stream: no wake lift in still water')
+    us = [0.06_wp, -0.03_wp, 0.05_wp]
+    usn = us - DOT_PRODUCT(q, us)*q
+    g = DOT_PRODUCT(usn, usn)/(CD_VIV_WAKE_STREAM_SHARE*un)**2
+    CALL require(g < 0.9_wp .AND. g > 0.01_wp, 'free stream: the case is below the limit')
+    CALL CD_VIV_Node_Lift(rp, rn, rd, u, coef, phi, f1, ok, jv, jp, jn, ufree=us)
+    CALL require(NORM2(f1 - g*f0) <= 1.0e-12_wp*NORM2(f0), 'free stream: the lift takes U_a^2/c^2 below the limit')
+    DO jj = 1, 3
+      CALL CD_VIV_Node_Lift(rp, rn, rd + step*unit(jj), u, coef, phi, fp, ok, ufree=us)
+      CALL CD_VIV_Node_Lift(rp, rn, rd - step*unit(jj), u, coef, phi, fm, ok, ufree=us)
+      fd(:, jj) = -(fp - fm)/(2.0_wp*step)
+    END DO
+   CALL require(MAXVAL(ABS(jv - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)), 'free stream: velocity Jacobian matches differences')
+    DO jj = 1, 3
+      CALL CD_VIV_Node_Lift(rp, rn + step*unit(jj), rd, u, coef, phi, fp, ok, ufree=us)
+      CALL CD_VIV_Node_Lift(rp, rn - step*unit(jj), rd, u, coef, phi, fm, ok, ufree=us)
+      fd(:, jj) = -(fp - fm)/(2.0_wp*step)
+    END DO
+    CALL require(MAXVAL(ABS(jn - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)) .AND. &
+                 MAXVAL(ABS(jp + jn)) <= 1.0e-12_wp*MAXVAL(ABS(jn)), &
+                 'free stream: neighbour Jacobians match differences')
+    ! the per-length form of the finite-EI Gauss points
+    rpv = 2.5_wp*(rn - rp)
+    kk = 0.5_wp*RHO*DIAM*CL*COS(phi)
+    CALL CD_VIV_Lift_Per_Length(u - rd, rpv, kk, f0, ok)
+    CALL CD_VIV_Lift_Per_Length(u - rd, rpv, kk, fl, ok, jr, jt, ufree=us)
+    CALL require(NORM2(fl - g*f0) <= 1.0e-12_wp*NORM2(f0), 'free stream: the per-length lift takes the same factor')
+    DO jj = 1, 3
+      CALL CD_VIV_Lift_Per_Length(u - rd + step*unit(jj), rpv, kk, fp, ok, ufree=us)
+      CALL CD_VIV_Lift_Per_Length(u - rd - step*unit(jj), rpv, kk, fm, ok, ufree=us)
+      fd(:, jj) = (fp - fm)/(2.0_wp*step)
+    END DO
+    CALL require(MAXVAL(ABS(jr - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)), 'free stream: per-length flow Jacobian')
+    DO jj = 1, 3
+      CALL CD_VIV_Lift_Per_Length(u - rd, rpv + step*unit(jj), kk, fp, ok, ufree=us)
+      CALL CD_VIV_Lift_Per_Length(u - rd, rpv - step*unit(jj), kk, fm, ok, ufree=us)
+      fd(:, jj) = (fp - fm)/(2.0_wp*step)
+    END DO
+    CALL require(MAXVAL(ABS(jt - fd)) <= 1.0e-6_wp*MAXVAL(ABS(fd)), 'free stream: per-length tangent Jacobian')
+  END SUBROUTINE check_free_stream
 
   PURE FUNCTION cross(a, b) RESULT(c)
     REAL(wp), INTENT(IN) :: a(3), b(3)
