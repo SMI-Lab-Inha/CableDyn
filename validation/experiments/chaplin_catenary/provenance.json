@@ -19,8 +19,8 @@
     "none": "no VIV force, Cd 1.2: the drag of the static solution"
   },
   "processing": "statistics over 30-110 s (30-40 s of 40 s runs without VIV); mean and standard deviation of the tension at the upper pin (FairTen1); the mean profile from the mean node positions; the inclination to the horizontal at mid-depth from the neighbouring nodes; the dominant cross-flow frequency as the peak of the averaged spectrum (20 s Hann segments, half overlapping, 0.05 Hz resolution) of the horizontal cross-flow displacement within 0.3-6 Hz, and the peak of the same spectrum times omega^4 (the acceleration spectrum) within 0.15-6 Hz as a second value; A/D_rms of the cross-flow displacement, all of it and above 0.3 Hz; the spread along the span over the assumed accelerometer stations that are suspended and below the surface; the model's frequency compared with the nearest measured point at the same speed and mass ratio (the figures give several spectral peaks at some speeds) and as median f d/U; the tension also as the increment from the still-water value of each figure and of the model; the drag coefficient implied by an inclination through Eq. 9, Cd = 2 W cos psi / (rho d U^2 sin^2 psi)",
-  "CableDyn_commit": "003a347 (fix/chaplin-drag-amplification)",
-  "validation_date": "2026-12-20",
+  "CableDyn_commit": "c3c2663 (fix/wake-still-water)",
+  "validation_date": "2026-12-30",
   "executable_name": "cabledyn.exe",
   "executable_sha256": "see summary.json",
   "compiler": "GNU Fortran 16.2.0",

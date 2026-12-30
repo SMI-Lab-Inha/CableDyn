@@ -8,6 +8,18 @@ All notable changes to CableDyn are recorded in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The wake oscillator (`WAKE OSCILLATOR`) on a line that is partly in still or nearly still water no
+  longer drifts away or stops the run. Without flow the wake variable had no restoring term, but the
+  line's own motion still drove it and gave it a lift. Where the ambient speed is below half the
+  relative speed, the lift now goes with the ambient speed squared, as in Facchinetti et al. (2004),
+  the acceleration coupling falls with it, and both vanish in still water. Runs in which the ambient
+  speed stays above that limit give the same results as before, bit for bit. A line moved through
+  still water without `VIV FRAME` now has no wake lift. The wake rows of the validation cases L3-O and
+  L3-K were rerun: the A/D r.m.s. errors of L3-O are 0.088, 0.178 and 0.136 (0.088, 0.177 and 0.132
+  before), the r.m.s. tension errors of L3-K move by at most 1.4 %; L3-F is unchanged.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

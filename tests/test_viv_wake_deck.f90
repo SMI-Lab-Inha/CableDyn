@@ -30,7 +30,12 @@ PROGRAM test_viv_wake_deck
   !!      cores agree there as in W5 (an EI = 0 line cannot run between two moving points);
   !!   W7 VIV FRAME refusals by name: a malformed row, an unknown Method, Method cycle on a
   !!      wake-oscillator type, an unknown or repeated type, a negative Tf, and a type without VIV
-  !!      (no Cl, no WAKE OSCILLATOR row).
+  !!      (no Cl, no WAKE OSCILLATOR row);
+  !!   W8 a tension riser (13 m, D 0.028 m, 800 N) in 0.7 m/s over its lower half and still water
+  !!      above, finite-EI (EI 30 N m^2) and EI = 0: the cross-flow motion stays below one diameter
+  !!      and settles (two 5 s windows within 5 %). The wake variable has no restoring term where
+  !!      the free stream is zero, and before the free-stream factor of the lift the finite-EI riser
+  !!      drifted to 25 diameters within 10 s.
   USE CableDyn_Precision, ONLY: wp
   USE CableDyn_DeckDriver, ONLY: CD_Run_Deck_Driver, CD_DECKDRV_OK
   IMPLICIT NONE
@@ -53,6 +58,8 @@ PROGRAM test_viv_wake_deck
   CALL check_filter_fixed('0.0', 'wodf0', ad_l, af_l)
   CALL require(ABS(af_l(1)/af_fe(1) - 1.0_wp) <= 0.03_wp .AND. ABS(af_l(2) - af_fe(2)) <= 0.003_wp, &
                'W6: with Tf the EI = 0 line locks in as the finite-EI cable')
+  CALL check_still_part('30.0', 'wodp')
+  CALL check_still_part('0.0', 'wodp0')
   CALL check_refusals()
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
@@ -409,6 +416,102 @@ CONTAINS
     CALL require(ABS(res(1)/ref(1) - 1.0_wp) <= 0.02_wp .AND. ABS(res(2) - ref(2)) <= 0.002_wp, &
                  'W6: fixed in the current, Tf leaves the lock-in as the ambient flow gives it'//lab)
   END SUBROUTINE check_filter_fixed
+
+  SUBROUTINE check_still_part(ei, tag)
+    !! W8 on the riser of EI ei.
+    CHARACTER(*), INTENT(IN) :: ei, tag
+    REAL(wp), PARAMETER :: DR = 0.028_wp
+    REAL(wp), ALLOCATABLE :: tab(:, :)
+    REAL(wp) :: xmax, a1, a2
+    INTEGER :: u, n
+    LOGICAL :: ok
+    CHARACTER(1024) :: msg
+    CHARACTER(:), ALLOCATABLE :: lab
+    lab = ' (EI '//ei//')'
+    OPEN (NEWUNIT=u, FILE='wod_step.dat', STATUS='REPLACE', ACTION='WRITE')
+    WRITE (u, '(A)') 'MoorDyn v2 water kinematics file'
+    WRITE (u, '(A)') 'current along y over the lower part of a riser'
+    WRITE (u, '(A)') '--------------------------- WAVES -------------------------------------'
+    WRITE (u, '(A)') '0                    WaveKinMod'
+    WRITE (u, '(A)') '""                   WaveKinFile'
+    WRITE (u, '(A)') '0.0                  dtWave'
+    WRITE (u, '(A)') '0                    WaveDir'
+    WRITE (u, '(A)') '2'
+    WRITE (u, '(A)') '-10, 10, 2'
+    WRITE (u, '(A)') '2'
+    WRITE (u, '(A)') '-10, 10, 2'
+    WRITE (u, '(A)') '2'
+    WRITE (u, '(A)') '-20, 0, 2'
+    WRITE (u, '(A)') '--------------------------- CURRENT -------------------------------------'
+    WRITE (u, '(A)') '1                    CurrentMod'
+    WRITE (u, '(A)') 'z-depth     x-current      y-current'
+    WRITE (u, '(A)') '(m)           (m/s)         (m/s)'
+    WRITE (u, '(A)') '0.0    0.0  0.0'
+    WRITE (u, '(A)') '-8.05  0.0  0.0'
+    WRITE (u, '(A)') '-8.07  0.0  0.7'
+    WRITE (u, '(A)') '-20.0  0.0  0.7'
+    WRITE (u, '(A)') '--------------------- need this line ------------------'
+    CLOSE (u)
+    OPEN (NEWUNIT=u, FILE=tag//'.dat', STATUS='REPLACE', ACTION='WRITE')
+    WRITE (u, '(A)') '--------------------- CableDyn Input File ---------------------------------'
+    WRITE (u, '(A)') 'wake-oscillator deck gate: a riser partly in still water'
+    WRITE (u, '(A)') '----------------------- LINE TYPES ------------------------------------------'
+    WRITE (u, '(A)') 'TypeName   Diam   Mass/m   EA        BA/-zeta  EI   Cd    Ca    CdAx  CaAx  Cl   dF    cF'
+    WRITE (u, '(A)') 'riser      0.028  1.85     1.5e5     -0.8      '//ei//'  1.2   1.0   0.0   0.0   0.0  0.08  0.18'
+    WRITE (u, '(A)') '----------------------- POINTS ----------------------------------------------'
+    WRITE (u, '(A)') 'ID   Attachment   X       Y     Z      M    V     CdA   CA'
+    WRITE (u, '(A)') '1    Coupled      0.0     0.0   -0.9   0    0     0     0'
+    WRITE (u, '(A)') '2    Fixed        0.0     0.0   -14.0  0    0     0     0'
+    WRITE (u, '(A)') '----------------------- LINES -----------------------------------------------'
+    WRITE (u, '(A)') 'ID   NodeA  NodeB  Outputs'
+    WRITE (u, '(A)') '1    1      2      -'
+    WRITE (u, '(A)') '----------------------- SECTIONS --------------------------------------------'
+    WRITE (u, '(A)') 'LineID  LineType  Length     NumSegs'
+    WRITE (u, '(A)') '1       riser     13.0400    26'
+    WRITE (u, '(A)') '----------------------- WAKE OSCILLATOR -------------------------------------'
+    WRITE (u, '(A)') 'TypeName   CL0'
+    WRITE (u, '(A)') 'riser      0.3'
+    WRITE (u, '(A)') '---------------------- OPTIONS ----------------------------------------------'
+    WRITE (u, '(A)') '0.002    dtM'
+    WRITE (u, '(A)') '20.0     WtrDpth'
+    WRITE (u, '(A)') '1000.0   rhoW'
+    WRITE (u, '(A)') '9.80665  g'
+    WRITE (u, '(A)') 'wod_step.dat  WaterKin'
+    WRITE (u, '(A)') '20.0     TMax'
+    WRITE (u, '(A)') '---------------------- OUTPUTS -----------------------------------------------'
+    WRITE (u, '(A)') 'L1N7PX'
+    WRITE (u, '(A)') 'L1N13PX'
+    WRITE (u, '(A)') 'L1N20PX'
+    WRITE (u, '(A)') 'FairTen1'
+    WRITE (u, '(A)') 'END'
+    WRITE (u, '(A)') '------------------------- need this line --------------------------------------'
+    CLOSE (u)
+    CALL run(tag//'.dat', tag, ok, msg)
+    CALL require(ok, 'W8: the riser partly in still water runs'//lab//': '//TRIM(msg))
+    CALL read_out(tag//'.out', tab, n)
+    CALL require(n > 1000, 'W8: the run wrote its rows'//lab)
+    IF (n <= 1000) RETURN
+    xmax = MAXVAL(ABS(tab(2:4, 1:n)))/DR
+    a1 = half_range(tab, n, 10.0_wp, 15.0_wp)/DR
+    a2 = half_range(tab, n, 15.0_wp, 20.0_wp)/DR
+    WRITE (*, '(A,F9.4,A,2F8.4)') 'W8'//lab//': largest cross-flow motion over D ', xmax, &
+      '; A/D over 10-15 s, 15-20 s ', a1, a2
+    CALL require(xmax < 1.0_wp, 'W8: the cross-flow motion stays below one diameter'//lab)
+    CALL require(a1 > 0.05_wp .AND. ABS(a2/a1 - 1.0_wp) <= 0.05_wp, 'W8: and settles on a steady vibration'//lab)
+  END SUBROUTINE check_still_part
+
+  REAL(wp) FUNCTION half_range(tab, n, t0, t1) RESULT(a)
+    !! The largest half peak-to-peak range of the three node channels on [t0, t1].
+    REAL(wp), INTENT(IN) :: tab(:, :), t0, t1
+    INTEGER, INTENT(IN) :: n
+    LOGICAL :: keep(n)
+    INTEGER :: c
+    keep = tab(1, 1:n) >= t0 .AND. tab(1, 1:n) <= t1
+    a = 0.0_wp
+    DO c = 2, 4
+      a = MAX(a, 0.5_wp*(MAXVAL(tab(c, 1:n), MASK=keep) - MINVAL(tab(c, 1:n), MASK=keep)))
+    END DO
+  END FUNCTION half_range
 
   SUBROUTINE check_refusals()
     CALL refused('riser 0.3 0.2 0.3 12 1', 'TypeName CL0 [St [eps [A]]]', 'a row of six columns')

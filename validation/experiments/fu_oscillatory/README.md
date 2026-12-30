@@ -58,20 +58,20 @@ the record reports the runs without the row and with `Tf` 0.1 and 0.3 s.
 |---|---|---|---|---|---|
 | 4 | uls19 | 0.079 | −0.005 (+0.009) | 0.124 (0.286) | 0.08 (0.17) |
 | 4 | b1 | 0.138 | +0.123 (+0.009) | 0.472 (0.286) | 0.31 (0.17) |
-| 4 | wake | 0.088 | +0.106 (+0.009) | 0.280 (0.286) | 0.27 (0.17) |
+| 4 | wake | 0.088 | +0.107 (+0.009) | 0.279 (0.286) | 0.26 (0.17) |
 | 6.5 | uls19 | 0.340 | +0.426 (+0.089) | 1.007 (0.475) | 0.34 (0.34) |
 | 6.5 | b1 | 0.339 | +0.364 (+0.089) | 0.874 (0.475) | 0.53 (0.34) |
-| 6.5 | wake | 0.177 | +0.271 (+0.089) | 0.609 (0.475) | 0.46 (0.34) |
+| 6.5 | wake | 0.178 | +0.280 (+0.089) | 0.609 (0.475) | 0.44 (0.34) |
 | 7.9 | uls19 | 0.338 | +0.498 (+0.123) | 1.043 (0.450) | 0.34 (0.50) |
 | 7.9 | b1 | 0.345 | +0.380 (+0.123) | 0.937 (0.450) | 0.60 (0.50) |
-| 7.9 | wake | 0.132 | +0.255 (+0.123) | 0.570 (0.450) | 0.50 (0.50) |
+| 7.9 | wake | 0.136 | +0.265 (+0.123) | 0.570 (0.450) | 0.50 (0.50) |
 
 The largest measured A/D is the largest on the U_R grid; the measured deceleration line ends at 0.32 at
 U_R 4.12 in Fig. 15.
 
 - **Through the flow reversals** every run converges, the synchronisation phases and the wake
   variable running continuously through U → 0.
-- **U_R,max 4:** the wake oscillator gives the measured largest amplitude (0.280 against 0.286); uls19
+- **U_R,max 4:** the wake oscillator gives the measured largest amplitude (0.279 against 0.286); uls19
   barely responds (its band centre, 0.144, is reached only near the velocity peak); b1 is 65 % high.
 - **U_R,max 6.5 and 7.9: every set holds the lock-in on the deceleration path.** The deceleration path
   stays near its peak while the flow slows, so the mean gap between the paths is 2-5 times the
@@ -83,16 +83,16 @@ U_R 4.12 in Fig. 15.
 
 ## Sensitivity and convergence
 
-- **Without `VIV FRAME`:** the wake oscillator does not shed (largest A/D 0.000-0.021). The
+- **Without `VIV FRAME`:** the wake oscillator does not shed (largest A/D below 0.001). The
   synchronisation sets respond less: b1 0.297, 0.769 and 0.760 (A/D r.m.s. error 0.034 at U_R,max 4,
   the best of any run there; 0.229 and 0.212 at 6.5 and 7.9), uls19 0.080, 0.738 and 0.824. The
   deceleration hold remains (mean gap +0.25 to +0.35 at 6.5 and 7.9).
 - **`Tf` 0.1 and 0.3 s:** b1's largest A/D 0.404-0.511, 0.710-0.922 and 0.738-0.978; uls19
-  0.110-0.139, 0.945-0.969 and 1.096-1.141; the wake oscillator 0.273-0.284, 0.607-0.621 and
-  0.579-0.633. The synchronisation sets depend on the filter time because their amplitude estimate and
+  0.110-0.139, 0.945-0.969 and 1.096-1.141; the wake oscillator 0.272-0.286, 0.606-0.607 and
+  0.582-0.583. The synchronisation sets depend on the filter time because their amplitude estimate and
   damping split take the filtered frame; the wake oscillator's wake frequency barely does.
-- **Convergence (U_R,max 6.5):** half the time step changes the largest A/D by +0.03 % (b1), −0.1 %
-  (wake) and −4.1 % (uls19); 80 elements by +0.1 %, +0.07 % and −4.1 %.
+- **Convergence (U_R,max 6.5):** half the time step changes the largest A/D by +0.03 % (b1), +0.2 %
+  (wake) and −4.1 % (uls19); 80 elements by +0.1 %, −0.3 % and −4.1 %.
 - The default command, run into a new work directory, reproduces `response_comparison.csv` and
   `summary.json` byte for byte.
 

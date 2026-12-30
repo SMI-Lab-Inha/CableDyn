@@ -12,9 +12,11 @@ PROGRAM test_viv_wake_kernel
   !!   K3 one call over an interval equals the same interval in two calls with the forcing split
   !!      at its midpoint, and refining the sub-steps converges at fourth order;
   !!   K4 a large eps (20, om 1) from (2, 0), whose damping rate eps om (q^2 - 1) is sixty times the
-  !!      oscillation, stays finite in 0.1 s calls and matches 0.001 s calls within 1e-6 at t = 1.
+  !!      oscillation, stays finite in 0.1 s calls and matches 0.001 s calls within 1e-6 at t = 1;
+  !!   K5 without flow (om 0) the state is held whatever the forcing, and the free-stream factor of
+  !!      the lift and the coupling is 1 down to U_a = U/2, continuous there and 0 at U_a = 0.
   USE CableDyn_Precision, ONLY: wp
-  USE CableDyn_VIV, ONLY: CD_VIV_Wake_Advance, CD_VIV_WAKE_DEFAULT_EPS, CD_VIV_WAKE_DEFAULT_A
+  USE CableDyn_VIV, ONLY: CD_VIV_Wake_Advance, CD_VIV_Wake_Stream_Factor, CD_VIV_WAKE_DEFAULT_EPS, CD_VIV_WAKE_DEFAULT_A
   IMPLICIT NONE
   REAL(wp), PARAMETER :: PI = 3.14159265358979323846_wp
   REAL(wp), PARAMETER :: EPS = CD_VIV_WAKE_DEFAULT_EPS, A = CD_VIV_WAKE_DEFAULT_A
@@ -25,6 +27,7 @@ PROGRAM test_viv_wake_kernel
   CALL check_forced()
   CALL check_steps()
   CALL check_stiff()
+  CALL check_still()
   IF (nfail > 0) THEN
     WRITE (*, '(A,I0,A)') 'FAIL: ', nfail, ' assertion(s) failed'
     ERROR STOP 1
@@ -170,5 +173,22 @@ CONTAINS
     CALL require(ALL(ABS(sc) < 10.0_wp) .AND. MAXVAL(ABS(sc - sf)) <= 1.0e-6_wp, 'K4: a large eps stays '// &
                  'resolved in long calls')
   END SUBROUTINE check_stiff
+
+  SUBROUTINE check_still()
+    REAL(wp) :: s(2)
+    INTEGER :: k
+    s = [1.3_wp, -4.0_wp]
+    DO k = 1, 1000
+      CALL CD_VIV_Wake_Advance(s, 0.0_wp, EPS, A/D, 0.5_wp, 0.5_wp, 0.01_wp)
+    END DO
+    WRITE (*, '(A,2F8.4)') 'K5: the wake state after 10 s of forcing without flow: ', s
+    CALL require(ABS(s(1) - 1.3_wp) <= 0.0_wp .AND. ABS(s(2) + 4.0_wp) <= 0.0_wp, 'K5: without flow the wake is held')
+    CALL require(ABS(CD_VIV_Wake_Stream_Factor(0.5_wp, 1.0_wp) - 1.0_wp) <= 0.0_wp .AND. &
+                 ABS(CD_VIV_Wake_Stream_Factor(1.0_wp, 1.0_wp) - 1.0_wp) <= 0.0_wp .AND. &
+                 ABS(CD_VIV_Wake_Stream_Factor(0.0_wp, 0.0_wp) - 1.0_wp) <= 0.0_wp, 'K5: the factor is 1 in lock-in')
+    CALL require(ABS(CD_VIV_Wake_Stream_Factor(0.4999999_wp, 1.0_wp) - 1.0_wp) <= 1.0e-6_wp .AND. &
+                 ABS(CD_VIV_Wake_Stream_Factor(0.1_wp, 1.0_wp) - 0.04_wp) <= 1.0e-15_wp .AND. &
+               ABS(CD_VIV_Wake_Stream_Factor(0.0_wp, 1.0_wp)) <= 0.0_wp, 'K5: and falls with U_a^2 to 0 in still water')
+  END SUBROUTINE check_still
 
 END PROGRAM test_viv_wake_kernel
